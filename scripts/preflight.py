@@ -339,8 +339,9 @@ def check_resume(a):
 
 
 def full_args(folder, updates):
+    extra = ["--micro", str(ARGS.micro)] if ARGS.micro else []
     return ["ppo", "--dir", str(folder), "--max-updates", str(updates), "--print-every", "1",
-            "--threads", str(a_threads())]
+            "--threads", str(a_threads()), *extra]
 
 
 def a_threads():
@@ -361,10 +362,14 @@ def check_speed(a):
     learn = np.mean([r["learn_s"] for r in last])
     steps = log[-1]["steps"] - log[0]["steps"]
     secs = log[-1]["seconds"] - log[0]["seconds"]
-    peak = next((ln for ln in out.splitlines() if "GPU memory peak" in ln), "")
-    peak = peak[peak.find("GPU memory peak"):].split(";")[0] if peak else "GPU memory peak not printed"
+    total = torch.cuda.get_device_properties(0).total_memory / 2 ** 30
+    peaks = [r["gpu_peak_gb"] for r in log if r.get("gpu_peak_gb") is not None]
+    top = max(peaks) if peaks else None
+    peak = (f"GPU memory peak {top:.1f} of {total:.1f} GB" + (" (SPILLED into system memory)" if top >= total else "")
+            if top is not None else "GPU memory peak not logged")
     rate = steps / max(secs, 1e-9)
-    return rate >= a.min_speed, (f"line {a.min_speed:,.0f}: " f"{rate:,.0f} moves a second; playing {play:.0f} s and learning {learn:.0f} s an update; "
+    spilled = top is not None and top >= total
+    return rate >= a.min_speed and not spilled, (f"line {a.min_speed:,.0f}: " f"{rate:,.0f} moves a second; playing {play:.0f} s and learning {learn:.0f} s an update; "
                          f"{peak}; micro-batch {log[-1].get('micro')}")
 
 
@@ -462,6 +467,7 @@ def main() -> int:
     p.add_argument("--min-speed", type=float, default=5000,
                    help="the speed check's line, moves a second (S: 5,000 on the PC; 15,000 on a rented machine)")
     p.add_argument("--known", help="the known-number checkpoint (default: the newest loadable evaluation checkpoint)")
+    p.add_argument("--micro", type=int, default=0, help="the micro-batch for the full-size runs (0: training's default)")
     p.add_argument("--out", default="results/preflight.json")
     a = p.parse_args()
     ARGS = a

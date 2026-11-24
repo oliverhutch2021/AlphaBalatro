@@ -209,8 +209,9 @@ pub fn write_candidates(out: &mut [f32], run: &Run, cands: &[Candidate]) {
 /// Discard candidates (lab #38, smoke-3): the planner's own plans for the hand (`planner::options_for`: a flush in a
 /// suit, a kind, a full house, a straight, the best hand), each as the cards it would throw (`planner::throw`, at
 /// most 5, the cheapest first, Cerulean Bell's card kept in), with what the throw is for: the cards it keeps, the
-/// cards it still needs, how many cards left in the draw pile would help (the deck view's counts: the pile and the
-/// face-down cards in hand), and the chance a throw of that size draws what it needs (hypergeometric). Read on a
+/// cards it still needs, how many cards in the draw pile would help (from the deck view's counts of unseen cards,
+/// scaled to the pile's share of them: face-down cards in hand can't be drawn), and the chance a throw of that size
+/// draws what it needs (hypergeometric). Read on a
 /// fair copy (the best hand's mask is scored there). The network can still pick its own cards (the last slot).
 pub const DISCARD_CANDS: usize = 8;
 /// The discard candidates' slots: `DISCARD_CANDS`, then the free pick (present whenever a discard is legal).
@@ -272,14 +273,18 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
     }
     let fair = crate::observe::fair_copy(run, salt ^ 0xD15C);
     let hand = crate::planner::seen(&fair);
-    // The deck view's counts: the draw pile and the face-down cards in hand.
+    // The deck view's counts: the cards not seen, the draw pile and the face-down cards in hand together (the
+    // screen can't tell them apart). Only the pile can be drawn (B, lab #38): its size is shown, and each unseen
+    // helper is in it with the pile's share of the unseen cards, so the helpers counted below are scaled to it.
     let pile_cards: Vec<&crate::card::Card> = fair
         .deck
         .iter()
         .chain(fair.hand.iter().filter(|&&id| fair.card(id).face_down))
         .map(|&id| fair.card(id))
         .collect();
-    let pile = pile_cards.len() as u32;
+    let unseen = pile_cards.len().max(1) as f64;
+    let pile = fair.deck.len() as u32;
+    let in_pile = |n: usize| -> u32 { ((n as f64) * f64::from(pile) / unseen).round() as u32 };
     let usable = |c: &crate::card::Card| c.enhancement != crate::card::Enhancement::Stone;
     let best = crate::planner::quick_best(&fair);
     let mut out: Vec<DiscardCand> = Vec::new();
@@ -300,15 +305,15 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
                     .iter()
                     .filter(|c| usable(c) && (c.suit == s || c.enhancement == crate::card::Enhancement::Wild))
                     .count();
-                (1, 5u32.saturating_sub(kept), n as u32)
+                (1, 5u32.saturating_sub(kept), in_pile(n))
             }
             Plan::Kind(r) => {
                 let n = pile_cards.iter().filter(|c| usable(c) && c.rank == r).count();
-                (2, 4u32.saturating_sub(kept), n as u32)
+                (2, 4u32.saturating_sub(kept), in_pile(n))
             }
             Plan::House(a, b) => {
                 let n = pile_cards.iter().filter(|c| usable(c) && (c.rank == a || c.rank == b)).count();
-                (3, 5u32.saturating_sub(kept), n as u32)
+                (3, 5u32.saturating_sub(kept), in_pile(n))
             }
             Plan::Straight(low) => {
                 // Ranks of the window not yet held.
@@ -326,7 +331,7 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
                         (low..low + 5).contains(&r) && !held.contains(&r)
                     })
                     .count();
-                (4, 5u32.saturating_sub(kept), n as u32)
+                (4, 5u32.saturating_sub(kept), in_pile(n))
             }
         };
         out.push(DiscardCand { mask, plan: code, kept, need, outs, pile });
@@ -453,6 +458,7 @@ mod tests {
             assert!((1..=5).contains(&x.mask.count_ones()) && x.mask >> n == 0, "{:b}", x.mask);
             assert!(d[..i].iter().all(|y| y.mask != x.mask));
             assert!(x.outs <= x.pile && x.plan <= 4);
+            assert_eq!(x.pile as usize, run.deck.len(), "only the draw pile can be drawn (B)");
             assert!(crate::env::apply(&mut run.clone(), crate::env::MoveKind::Discard, x.mask).is_ok());
         }
         let again = discard_candidates(&run, 3);

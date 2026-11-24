@@ -1996,6 +1996,25 @@ In:
 - `make smoke-learner-2-extend`; `.sync/after-preflight.sh`: sync, build, preflight, then smoke-2's update-300
   checks (exam, exchange evaluation, `explain --lam 1.0 --envs 64 --steps 4096`), the extension to 600, smoke-3.
 
+## Step 75: the GPU's memory, the brake's clamped readout logged, B's discard note (lab #38, 24 November)
+
+Preflight on 5aec9ed (the PC, 12:31): 9 passed, `known` skipped, **speed failed: 1,434 moves a second**, learning
+327 s an update, GPU memory peak 12.7 of 12.0 GB. Past the card's memory WSL's driver backs allocations with system
+memory instead of failing, so no out-of-memory error came and the guard never acted; the discard candidates' tokens
+pushed a run that fitted (smoke-2) over the edge. S (11:33) dropped smoke-2's extension (it would run on the faulty
+brake); next smoke-3 on the old brake, then smoke-4 with the brake fix on the commit to be rented. In (B's 12:29 and
+15:28 orders):
+- `--mem-fraction 0.92`: a cap under the card's memory, so going past it is an out-of-memory error, which halves the
+  micro-batch; a peak over 90% of the card also halves it before the next update. `gpu_peak_gb` and `micro` are in
+  every row of the log; preflight's speed check fails on a spill and passes `--micro` through to its full-size runs.
+- `kl_brake` (the clamped reading) and `breaches_clamped` in the log, whichever reading drives the brake: smoke-3
+  answers S's question (are the breaches all outliers?) itself.
+- B's discard note: the helping cards are counted among the unseen cards (the screen can't tell the pile from the
+  face-down cards in hand) and scaled to the draw pile's share of them; the pile's size is the draw pile's. B's other
+  note holds as it was: the planner's kind plan is formed at four cards (`plan_move`), so `need = 4 - kept`.
+- No NaN in the log (written as null); `upgrade_v3` checks each moved Adam moment against its parameter's shape.
+- `.sync/after-preflight.sh`: sync, build, smoke-2's update-300 checks, preflight, then smoke-3 (no extension).
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001

@@ -612,6 +612,12 @@ def upgrade_v3(torch, ck: dict, model) -> None:
             if name == "group_emb.weight":
                 st = {k: grow(v) if torch.is_tensor(v) and v.dim() == 2 else v for k, v in st.items()}
             state[new_names.index(name)] = st
+        shapes = dict((n, tuple(q.shape)) for n, q in model.named_parameters())
+        for i, st in state.items():
+            for k, v in st.items():
+                if torch.is_tensor(v) and v.dim() > 0 and tuple(v.shape) != shapes[new_names[i]]:
+                    raise ValueError(f"upgrade_v3: {new_names[i]}'s {k} is {tuple(v.shape)}, the parameter "
+                                     f"{shapes[new_names[i]]}")  # B's nit: two swapped parameters would show here
         groups = [dict(g, params=list(range(len(new_names)))) for g in opt["param_groups"]]
         if len(groups) != 1:
             raise ValueError("upgrade_v3: one parameter group expected")
@@ -1517,6 +1523,10 @@ def ppo(a) -> dict:
 
     e = engine()
     device = device_of(torch, a.cpu)
+    if device.type == "cuda" and a.mem_fraction > 0:
+        # B, lab #38: a cap under the card's memory, so going past it is an out-of-memory error (which halves the
+        # micro-batch) instead of WSL's silent spill into system memory.
+        torch.cuda.set_per_process_memory_fraction(a.mem_fraction, device)
     folder = Path(a.dir)
     latest = folder / "latest.pt"
     best_path = folder / "best.pt"
@@ -1761,8 +1771,8 @@ def ppo(a) -> dict:
         fsh = flat(buf_shop)
         flp, fadv, fret = flat(buf_logp), flat(adv), ret.reshape(T * N, N_VALUES)
         fadv = (fadv - fadv.mean()) / (fadv.std() + 1e-8)
-        losses = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "clip": 0.0, "kl": 0.0, "entropy_shop": 0.0,
-                  "entropy_round": 0.0}
+        losses = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "clip": 0.0, "kl": 0.0, "kl_brake": 0.0,
+                  "entropy_shop": 0.0, "entropy_round": 0.0}
         nb = 0
         # A small steady learning rate (lab #38; antezero's later segments ran flat), halved at each fall back to the
         # best network; --lr-fall restores the old fall to a tenth over the run.
@@ -1786,6 +1796,7 @@ def ppo(a) -> dict:
         scale_sum = 0.0
         kl_max = 0.0
         outliers = [0.0, 0.0]
+        breaches_clamped = 0
         first_kl_full = None
         if not warm and (state["updates"] + 1) % 10 == 0:
             # Every 10th update, act = learn on the whole batch (B, lab #38): the KL between the play that acted and
@@ -1819,6 +1830,8 @@ def ppo(a) -> dict:
                 kl_read = got["kl"] if a.brake_kl == "raw" else got["kl_brake"]
                 outliers[0] += got["outliers_shop"]
                 outliers[1] += got["outliers_round"]
+                if not warm and a.target_kl and got["kl_brake"] > 1.5 * a.target_kl:
+                    breaches_clamped += 1  # counted whichever reading drives the brake (B: S's drift question)
                 if not warm and a.target_kl and kl_read > 1.5 * a.target_kl:
                     breaches += 1
                     if not braked:
@@ -1859,16 +1872,28 @@ def ppo(a) -> dict:
             state["lr_rule"] = {"brakes": brakes, "clip": round(clip_mean, 4), "factor": factor}
             print(f"B's rate rule at update {state['updates']}: {brakes} brakes, clipped {clip_mean:.3f} on average: "
                   f"rate x{factor}", flush=True)
+        gpu_peak = None
+        if device.type == "cuda":
+            # The GPU's memory each update (B, lab #38): past the card's memory, WSL's driver backs it with system
+            # memory instead of failing, and learning crawls (preflight on 5aec9ed: 12.7 of 12.0 GB, 1,434 moves a
+            # second). The cap (--mem-fraction) makes that an out-of-memory error, which halves the micro-batch;
+            # and a peak over 90% of the card halves it before the next update.
+            gpu_peak = torch.cuda.max_memory_allocated(device) / 2 ** 30
+            total = torch.cuda.get_device_properties(device).total_memory / 2 ** 30
+            torch.cuda.reset_peak_memory_stats(device)
+            if gpu_peak > 0.9 * total and a.micro > 256:
+                a.micro //= 2
+                state["micro"] = a.micro
+                print(f"GPU memory peak {gpu_peak:.1f} of {total:.1f} GB: the micro-batch is now {a.micro}.",
+                      flush=True)
         if first:
             # How long an update takes, and how close it came to the GPU's memory.
             first = False
             mem = ""
-            if device.type == "cuda":
-                peak = torch.cuda.max_memory_allocated(device) / 2 ** 30
-                total = torch.cuda.get_device_properties(device).total_memory / 2 ** 30
-                mem = f"; GPU memory peak {peak:.1f} of {total:.1f} GB"
-                if peak > 0.9 * total:
-                    mem += " (close to full: if updates crawl, rerun with a smaller --micro)"
+            if gpu_peak is not None:
+                mem = f"; GPU memory peak {gpu_peak:.1f} of {total:.1f} GB"
+                if gpu_peak >= total:
+                    mem += " (past the card's memory: spilled into system memory)"
             print(f"update {state['updates']} took {time.time() - t_play:.0f} s: playing {t_learn - t_play:.0f} s, "
                   f"learning {time.time() - t_learn:.0f} s{mem}", flush=True)
         state["steps"] += T * N
@@ -1895,7 +1920,9 @@ def ppo(a) -> dict:
                "braked": braked, "brake_at": brake_at, "breaches": breaches, "minibatches": nb,
                "learned_share": round(nb / max(per_pass * a.epochs, 1), 4),
                "rate_share": round(scale_sum / max(nb, 1), 4),
-               "micro": a.micro, "kl_max": round(kl_max, 5), "brake_kl": a.brake_kl, "dual_clip": a.dual_clip,
+               "micro": a.micro, "gpu_peak_gb": None if gpu_peak is None else round(gpu_peak, 2),
+               "kl_max": round(kl_max, 5), "brake_kl": a.brake_kl, "dual_clip": a.dual_clip,
+               "breaches_clamped": breaches_clamped,
                "outliers_shop": int(outliers[0]), "outliers_round": int(outliers[1]),
                "first_kl_full": None if first_kl_full is None else round(first_kl_full, 7),
                "lr": round(opt.param_groups[0]["lr"], 8), "beta": state["beta"],
@@ -1903,6 +1930,8 @@ def ppo(a) -> dict:
                "recent_win_rate": round(sum(w for w, _ in recent[-2000:]) / max(len(recent[-2000:]), 1), 5),
                "recent_mean_ante": round(sum(an for _, an in recent[-2000:]) / max(len(recent[-2000:]), 1), 4)}
         folder.mkdir(parents=True, exist_ok=True)
+        # No NaN in the log (B): JSON has none, so a NaN (an explained variance with no wins yet) is written as null.
+        row = {k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in row.items()}
         with open(folder / "train_log.jsonl", "a") as fh:
             fh.write(json.dumps(row) + "\n")
         if a.report:
@@ -2073,6 +2102,9 @@ def main() -> None:
     p.add_argument("--target-kl", type=float, default=0.02,
                    help="the brake's line: a minibatch whose play has moved 1.5 x this far from the play it learns from "
                         "is a breach (0: no brake)")
+    p.add_argument("--mem-fraction", type=float, default=0.92,
+                   help="cap on the share of the GPU's memory (B, lab #38: past it, an out-of-memory error halves the "
+                        "micro-batch, where WSL would spill into system memory and crawl); 0: no cap")
     p.add_argument("--no-discard-cands", action="store_true",
                    help="hide the discard candidates (smoke-2's recipe on the layout-4 code; kept in the checkpoint)")
     p.add_argument("--brake", choices=("rate", "stop"), default="rate",
