@@ -1452,6 +1452,14 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
     return out
 
 
+def cap_gpu_memory(torch, device, fraction: float) -> int:
+    """The cap on the GPU's memory (B, lab #38) for `device`, which may name no index ("cuda": the current GPU;
+    `set_per_process_memory_fraction` takes only an index). Returns the index capped."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    torch.cuda.set_per_process_memory_fraction(fraction, index)
+    return index
+
+
 def whole_batch_kl(torch, pp, batch, n: int, micro: int, device) -> float:
     """The mean of (r - 1) - ln r over the whole batch before any step, without gradients (act = learn, B)."""
     fx, fl, fk, fs, ft, fc, flp, *_ = batch
@@ -1526,7 +1534,7 @@ def ppo(a) -> dict:
     if device.type == "cuda" and a.mem_fraction > 0:
         # B, lab #38: a cap under the card's memory, so going past it is an out-of-memory error (which halves the
         # micro-batch) instead of WSL's silent spill into system memory.
-        torch.cuda.set_per_process_memory_fraction(a.mem_fraction, device)
+        cap_gpu_memory(torch, device, a.mem_fraction)
     folder = Path(a.dir)
     latest = folder / "latest.pt"
     best_path = folder / "best.pt"

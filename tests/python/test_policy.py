@@ -760,3 +760,13 @@ def test_one_outlier_neither_trips_the_brake_nor_drives_the_step():
     assert fixed["kl_brake"] < 1.5 * 0.02 and old["kl"] > 1.5 * 0.02, (fixed["kl_brake"], old["kl"])
     assert fixed["outliers_round"] + fixed["outliers_shop"] >= 1
     assert g1 < 2 * g0 and g2 > 10 * g0, (g0, g1, g2)
+
+
+def test_the_gpu_memory_cap_takes_a_device_without_an_index(monkeypatch):
+    """Preflight on the PC (c5ea422): `set_per_process_memory_fraction` refused torch.device("cuda") (no index) and
+    both full-size runs failed at their start. The cap now passes the current GPU's index."""
+    seen = {}
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: seen.update(f=f, d=d))
+    assert tp.cap_gpu_memory(torch, torch.device("cuda"), 0.92) == 0 and seen == {"f": 0.92, "d": 0}
+    assert tp.cap_gpu_memory(torch, torch.device("cuda", 1), 0.9) == 1 and seen == {"f": 0.9, "d": 1}
