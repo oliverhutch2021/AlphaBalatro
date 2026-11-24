@@ -1821,6 +1821,19 @@ def ppo(a) -> dict:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
                                         a.value_coef, a.ent_coef, warm, a.shop_ent_mult, a.dual_clip)
+                        if device.type == "cuda" and a.micro > 256:
+                            # Clear of the card's memory (lab #38): what the allocator holds is checked after every
+                            # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
+                            # spills into system memory and every step crawls, with no error to catch.
+                            held = torch.cuda.max_memory_reserved(device)
+                            card = torch.cuda.get_device_properties(device).total_memory
+                            if held > 0.85 * card:
+                                a.micro //= 2
+                                state["micro"] = a.micro
+                                torch.cuda.empty_cache()
+                                torch.cuda.reset_peak_memory_stats(device)
+                                print(f"GPU memory held {held / 2 ** 30:.1f} of {card / 2 ** 30:.1f} GB: the "
+                                      f"micro-batch is now {a.micro}.", flush=True)
                         break
                     except torch.cuda.OutOfMemoryError:
                         if a.micro <= 128:
@@ -2079,8 +2092,10 @@ def main() -> None:
     p.add_argument("--steps", type=int, default=128)
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--minibatch", type=int, default=4096)
-    p.add_argument("--micro", type=int, default=2048,
-                   help="positions worked out at once within a minibatch (GPU memory; the result is the same)")
+    p.add_argument("--micro", type=int, default=1024,
+                   help="positions per forward/backward chunk; the step is the same at any size (only the gradient's "
+                        "sum splits). 1,024 since lab #38: at 2,048 the discard candidates' tokens took the PC's 12 GB "
+                        "card past its memory")
     p.add_argument("--no-compile", dest="compile", action="store_false",
                    help="don't have PyTorch compile the network (it falls back by itself if compiling fails)")
     p.add_argument("--lr", type=float, default=5e-5)
@@ -2110,9 +2125,11 @@ def main() -> None:
     p.add_argument("--target-kl", type=float, default=0.02,
                    help="the brake's line: a minibatch whose play has moved 1.5 x this far from the play it learns from "
                         "is a breach (0: no brake)")
-    p.add_argument("--mem-fraction", type=float, default=0.92,
+    p.add_argument("--mem-fraction", type=float, default=0.0,
                    help="cap on the share of the GPU's memory (B, lab #38: past it, an out-of-memory error halves the "
-                        "micro-batch, where WSL would spill into system memory and crawl); 0: no cap")
+                        "micro-batch, where WSL would spill into system memory and crawl); 0: no cap (the default: on "
+                        "the PC a cap at 0.92 made the allocator free and refill its cache near the cap, over 20 min "
+                        "an update; the micro-batch's own check below keeps clear of the card's memory)")
     p.add_argument("--no-discard-cands", action="store_true",
                    help="hide the discard candidates (smoke-2's recipe on the layout-4 code; kept in the checkpoint)")
     p.add_argument("--brake", choices=("rate", "stop"), default="rate",

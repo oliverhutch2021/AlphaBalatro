@@ -251,12 +251,36 @@ def tiny_ppo_args(folder, updates, extra=()):
             "--no-compile", "--print-every", "1", *extra]
 
 
-def run_child(argv, env_extra=None, timeout=3600, code=None):
-    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'python'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"}
+CHILD_LOGS = ROOT / ".sync" / "logs"
+
+
+def run_child(argv, env_extra=None, timeout=3600, code=None, name="child"):
+    """A training run in a child process. Its output streams to .sync/logs/preflight-<name>.log (readable while it
+    runs), and every 2 minutes its last line is printed here, so a long check shows where it is. Past the timeout
+    the child is stopped and the check fails with its last lines."""
+    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'python'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}",
+           "PYTHONUNBUFFERED": "1"}
     env.update(env_extra or {})
     cmd = [PY, "-c", code, *argv] if code else [PY, str(HERE / "train_policy.py"), *argv]
-    p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout + p.stderr
+    CHILD_LOGS.mkdir(parents=True, exist_ok=True)
+    path = CHILD_LOGS / f"preflight-{name}.log"
+    t0 = time.time()
+    with open(path, "w") as fh:
+        p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT, text=True)
+        shown = t0
+        while p.poll() is None:
+            time.sleep(5)
+            now = time.time()
+            if now - shown >= 120:
+                shown = now
+                lines = [ln for ln in path.read_text(errors="replace").splitlines() if ln.strip()]
+                print(f"      {name}, {now - t0:.0f} s: {lines[-1][:150] if lines else '(no output yet)'}", flush=True)
+            if now - t0 > timeout:
+                p.kill()
+                p.wait()
+                out = path.read_text(errors="replace")
+                return -9, out + f"\nstopped after {timeout} s (preflight's limit); the full output is in {path}"
+    return p.returncode, path.read_text(errors="replace")
 
 
 def read_log(folder):
@@ -283,7 +307,7 @@ tp.main()
 
 def check_oom_guard(a):
     with tempfile.TemporaryDirectory() as d:
-        rc, out = run_child(tiny_ppo_args(Path(d) / "run", 1), code=OOM_CHILD, timeout=1800)
+        rc, out = run_child(tiny_ppo_args(Path(d) / "run", 1), code=OOM_CHILD, timeout=1800, name="oom-guard")
         log = read_log(Path(d) / "run")
     if rc != 0:
         return False, "the run stopped: " + out.strip().splitlines()[-1][:200]
@@ -307,14 +331,14 @@ def check_resume(a):
     with tempfile.TemporaryDirectory() as d:
         straight, part, again = Path(d) / "straight", Path(d) / "part", Path(d) / "again"
         for folder, n in ((straight, 3), (part, 2)):
-            rc, out = run_child(tiny_ppo_args(folder, n), timeout=1800)
+            rc, out = run_child(tiny_ppo_args(folder, n), timeout=1800, name=f"resume-{folder.name}")
             if rc != 0:
                 return False, f"{folder.name} failed: " + out.strip().splitlines()[-1][:200]
         shutil.copytree(part, again)
         saved = torch_mod().load(part / "latest.pt", map_location="cpu", weights_only=False)["state"]
         outs = []
         for folder in (part, again):
-            rc, out = run_child(tiny_ppo_args(folder, 3), timeout=1800)
+            rc, out = run_child(tiny_ppo_args(folder, 3), timeout=1800, name=f"resume-{folder.name}-3")
             if rc != 0 or "Resuming" not in out:
                 return False, f"resuming {folder.name} failed: " + out.strip().splitlines()[-1][:200]
             outs.append(out)
@@ -353,7 +377,7 @@ def check_speed(a):
     if a.quick or not torch.cuda.is_available() or a.cpu:
         raise Skip("needs the GPU at full size (run without --quick)")
     with tempfile.TemporaryDirectory() as d:
-        rc, out = run_child(full_args(Path(d) / "run", 3), timeout=3600)
+        rc, out = run_child(full_args(Path(d) / "run", 3), timeout=3600, name="speed")
         log = read_log(Path(d) / "run")
     if rc != 0 or len(log) < 3:
         return False, "the run failed: " + out.strip().splitlines()[-1][:200]
@@ -437,12 +461,12 @@ def check_learns(a):
     torch = torch_mod()
     with tempfile.TemporaryDirectory() as d:
         if a.quick or not torch.cuda.is_available() or a.cpu:
-            rc, out = run_child(tiny_ppo_args(Path(d) / "run", 3), timeout=3600)
+            rc, out = run_child(tiny_ppo_args(Path(d) / "run", 3), timeout=3600, name="learns")
             log = read_log(Path(d) / "run")
             finite = all(math.isfinite(r["policy"]) and math.isfinite(r["value"]) for r in log)
             return rc == 0 and len(log) == 3 and finite, (
                 f"CPU, tiny: 3 updates, losses finite {finite} (the climb is checked at full size)")
-        rc, out = run_child(full_args(Path(d) / "run", 12), timeout=3 * 3600)
+        rc, out = run_child(full_args(Path(d) / "run", 12), timeout=3 * 3600, name="learns")
         log = read_log(Path(d) / "run")
     if rc != 0 or not log:
         return False, "the run failed: " + out.strip().splitlines()[-1][:200]
