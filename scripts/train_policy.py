@@ -561,15 +561,63 @@ def save(torch, path: Path, model, extra: dict | None = None) -> None:
 
 def load_model(torch, path: Path, device):
     ck = torch.load(path, map_location=device, weights_only=False)
-    if ck.get("layout_version") != LAYOUT_VERSION:
+    upgraded = ck.get("layout_version") == 3 and LAYOUT_VERSION == 4
+    if upgraded:
+        # A layout-3 checkpoint (smoke-2's, before the discard candidates) loads with them hidden: it plays as it
+        # did (lab #38; `upgrade_v3`).
+        ck["cfg"] = {**ck["cfg"], "discards": False}
+    elif ck.get("layout_version") != LAYOUT_VERSION:
         raise SystemExit(f"{path}: input layout version {ck.get('layout_version')}, this code reads {LAYOUT_VERSION} "
                          "(the inputs moved: v2 the hand's features, v3 the play candidates, v4 the discard "
                          "candidates): it would load with its "
                          "inputs scrambled; train afresh")
     model = build_model(torch, **ck["cfg"]).to(device)
+    if upgraded:
+        upgrade_v3(torch, ck, model)
     check_growth(ck.get("layout", {}), dict(model.lay))
     load_widened(torch, model, ck["model"])
     return model, ck
+
+
+def upgrade_v3(torch, ck: dict, model) -> None:
+    """Layout 3 to 4 (lab #38: smoke-2's checkpoints on the code with discard candidates), in place. Layout 4 adds
+    the "dcands" group: a projection of its own (new weights, never used while the discard candidates are hidden)
+    and a row of the group embedding at dcands' place, which moves the global token's row one on. So the saved
+    group embedding gets a zero row there; the optimiser's state is moved to the new places of the same parameters
+    by name, with the same row inserted in Adam's moments. With the discard tokens hidden (never present) the
+    network computes what it computed (`scripts/preflight.py`'s `upgrade` check replays a checkpoint's evaluation
+    seed by seed)."""
+    gi = GROUPS.index("dcands")
+
+    def grow(w):
+        return torch.cat([w[:gi], torch.zeros_like(w[:1]), w[gi:]], 0)
+
+    ck["model"] = dict(ck["model"])
+    ck["model"]["group_emb.weight"] = grow(ck["model"]["group_emb.weight"])
+    own = model.state_dict()
+    for k in own:
+        if k.startswith("proj.dcands."):
+            ck["model"][k] = own[k].clone()  # the new projection keeps its fresh start
+    lay = dict(ck.get("layout") or {})
+    lay["dcands"] = tuple(model.lay["dcands"])
+    ck["layout"] = lay
+    if "opt" in ck:
+        new_names = [n for n, _ in model.named_parameters()]
+        old_names = [n for n in new_names if not n.startswith("proj.dcands.")]
+        opt = ck["opt"]
+        state = {}
+        for i, st in opt["state"].items():
+            name = old_names[int(i)]
+            st = dict(st)
+            if name == "group_emb.weight":
+                st = {k: grow(v) if torch.is_tensor(v) and v.dim() == 2 else v for k, v in st.items()}
+            state[new_names.index(name)] = st
+        groups = [dict(g, params=list(range(len(new_names)))) for g in opt["param_groups"]]
+        if len(groups) != 1:
+            raise ValueError("upgrade_v3: one parameter group expected")
+        ck["opt"] = {"state": state, "param_groups": groups}
+    ck["layout_version"] = LAYOUT_VERSION
+    ck["upgraded_from"] = 3
 
 
 def check_growth(saved: dict, now: dict) -> None:
@@ -1245,7 +1293,8 @@ def eval_policy(a) -> dict:
 def explain(a) -> dict:
     """Each value head's explained variance for a checkpoint (S, lab #38), on fresh play under training's rules:
     `--envs` runs played `--steps` moves by the network (sampled, as training plays), each head's lambda-return
-    worked out as training does, and 1 - Var(return - value) / Var(return)."""
+    worked out as training does, and 1 - Var(return - value) / Var(return), over the positions whose run ends inside
+    the window (B: `--lam 1.0 --envs 64 --steps 4096` for Monte Carlo returns)."""
     torch = need_torch()
     fast_float32(torch, a)
     from balatro_meta.env import VecEnv
@@ -1291,9 +1340,22 @@ def explain(a) -> dict:
         delta = rews[t] + gam[t][:, None] * vals[t + 1] * nonterm - vals[t]
         adv = delta + gam[t][:, None] * a.lam * nonterm * adv
         rets[t] = adv + vals[t]
-    out = {"model": str(a.model), "envs": N, "steps": T, "lam": a.lam, "spread_known": known}
+    # B's ruling 3 (lab #38): a position whose run is cut by the window's end has the head's own value at t = T in
+    # its "return", which flatters the head. Scored by default: only positions whose run ends inside the window
+    # (with --lam 1.0 their returns are Monte Carlo); the all-positions figure is kept beside it.
+    ended = np.zeros((T, N), dtype=bool)
+    running = np.zeros(N, dtype=bool)
+    for t in range(T - 1, -1, -1):
+        running |= dones[t] > 0
+        ended[t] = running
+    out = {"model": str(a.model), "envs": N, "steps": T, "lam": a.lam, "spread_known": known,
+           "positions": int(T * N), "positions_scored": int(ended.sum()),
+           "positions_scored_share": round(float(ended.mean()), 4)}
     for h, name in ((WIN, "win"), (DEPTH, "depth")):
-        R, V = rets[..., h].ravel(), vals[:T, :, h].ravel()
+        Ra, Va = rets[..., h].ravel(), vals[:T, :, h].ravel()
+        out[f"explained_{name}_all"] = (float(1 - (Ra - Va).var() / Ra.var())
+                                       if Ra.var() > 1e-12 and known else None)
+        R, V = rets[..., h][ended], vals[:T, :, h][ended]
         var = R.var()
         # With the spread unknown (a checkpoint kept without it) the values' units are lost: the explained variance
         # at the best scale, the square of their correlation, is the most the head could explain.
@@ -1326,7 +1388,7 @@ def gae(xp, r, vals, last_v, done, gamma, lam: float):
 
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
-              warm: bool, shop_ent_mult: float = 1.0) -> dict:
+              warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0) -> dict:
     """Adds PPO's loss gradients on minibatch `mb` (indices into `batch`) to the network's, worked out `micro`
     positions at a time so a big minibatch fits in the GPU's memory: the same gradients as the whole minibatch at
     once. Returns the minibatch's mean policy, value and entropy losses, clipped share and approximate KL divergence
@@ -1334,7 +1396,8 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
     training crawls rather than failing.)"""
     fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
     fsh = rest[0] if rest else None
-    out = dict.fromkeys(("policy", "value", "entropy", "clip", "kl", "entropy_shop", "entropy_round"), 0.0)
+    out = dict.fromkeys(("policy", "value", "entropy", "clip", "kl", "kl_brake", "entropy_shop", "entropy_round",
+                         "outliers_shop", "outliers_round"), 0.0)
     n = len(mb)
     for c in range(0, n, micro):
         sub = mb[c:c + micro]
@@ -1343,7 +1406,14 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
             lp, ent, v = pp.evaluate(fx[sub].float(), fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
         log_ratio = (lp - flp[sub]).clamp(-20.0, 20.0)
         ratio = torch.exp(log_ratio)
-        pg = -torch.min(ratio * fadv[sub], ratio.clamp(1 - clip, 1 + clip) * fadv[sub]).mean()
+        adv = fadv[sub]
+        surr = torch.min(ratio * adv, ratio.clamp(1 - clip, 1 + clip) * adv)
+        if dual_clip > 0:
+            # Dual clip (B, lab #38): for a negative advantage the clipped objective doesn't clip, so one sampled
+            # move whose probability rose x150 carries a huge r*A and dominates the minibatch's gradient. Bounded
+            # at dual_clip * A (no gradient beyond), as in dual-clip PPO.
+            surr = torch.where(adv < 0, torch.max(surr, dual_clip * adv), surr)
+        pg = -surr.mean()
         vl = ((v - fret[sub]) ** 2).sum(-1).mean()
         el = ent.mean()
         if fsh is not None:
@@ -1363,7 +1433,31 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
         out["clip"] += float(((ratio - 1).abs() > clip).float().mean().detach()) * w
         # (ratio - 1) - log(ratio): never below zero, so a big move towards the moves it already made shows too.
         out["kl"] += float(((ratio - 1) - log_ratio).mean().detach()) * w
+        # The brake's reading (B, lab #38): the same with each sample's log-ratio held to +-1, so one outlier adds
+        # at most about 2e-4 to a 4,096 minibatch instead of tripping the brake by itself.
+        lr1 = log_ratio.detach().clamp(-1.0, 1.0)
+        out["kl_brake"] += float(((torch.exp(lr1) - 1) - lr1).mean()) * w
+        far = log_ratio.detach().abs() > 2.0  # outliers: a move's probability moved more than e^2 = 7.4 times
+        if fsh is not None:
+            out["outliers_shop"] += float((far & fsh[sub]).sum())
+            out["outliers_round"] += float((far & ~fsh[sub]).sum())
+        else:
+            out["outliers_round"] += float(far.sum())
     return out
+
+
+def whole_batch_kl(torch, pp, batch, n: int, micro: int, device) -> float:
+    """The mean of (r - 1) - ln r over the whole batch before any step, without gradients (act = learn, B)."""
+    fx, fl, fk, fs, ft, fc, flp, *_ = batch
+    total = 0.0
+    with torch.no_grad():
+        for c in range(0, n, micro):
+            sub = slice(c, min(c + micro, n))
+            with autocast(torch, device):
+                lp, _, _ = pp.evaluate(fx[sub].float(), fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
+            lr = (lp.float() - flp[sub]).clamp(-20.0, 20.0)
+            total += float(((torch.exp(lr) - 1) - lr).sum())
+    return total / max(n, 1)
 
 
 def judge_progress(best: dict | None, win: float, ante: float, runs: int, judge_runs: int, drop: float) -> str:
@@ -1432,12 +1526,20 @@ def ppo(a) -> dict:
         model, ck = load_model(torch, latest, device)
         state = ck["state"]
         print(f"Resuming from {latest}: {state['updates']} updates, {state['stats']['runs']:,} runs.", flush=True)
+        if a.no_discard_cands and model.discards:
+            print("Warning: --no-discard-cands is ignored on a resume; the checkpoint shows the discard candidates.",
+                  flush=True)
+        if ck.get("upgraded_from") == 3:
+            print("A layout-3 checkpoint, loaded with the discard candidates hidden (it plays as it did).", flush=True)
         if state.get("micro") and state["micro"] < a.micro:
             a.micro = state["micro"]  # a micro-batch halved for memory stays halved
     else:
         if a.init:
             model, _ = load_model(torch, Path(a.init), device)
             print(f"Starting from {a.init}.", flush=True)
+            if a.no_discard_cands != (not model.discards):
+                print(f"Warning: --init's network {'hides' if not model.discards else 'shows'} the discard "
+                      "candidates; --no-discard-cands does not change that.", flush=True)
         else:
             model = build_model(torch, a.width, a.layers, a.heads, a.width * 3,
                                 discards=not a.no_discard_cands).to(device)
@@ -1683,6 +1785,12 @@ def ppo(a) -> dict:
         scale = 1.0
         scale_sum = 0.0
         kl_max = 0.0
+        outliers = [0.0, 0.0]
+        first_kl_full = None
+        if not warm and (state["updates"] + 1) % 10 == 0:
+            # Every 10th update, act = learn on the whole batch (B, lab #38): the KL between the play that acted and
+            # the network before any step, over every position, not one minibatch.
+            first_kl_full = whole_batch_kl(torch, pp, batch, T * N, a.micro, device)
         for _ in range(a.epochs):
             perm = torch.randperm(T * N, device=device)
             for k in range(0, T * N, a.minibatch):
@@ -1693,7 +1801,7 @@ def ppo(a) -> dict:
                 while True:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
-                                        a.value_coef, a.ent_coef, warm, a.shop_ent_mult)
+                                        a.value_coef, a.ent_coef, warm, a.shop_ent_mult, a.dual_clip)
                         break
                     except torch.cuda.OutOfMemoryError:
                         if a.micro <= 128:
@@ -1708,7 +1816,10 @@ def ppo(a) -> dict:
                     # (B, lab #38: precision, a stale input).
                     first_kl = got["kl"]
                 kl_max = max(kl_max, got["kl"])  # B's nit: a pass that breaches over and over shows here
-                if not warm and a.target_kl and got["kl"] > 1.5 * a.target_kl:
+                kl_read = got["kl"] if a.brake_kl == "raw" else got["kl_brake"]
+                outliers[0] += got["outliers_shop"]
+                outliers[1] += got["outliers_round"]
+                if not warm and a.target_kl and kl_read > 1.5 * a.target_kl:
                     breaches += 1
                     if not braked:
                         braked, brake_at = True, nb
@@ -1784,7 +1895,9 @@ def ppo(a) -> dict:
                "braked": braked, "brake_at": brake_at, "breaches": breaches, "minibatches": nb,
                "learned_share": round(nb / max(per_pass * a.epochs, 1), 4),
                "rate_share": round(scale_sum / max(nb, 1), 4),
-               "micro": a.micro, "kl_max": round(kl_max, 5),
+               "micro": a.micro, "kl_max": round(kl_max, 5), "brake_kl": a.brake_kl, "dual_clip": a.dual_clip,
+               "outliers_shop": int(outliers[0]), "outliers_round": int(outliers[1]),
+               "first_kl_full": None if first_kl_full is None else round(first_kl_full, 7),
                "lr": round(opt.param_groups[0]["lr"], 8), "beta": state["beta"],
                "spreads": [round(x, 5) for x in spread.sigma()], **last_losses,
                "recent_win_rate": round(sum(w for w, _ in recent[-2000:]) / max(len(recent[-2000:]), 1), 5),
@@ -1966,6 +2079,11 @@ def main() -> None:
                    help="rate (S's default, lab #38): a breach lowers the rate for the rest of the pass and the batch "
                         "is learned from in full; stop: the old brake, the rest of the batch thrown away")
     p.add_argument("--brake-factor", type=float, default=0.5, help="the rate's fall at each breach (--brake rate)")
+    p.add_argument("--brake-kl", choices=("clamped", "raw"), default="clamped",
+                   help="what the brake reads (B, lab #38): clamped, the KL with each sample's log-ratio held to +-1 "
+                        "(one outlier can't trip it); raw, as smoke-2 ran (the log keeps the raw kl either way)")
+    p.add_argument("--dual-clip", type=float, default=3.0,
+                   help="bound a negative advantage's objective at this times A (B, lab #38; 0: off, as smoke-2 ran)")
     p.add_argument("--brake-floor", type=float, default=0.125,
                    help="the lowest share of the update's rate the brake goes down to")
     p.add_argument("--print-every", type=int, default=5)

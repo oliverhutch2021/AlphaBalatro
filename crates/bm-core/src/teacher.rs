@@ -1725,9 +1725,6 @@ fn all_orders(run: &Run) -> Vec<Vec<usize>> {
     out
 }
 
-/// Joker orders tried for a hand, with their scores: every order (up to six jokers), else those met on a
-/// climb from the scoring order (and, when `low`, a descent from the least-scoring order), each step
-/// moving the one joker that helps most.
 /// B's hand-order gap (lab #38, the evaluator's measure): the score of `mask` with the jokers as they stand, and the
 /// best score any order of them gives (every order up to six jokers, a search beyond), on a fair copy.
 pub(crate) fn order_gap(run: &Run, mask: u64, salt: u64) -> (f64, f64) {
@@ -1741,6 +1738,9 @@ pub(crate) fn order_gap(run: &Run, mask: u64, salt: u64) -> (f64, f64) {
     (used, scored.iter().map(|o| o.1).fold(used, f64::max))
 }
 
+/// Joker orders tried for a hand, with their scores: every order (up to six jokers), else those met on a
+/// climb from the scoring order (and, when `low`, a descent from the least-scoring order), each step
+/// moving the one joker that helps most.
 fn scored_orders(
     run: &Run,
     low: bool,

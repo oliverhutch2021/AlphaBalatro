@@ -658,3 +658,105 @@ def test_hidden_discard_candidates_leave_discards_to_the_card_head():
         lp, _, _ = pp.evaluate(x, legal, kind, slot, to, cards)
     assert (slot == -1).all() and torch.allclose(lp, logp, atol=1e-4)
     assert ((cards.sum(1) >= 1) & (cards.sum(1) <= 5)).all()
+
+
+def test_a_layout_3_checkpoint_loads_with_discards_hidden_and_plays_the_same(tmp_path):
+    """Lab #38: smoke-2's checkpoints (layout 3, before the discard candidates) load on layout-4 code with the
+    discard tokens hidden and the global token's group row moved on; the network computes what it computed, and the
+    optimiser's state follows its parameters. (A replay of smoke-2's update 300 on 400 evaluator seeds against the
+    code that trained it ended every seed the same.)"""
+    from balatro_meta.env import VecEnv
+
+    torch.manual_seed(3)
+    m = tp.build_model(torch, 32, 1, 2, 64, discards=False)
+    m.eval()
+    opt = torch.optim.Adam(m.parameters(), lr=1e-3)
+    env = VecEnv(8, seed=5, auto=True, skips=False)
+    x = torch.from_numpy(env.observe().copy())
+    m.train()
+    h, _, c = m.encode(x)
+    (h.mean() + c.mean()).backward()
+    opt.step()
+    m.eval()
+    # A layout-3 checkpoint of the same network: no dcands projection, the group embedding without dcands' row.
+    gi = tp.GROUPS.index("dcands")
+    names = [n for n, _ in m.named_parameters()]
+    old_names = [n for n in names if not n.startswith("proj.dcands.")]
+    sd = {k: v for k, v in m.state_dict().items() if not k.startswith("proj.dcands.")}
+    ge = sd["group_emb.weight"]
+    sd["group_emb.weight"] = torch.cat([ge[:gi], ge[gi + 1:]], 0)
+    o = opt.state_dict()
+    st = {}
+    for i, n in enumerate(names):
+        if n in old_names and i in o["state"]:
+            s = dict(o["state"][i])
+            if n == "group_emb.weight":
+                s = {k: torch.cat([v[:gi], v[gi + 1:]], 0) if torch.is_tensor(v) and v.dim() == 2 else v
+                     for k, v in s.items()}
+            st[old_names.index(n)] = s
+    lay = {k: v for k, v in m.lay.items() if k != "dcands"}
+    cfg = {k: v for k, v in m.cfg.items() if k != "discards"}
+    p = tmp_path / "v3.pt"
+    torch.save({"cfg": cfg, "model": sd, "layout": lay, "layout_version": 3,
+                "opt": {"state": st, "param_groups": [dict(o["param_groups"][0], params=list(range(len(old_names))))]},
+                "state": {"updates": 1}}, p)
+    m2, ck = tp.load_model(torch, p, torch.device("cpu"))
+    m2.eval()
+    assert ck["upgraded_from"] == 3 and m2.discards is False and ck["cfg"]["discards"] is False
+    with torch.no_grad():
+        a1, _, b1 = m.encode(x)
+        a2, _, b2 = m2.encode(x)
+    nd = tp.DISCARD_CANDS + 1  # the hidden discard tokens come last: masked, their fresh projection is never read
+    assert torch.allclose(b1, b2, atol=1e-6) and torch.allclose(a1[:, :-nd], a2[:, :-nd], atol=1e-6)
+    legal = torch.ones(8, tp.N_KINDS, dtype=torch.bool)
+    torch.manual_seed(1)
+    r1 = tp.Parts(torch, m).act(x, legal, greedy=True)
+    r2 = tp.Parts(torch, m2).act(x, legal, greedy=True)
+    assert all(torch.equal(u, v) for u, v in zip(r1[:4], r2[:4])) and torch.allclose(r1[4], r2[4], atol=1e-5)
+    opt2 = torch.optim.Adam(m2.parameters(), lr=1e-3)
+    opt2.load_state_dict(ck["opt"])
+    first = dict(m.named_parameters())
+    checked = 0
+    for n, q in m2.named_parameters():
+        if n in old_names and first[n] in opt.state:
+            assert torch.allclose(opt2.state[q]["exp_avg"], opt.state[first[n]]["exp_avg"]), n
+            checked += 1
+    assert checked > 10 and "group_emb.weight" in [n for n in old_names if first[n] in opt.state]
+
+
+def test_one_outlier_neither_trips_the_brake_nor_drives_the_step():
+    """B, lab #38 (smoke-2's updates 230-300): a single sampled move whose probability rose x10^6, with a negative
+    advantage, tripped the brake by itself (the minibatch's mean KL) and dominated the gradient (an unclipped r*A).
+    With the brake reading the clamped KL and the dual clip it does neither; the old reading still shows it."""
+    from balatro_meta.env import VecEnv
+
+    torch.manual_seed(7)
+    n = 256
+    env = VecEnv(n, seed=8, auto=True, skips=False)
+    x = torch.from_numpy(env.observe().copy())
+    legal = torch.from_numpy(tp.Guard(n, skips=False, shop_cap=tp.SHOP_CAP).mask(env.legal_kinds()))
+    model = tp.build_model(torch, 32, 1, 2, 64)
+    model.eval()
+    pp = tp.Parts(torch, model)
+    with torch.no_grad():
+        kind, slot, to, cards, logp, _ = pp.act(x, legal)
+    adv = torch.randn(n) * 0.1
+    def batch_with(outlier: bool):
+        flp, a = logp.clone(), adv.clone()
+        if outlier:
+            flp[0] = logp[0] - math.log(1e6)  # the play that acted gave this move a millionth of today's chance
+            a[0] = -1.0
+        return (x.half(), legal, kind, slot, to, cards, flp, a, torch.zeros(n, tp.N_VALUES), torch.zeros(n, dtype=torch.bool))
+    def run(outlier, dual, ):
+        model.zero_grad(set_to_none=True)
+        model.train()
+        got = tp.ppo_grads(torch, pp, batch_with(outlier), torch.arange(n), n, torch.device("cpu"), 0.2, 0.0, 0.0,
+                           False, 1.0, dual)
+        g = math.sqrt(sum(float((p.grad ** 2).sum()) for p in model.parameters() if p.grad is not None))
+        return got, g
+    clean, g0 = run(False, 3.0)
+    fixed, g1 = run(True, 3.0)
+    old, g2 = run(True, 0.0)
+    assert fixed["kl_brake"] < 1.5 * 0.02 and old["kl"] > 1.5 * 0.02, (fixed["kl_brake"], old["kl"])
+    assert fixed["outliers_round"] + fixed["outliers_shop"] >= 1
+    assert g1 < 2 * g0 and g2 > 10 * g0, (g0, g1, g2)

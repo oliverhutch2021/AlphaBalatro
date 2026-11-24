@@ -40,6 +40,9 @@ pub struct Tally {
     pub shops: Vec<[i64; 4]>,
     /// The shop now open: (ante, money as it opened, rerolls before it).
     pub shop_open: Option<(i64, i64, u64)>,
+    /// The ante of the blind last selected: a shop counts under the ante of the blind it follows (B's note: the
+    /// ante goes up at a boss's end, before its cash-out).
+    pub blind_ante: i64,
     /// B's hand-order gap (lab #38), counted when the evaluator asks (`Env::measure_order`): hands played with two or
     /// more jokers, those some other joker order would have scored more, and those where it would have beaten the
     /// blind the order used did not.
@@ -99,7 +102,7 @@ impl Tally {
             MoveKind::RedeemVoucher => self.vouchers += 1,
             MoveKind::CashOut => {
                 self.blinds_beaten += 1;
-                self.shop_open = Some((i64::from(run.ante), run.money, self.rerolls));
+                self.shop_open = Some((self.blind_ante, run.money, self.rerolls));
             }
             MoveKind::LeaveShop => {
                 if let Some((ante, open, r0)) = self.shop_open.take() {
@@ -107,6 +110,7 @@ impl Tally {
                 }
             }
             MoveKind::SelectBlind => {
+                self.blind_ante = i64::from(run.ante);
                 if let Some(b) = run.blind.as_ref() {
                     if matches!(b.kind, BlindKind::Boss(_)) {
                         self.bosses.push(blind_name(b.kind));

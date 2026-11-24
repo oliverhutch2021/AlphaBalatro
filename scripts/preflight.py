@@ -311,6 +311,7 @@ def check_resume(a):
             if rc != 0:
                 return False, f"{folder.name} failed: " + out.strip().splitlines()[-1][:200]
         shutil.copytree(part, again)
+        saved = torch_mod().load(part / "latest.pt", map_location="cpu", weights_only=False)["state"]
         outs = []
         for folder in (part, again):
             rc, out = run_child(tiny_ppo_args(folder, 3), timeout=1800)
@@ -324,10 +325,16 @@ def check_resume(a):
     if pick(p3[2]) != pick(g3[2]):
         diff = [k for k in COMPARED if p3[2].get(k) != g3[2].get(k)]
         return False, f"two resumes from one checkpoint differ in {diff}"
+    # B's note (a): what the checkpoint carries, as loaded, equals the straight run's update-2 row exactly.
+    loaded_spreads = [round(x, 5) for x in tp.Spread(state=saved["spread"]).sigma()]
+    if loaded_spreads != s3[1]["spreads"] or saved["beta"] != s3[1]["beta"]:
+        return False, (f"the checkpoint carries spreads {loaded_spreads}, beta {saved['beta']}; the straight run had "
+                       f"{s3[1]['spreads']}, {s3[1]['beta']} after update 2")
     off = [k for k in CARRIED if p3[2].get(k) != s3[2].get(k)]
     spread_gap = max(abs(x - y) / max(abs(y), 1e-9) for x, y in zip(p3[2]["spreads"], s3[2]["spreads"]))
     ok = not off and spread_gap < 0.2
-    return ok, (f"first two updates identical; two resumes identical; carried {'all equal' if not off else off} "
+    return ok, (f"first two updates identical; the checkpoint's spreads and beta equal the straight run's; two "
+                f"resumes identical; carried {'all equal' if not off else off} "
                 f"(rate, beta, micro-batch); spreads within {spread_gap:.1%} of the straight run's")
 
 
@@ -372,7 +379,7 @@ def known_checkpoint(a):
             ck = torch.load(p, map_location="cpu", weights_only=False)
         except Exception:
             continue
-        if ck.get("layout_version") == tp.LAYOUT_VERSION:
+        if ck.get("layout_version") in (tp.LAYOUT_VERSION, 3):  # layout 3 loads, discard candidates hidden
             return p
     return None
 
@@ -398,6 +405,17 @@ def check_known(a):
 
     cpu, cpu_win = play(torch.device("cpu"))
     detail = f"{path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}, {runs} seeds: CPU won {cpu_win:.2%}"
+    # Against the evaluation recorded when the checkpoint was made (its run's evals.jsonl, same seeds and order).
+    recorded = None
+    evals = path.parent / "evals.jsonl"
+    if path.name.startswith("eval-") and evals.exists():
+        upd = int(path.stem.split("-")[1])
+        for line in evals.read_text().splitlines():
+            r = json.loads(line)
+            if r.get("updates") == upd and r.get("run_stages"):
+                recorded = r["run_stages"][:runs]
+    if recorded:
+        detail += f"; against the recorded evaluation, CPU differs on {sum(x != y for x, y in zip(cpu, recorded)) / runs:.2%}"
     if torch.cuda.is_available() and not a.cpu:
         g1, w1 = play(torch.device("cuda"))
         g2, _ = play(torch.device("cuda"))
@@ -405,6 +423,8 @@ def check_known(a):
         dev_diff = sum(x != y for x, y in zip(g1, cpu)) / runs
         detail += (f"; GPU won {w1:.2%}; seeds ending differently: GPU against GPU {rep_diff:.2%}, GPU against CPU "
                    f"{dev_diff:.2%}")
+        if recorded:
+            detail += f", GPU against the recorded evaluation {sum(x != y for x, y in zip(g1, recorded)) / runs:.2%}"
     return True, detail
 
 

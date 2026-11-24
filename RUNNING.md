@@ -1966,6 +1966,36 @@ and renting. In:
 - The fair-copy test counts the screens showing play and discard candidates (both parts are in its comparison).
 - `.sync/after-smoke-2.sh`: `explain` on update 300 with `--lam 1.0`; after the extension, preflight then smoke-3.
 
+## Step 74: smoke-2 at update 300, the brake's outliers, layout-3 checkpoints on layout-4 code (lab #38, 24 November)
+
+Smoke-2 at update 300 (evaluator, 10,000 seeds): **18.67% won**, mean ante 6.54, 17.96 blinds beaten a run; update
+200 13.11%, update 100 2.09%; paired u300 - u200 +0.82 blinds (95% +0.72 to +0.93). B: line 3 holds, line 2 holds,
+line 1 fails (66 of 300 updates under a `rate_share` of 0.8), counted as an instrument fault: from update 230 one
+sampled move whose probability had risen x150 or more tripped the brake by itself (the minibatch's mean KL; one
+update read 114), and with a negative advantage it also drove the step (the clipped objective doesn't clip there);
+the learner ran at about a third of its rate for the last 70 updates while still climbing. The user synced before
+the after-smoke-2 script ran, so the PC had layout-4 code that refused smoke-2's checkpoints.
+In:
+- **Layout-3 checkpoints load on layout-4 code** (`upgrade_v3`): a zero row in the group embedding at dcands'
+  place (the global token's row moves one on), the new projection's fresh weights, the discard candidates hidden,
+  Adam's state moved to its parameters by name. Smoke-2's update 300 on 400 evaluator seeds ends every seed the
+  same as on the code that trained it (d629f54), on the CPU; CPU against the PC's recorded GPU evaluation: 16 of
+  400 differ (the natural rate between devices).
+- **B's brake fix**, the default for new runs: the dual clip (`--dual-clip 3`: a negative advantage's objective
+  bounded at 3A); the brake reads the KL with each sample's log-ratio held to +-1 (`--brake-kl clamped`; the raw
+  `kl` stays in the log, `kl_brake` beside it); `outliers_shop`/`outliers_round` (samples whose probability moved
+  more than e^2); `first_kl_full` every 10th update (act = learn over the whole batch). A test plants one x10^6
+  move with a negative advantage: it trips neither the clamped brake nor the step (the old reading trips both).
+  `--dual-clip 0 --brake-kl raw` is smoke-2's brake, which smoke-2's extension and smoke-3 keep (like for like).
+- **B's notes:** `explain` scores only positions whose run ends inside the window (`positions_scored_share`; the
+  all-positions figure beside it); preflight's resume check also compares the checkpoint's spreads and beta, as
+  loaded, with the straight run's update-2 row; a warning when `--no-discard-cands` meets a checkpoint or `--init`
+  that says otherwise; a shop counts under the ante of the blind it follows; `order_gap` no longer sits under
+  `scored_orders`' comment. Preflight's `known` takes layout-3 checkpoints and compares with the evaluation
+  recorded when the checkpoint was made.
+- `make smoke-learner-2-extend`; `.sync/after-preflight.sh`: sync, build, preflight, then smoke-2's update-300
+  checks (exam, exchange evaluation, `explain --lam 1.0 --envs 64 --steps 4096`), the extension to 600, smoke-3.
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001
