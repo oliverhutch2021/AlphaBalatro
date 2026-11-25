@@ -1194,7 +1194,8 @@ def survival(ante_hist: list[int]) -> list[float]:
 
 def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int, skips: bool, shop_cap: int,
                greedy: bool = True, watch=None, block_runs: int = 0,
-               engine_rounds: bool = False, measure_order: bool = False) -> tuple[dict, list[str], "RunBook"]:
+               engine_rounds: bool = False, measure_order: bool = False,
+               intervene=None) -> tuple[dict, list[str], "RunBook"]:
     """Play each of `seeds` once with the network (likeliest moves unless `greedy` is False), under training's own
     rules; returns (stats, each seed's ending stage letter, the RunBook). With `engine_rounds` the teacher plays the
     rounds and the network everything else (S, lab #38: the exchange evaluation, how much of the wall is play)."""
@@ -1232,6 +1233,9 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
             ek, ea, in_round = env.round_moves()
             kind_np = np.where(in_round, ek, kind_np)
             args = np.where(in_round, ea, args).astype(np.uint64)
+        if intervene is not None:
+            # A test's hand on the moves (S's spend test, lab #38): it may replace some before they are played.
+            kind_np, args = intervene(env, kind_np, args, legal_np, slot_run)
         _, done, won, refused, ante = env.step(kind_np, args)
         cleared = env.cleared
         endings = dict(env.take_endings()) if done.any() else {}

@@ -2036,6 +2036,26 @@ In (smoke-4's code):
   `.sync/after-smoke-3.sh`: sync, build, smoke-3's update-300 `explain` (under 0.3 for depth stops it, S's rule),
   preflight, smoke-4.
 
+## Step 77: the money question, against what was learned before (lab #38, 25 November)
+
+S (25 Nov 15:25): the learner hoards (from ante 4 it carries $55 to $135, 0.018 vouchers a run) and dies rich. The
+user's catch: the teacher's money was studied before, and every way of spending more lost or tied: `spend-down=25`
+-0.45 and `=15` -2.85 (step 53, forced rerolls above a floor, S's arm R near enough), the four money retunes of step
+32 (-4.45 to level), `freeze-money` -5.6 (step 40), the spending ceiling in danger nil (lab #33), extra shop draws
+worth x1.16 to x1.38 (step 63). The network hoards far more than the teacher did (the teacher's median at a loss was
+$23), so its own test is still run, read against that prior.
+In:
+- **The value probe** (`scripts/value_probe.py`), smoke-3's u300, 3,000 shop states at antes 4-8 with $40 or more
+  (mean $79.5), money lowered by $10 and $20 with all else held: the depth head is indifferent (-$20: -0.03 blinds,
+  S's 0.1-blind line not met); **the win head values money**, $20 = 1.6 points of winning chance (1.2 at ante 4 to
+  2.7 at ante 8; 2.1 at $90 or more). Rising with wealth past the interest cap, it reads like "rich runs win", S's
+  hypothesis, in the win head. Whether the charge is wrong is the spend test's to say.
+  `results/policy/value-probe-smoke-3-300.json`.
+- **The spend test** (`scripts/spend_test.py`): base, R (the engine rerolls where the network would leave a shop
+  with money - the reroll's price >= $25, at most 20 a shop), RV (R, the voucher redeemed first) on the evaluator's
+  first 2,000 seeds, paired. Through a hook in `play_seeds` (none by default) and a read-only `VecEnv.shop()`. Too
+  slow on the cloud's CPU; it runs on the PC's GPU after smoke-4 (about 10 minutes).
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001

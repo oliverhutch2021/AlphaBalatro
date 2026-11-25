@@ -124,6 +124,12 @@ class VecEnv:
         """Never start a new run on these seeds (lab #38: the evaluator's and the exam's)."""
         self._env.reject_seeds(list(seeds))
 
+    def shop(self) -> np.ndarray:
+        """Each run's shop now (n x 4): in a shop (1/0), money, the reroll's price, the first voucher's price (-1)."""
+        out = np.empty((self.n, 4), dtype=np.float64)
+        self._env.shop_into(out)
+        return out
+
     def discard_candidates(self, on: bool = True) -> None:
         """Work out the discard candidates (lab #38); off for a network that hides them, saving the engine's time."""
         self._env.discard_candidates(bool(on))

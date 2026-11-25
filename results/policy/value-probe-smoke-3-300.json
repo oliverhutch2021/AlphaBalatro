@@ -1,0 +1,132 @@
+{
+ "model": "/tmp/s/s3/eval-000300.pt",
+ "states": 3000,
+ "money_mean": 79.5,
+ "by_delta": {
+  "10": {
+   "all": {
+    "n": 3000,
+    "win_points": 0.766,
+    "depth_blinds": -0.018,
+    "depth_blinds_se": 0.001
+   },
+   "by_ante": {
+    "4": {
+     "n": 1172,
+     "win_points": 0.564,
+     "depth_blinds": -0.013,
+     "depth_blinds_se": 0.002
+    },
+    "5": {
+     "n": 985,
+     "win_points": 0.722,
+     "depth_blinds": -0.013,
+     "depth_blinds_se": 0.002
+    },
+    "6": {
+     "n": 556,
+     "win_points": 1.021,
+     "depth_blinds": -0.024,
+     "depth_blinds_se": 0.002
+    },
+    "7": {
+     "n": 218,
+     "win_points": 1.213,
+     "depth_blinds": -0.037,
+     "depth_blinds_se": 0.003
+    },
+    "8": {
+     "n": 69,
+     "win_points": 1.342,
+     "depth_blinds": -0.05,
+     "depth_blinds_se": 0.005
+    }
+   },
+   "by_money": {
+    "40-59": {
+     "n": 959,
+     "win_points": 0.629,
+     "depth_blinds": 0.01,
+     "depth_blinds_se": 0.002
+    },
+    "60-89": {
+     "n": 1208,
+     "win_points": 0.699,
+     "depth_blinds": -0.024,
+     "depth_blinds_se": 0.001
+    },
+    "90+": {
+     "n": 833,
+     "win_points": 1.02,
+     "depth_blinds": -0.042,
+     "depth_blinds_se": 0.001
+    }
+   }
+  },
+  "20": {
+   "all": {
+    "n": 3000,
+    "win_points": 1.577,
+    "depth_blinds": -0.03,
+    "depth_blinds_se": 0.002
+   },
+   "by_ante": {
+    "4": {
+     "n": 1172,
+     "win_points": 1.191,
+     "depth_blinds": -0.018,
+     "depth_blinds_se": 0.004
+    },
+    "5": {
+     "n": 985,
+     "win_points": 1.483,
+     "depth_blinds": -0.021,
+     "depth_blinds_se": 0.004
+    },
+    "6": {
+     "n": 556,
+     "win_points": 2.068,
+     "depth_blinds": -0.044,
+     "depth_blinds_se": 0.004
+    },
+    "7": {
+     "n": 218,
+     "win_points": 2.454,
+     "depth_blinds": -0.072,
+     "depth_blinds_se": 0.007
+    },
+    "8": {
+     "n": 69,
+     "win_points": 2.731,
+     "depth_blinds": -0.101,
+     "depth_blinds_se": 0.01
+    }
+   },
+   "by_money": {
+    "40-59": {
+     "n": 959,
+     "win_points": 1.326,
+     "depth_blinds": 0.036,
+     "depth_blinds_se": 0.005
+    },
+    "60-89": {
+     "n": 1208,
+     "win_points": 1.432,
+     "depth_blinds": -0.044,
+     "depth_blinds_se": 0.003
+    },
+    "90+": {
+     "n": 833,
+     "win_points": 2.074,
+     "depth_blinds": -0.085,
+     "depth_blinds_se": 0.003
+    }
+   }
+  }
+ },
+ "s_line": {
+  "rule": "$20 off about $80 costs more than 0.1 blind -> the critic pays to hoard",
+  "depth_blinds_60_89": -0.044,
+  "reads": "no"
+ }
+}

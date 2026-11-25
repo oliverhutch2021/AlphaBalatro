@@ -406,6 +406,20 @@ impl VecEnv {
             .copy_from_slice(py, &moves.iter().map(|m| m.1).collect::<Vec<_>>())
     }
 
+    /// Each run's shop now (float64, n x 4): in a shop (1/0), money, the reroll's price, the first voucher's price
+    /// (-1 when none). For S's spend test (lab #38: the learner hoards money); reads only, changes nothing.
+    fn shop_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let n = self.envs.len();
+        let mut v = Vec::with_capacity(n * 4);
+        for e in &self.envs {
+            let r = &e.run;
+            let open = r.phase == bm_core::state::Phase::Shop && r.shop.is_some();
+            let voucher = r.shop.as_ref().and_then(|s| s.vouchers.first()).map_or(-1.0, |x| x.cost as f64);
+            v.extend_from_slice(&[f64::from(u8::from(open)), r.money as f64, r.reroll_cost as f64, voucher]);
+        }
+        buffer::<f64>(out, n * 4, "out")?.copy_from_slice(py, &v)
+    }
+
     /// Hand sizes now (int32, n).
     fn hand_len_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
         let n = self.envs.len();
