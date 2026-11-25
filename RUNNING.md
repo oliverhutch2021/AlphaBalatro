@@ -2015,6 +2015,27 @@ brake); next smoke-3 on the old brake, then smoke-4 with the brake fix on the co
 - No NaN in the log (written as null); `upgrade_v3` checks each moved Adam moment against its parameter's shape.
 - `.sync/after-preflight.sh`: sync, build, smoke-2's update-300 checks, preflight, then smoke-3 (no extension).
 
+## Step 76: smoke-3's verdict, and smoke-4 made ready (lab #38, 25 November)
+
+Smoke-3 (518765c: discard candidates, smoke-2's brake), paired with smoke-2 on the evaluator's 10,000 seeds: u100
+4.37% won against 2.09% (+1.78 blinds a run), u200 11.28% against 13.11% (-0.16), **u300 17.88% against 18.67%
+(+0.17 blinds, 95% +0.06 to +0.28)**: inside S's +-0.5, a tie. Smoke-2's brake ran at a mean rate share of 0.57
+over updates 201-300, smoke-3's at 1.00 (no breach in 300 updates, clamped or raw), so under B's caveat (b) the
+reading is "not settled": smoke-4 runs without discard candidates, and they are tried again after Gate 0. Health:
+no rollback, first_kl at most 1e-7 (the full-batch check too), one memory halving at update 1, peak 6.8 GB, 5,084
+moves a second over updates 30-300.
+In (smoke-4's code):
+- With the discard candidates hidden the engine doesn't work them out (`Env::discards`, `VecEnv.discard_candidates`,
+  set from the network): 26 us a position in a round instead of 38; their part of the input is zeros, which a
+  network that hides them never reads.
+- `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` by default (B approved): the allocator held 11.3 GB against
+  6.8 GB in use. `gpu_reserved_gb` and `gpu_play_gb` (what playing held, then emptied so the minibatch check sees
+  learning only) in the log; the out-of-memory branch resets the peak (B).
+- `blinds_beaten_per_run` counts a win's last blind (cash-outs alone missed it; B).
+- `make smoke-learner-4`: the brake fix (dual clip 3, clamped KL), discard candidates hidden, 600 updates.
+  `.sync/after-smoke-3.sh`: sync, build, smoke-3's update-300 `explain` (under 0.3 for depth stops it, S's rule),
+  preflight, smoke-4.
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001

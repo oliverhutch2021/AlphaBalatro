@@ -124,6 +124,10 @@ class VecEnv:
         """Never start a new run on these seeds (lab #38: the evaluator's and the exam's)."""
         self._env.reject_seeds(list(seeds))
 
+    def discard_candidates(self, on: bool = True) -> None:
+        """Work out the discard candidates (lab #38); off for a network that hides them, saving the engine's time."""
+        self._env.discard_candidates(bool(on))
+
     def measure_order(self, on: bool = True) -> None:
         """B's hand-order gap (lab #38): count, before each hand played, whether another joker order would have scored
         more (each ending's "order": hands, shorter, would have won). The evaluator's: costly."""

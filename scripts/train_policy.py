@@ -156,6 +156,12 @@ def to_moves(kind: np.ndarray, slot: np.ndarray, to: np.ndarray, cards: np.ndarr
 
 
 # ---------------------------------------------------------------------------------------------- the network
+# The CUDA allocator in segments that grow (B approved, lab #38): the PC's allocator held 11.3 GB against 6.8 GB in use
+# (fragmentation), so the memory check halved the micro-batch. Set before torch starts CUDA; a value already in the
+# environment wins.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+
 def need_torch():
     try:
         import torch
@@ -1075,7 +1081,8 @@ def breakdown(t: dict, hand_names) -> dict:
 
     return {"runs": runs, "wins": wins, "win_rate": wins / per, "win_ci": [lo, hi],
             "mean_ante": sum((i + 1) * n for i, n in enumerate(t["ante_hist"])) / per, "ante_hist": list(t["ante_hist"]),
-            "blinds_beaten_per_run": t["blinds_beaten"] / per,
+            # Cash-outs count the blinds beaten; a win's last blind has none (B), so wins are added.
+            "blinds_beaten_per_run": (t["blinds_beaten"] + t["wins"]) / per,
             "lost_to": [[k, n] for k, n in sorted(t["lost_to"].items(), key=lambda kv: (-kv[1], kv[0]))[:12]],
             "hands_played": [[hand_names[i], n] for i, n in enumerate(t["hands"]) if n],
             "jokers_bought": table(t["bought"], runs), "jokers_held_at_end": table(t["held"], runs),
@@ -1196,6 +1203,7 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
     runs = len(seeds)
     n = min(n_envs, runs)
     env = VecEnv(n, seed=0, threads=threads, auto=True, skips=skips)
+    env.discard_candidates(getattr(pp.m, "discards", True))  # not worked out for a network that hides them
     if measure_order:
         env.measure_order(True)  # B's hand-order gap (lab #38): the eval subcommand's, costly
     queue = list(range(runs))
@@ -1315,6 +1323,7 @@ def explain(a) -> dict:
     sig = np.array(Spread(state=st["spread"]).sigma() if known else [1.0] * N_VALUES)
     N, T = a.envs, a.steps
     env = VecEnv(N, seed=a.seed * 7_919 + 13, threads=a.threads, auto=True, skips=False)
+    env.discard_candidates(model.discards)
     env.reject_seeds(eval_seeds(e, EVAL_BASE, EVAL_RUNS) + eval_seeds(e, EXAM_BASE, EVAL_RUNS))
     guard = Guard(N, skips=False, shop_cap=SHOP_CAP)
     high, phi = np.zeros(N, np.int64), np.zeros(N)
@@ -1573,6 +1582,7 @@ def ppo(a) -> dict:
     N, T = a.envs, a.steps
     # The learner's engine (lab #38): the engine makes the moves with no decision in them and refuses a null move.
     env = VecEnv(N, seed=a.seed * 1_000_003 + state["updates"], threads=a.threads, auto=True, skips=a.skips)
+    env.discard_candidates(model.discards)  # smoke-4 hides them: the engine skips the work
     # Training never plays a seed the evaluator or the exam plays (B, lab #38): the engine passes over them.
     held_out = eval_seeds(e, EVAL_BASE, max(a.eval_runs, EVAL_RUNS)) + eval_seeds(e, EXAM_BASE, EVAL_RUNS)
     env.reject_seeds(held_out)
@@ -1772,6 +1782,12 @@ def ppo(a) -> dict:
         ret = ret2 / torch.tensor(spread.sigma(), device=device)
         # The update.
         t_learn = time.time()
+        gpu_play = None
+        if device.type == "cuda":
+            # What playing held (B, lab #38), then a clean slate, so the minibatch check sees learning only.
+            gpu_play = torch.cuda.max_memory_reserved(device) / 2 ** 30
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
         model.train()
         flat = lambda z: z.reshape(T * N, *z.shape[2:])
         fx, fl, fk, fs, ft, fc = (flat(buf_x), flat(buf_legal), flat(buf_kind), flat(buf_slot), flat(buf_to),
@@ -1840,6 +1856,8 @@ def ppo(a) -> dict:
                             raise
                         opt.zero_grad(set_to_none=True)
                         torch.cuda.empty_cache()
+                        if device.type == "cuda":
+                            torch.cuda.reset_peak_memory_stats(device)  # B: the failed attempt's peak doesn't count
                         a.micro //= 2
                         state["micro"] = a.micro
                         print(f"Out of GPU memory: the micro-batch is now {a.micro}.", flush=True)
@@ -1893,13 +1911,14 @@ def ppo(a) -> dict:
             state["lr_rule"] = {"brakes": brakes, "clip": round(clip_mean, 4), "factor": factor}
             print(f"B's rate rule at update {state['updates']}: {brakes} brakes, clipped {clip_mean:.3f} on average: "
                   f"rate x{factor}", flush=True)
-        gpu_peak = None
+        gpu_peak = gpu_reserved = None
         if device.type == "cuda":
             # The GPU's memory each update (B, lab #38): past the card's memory, WSL's driver backs it with system
             # memory instead of failing, and learning crawls (preflight on 5aec9ed: 12.7 of 12.0 GB, 1,434 moves a
             # second). The cap (--mem-fraction) makes that an out-of-memory error, which halves the micro-batch;
             # and a peak over 90% of the card halves it before the next update.
             gpu_peak = torch.cuda.max_memory_allocated(device) / 2 ** 30
+            gpu_reserved = torch.cuda.max_memory_reserved(device) / 2 ** 30
             total = torch.cuda.get_device_properties(device).total_memory / 2 ** 30
             torch.cuda.reset_peak_memory_stats(device)
             if gpu_peak > 0.9 * total and a.micro > 256:
@@ -1942,6 +1961,8 @@ def ppo(a) -> dict:
                "learned_share": round(nb / max(per_pass * a.epochs, 1), 4),
                "rate_share": round(scale_sum / max(nb, 1), 4),
                "micro": a.micro, "gpu_peak_gb": None if gpu_peak is None else round(gpu_peak, 2),
+               "gpu_reserved_gb": None if gpu_reserved is None else round(gpu_reserved, 2),
+               "gpu_play_gb": None if gpu_play is None else round(gpu_play, 2),
                "kl_max": round(kl_max, 5), "brake_kl": a.brake_kl, "dual_clip": a.dual_clip,
                "breaches_clamped": breaches_clamped,
                "outliers_shop": int(outliers[0]), "outliers_round": int(outliers[1]),

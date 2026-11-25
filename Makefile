@@ -17,7 +17,7 @@ WATCH ?= 1
 JOB_FLAGS := $(FORCE_FLAG) $(if $(filter 0,$(WATCH)),--no-watch,)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup setup-gpu build test doctor sync status smoke rng-check rng-game rng-fixtures rng-stress fmt lint bench baseline teacher teacher-data value-net teacher-learned learned teacher-moves train eval-net teacher-data-2 value-net-2 teacher-learned-2 learned-2 teacher-ensemble teacher-stakes teacher-exam watch watch-mod record-me compare-me diagnose-control look pack-audit green-bench league rule1 multipliers offers smoke-learner smoke-learner-2 smoke-learner-3 smoke-learner-2-extend preflight preflight-quick recheck check-saved diagnose
+.PHONY: help setup setup-gpu build test doctor sync status smoke rng-check rng-game rng-fixtures rng-stress fmt lint bench baseline teacher teacher-data value-net teacher-learned learned teacher-moves train eval-net teacher-data-2 value-net-2 teacher-learned-2 learned-2 teacher-ensemble teacher-stakes teacher-exam watch watch-mod record-me compare-me diagnose-control look pack-audit green-bench league rule1 multipliers offers smoke-learner smoke-learner-2 smoke-learner-3 smoke-learner-2-extend smoke-learner-4 preflight preflight-quick recheck check-saved diagnose
 
 help:  ## List the commands
 	@grep -hE '^[a-z0-9%-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/; s/%/N/' | expand -t 19
@@ -144,6 +144,9 @@ preflight-quick:  ## The same checks shrunk to run on a CPU in a minute or two
 
 smoke-learner-3:  ## The third smoke run (lab #38): as smoke-learner-2, with discard candidates (input layout 4) and smoke-2's brake (B: like for like), in models/policy/smoke-3; resumable
 	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-3 --max-updates 300 --hours 48 --report results/policy/smoke-3.json --dual-clip 0 --brake-kl raw
+
+smoke-learner-4:  ## The fourth smoke run (lab #38, S): the brake fix (dual clip, clamped KL), discard candidates hidden (smoke-3 tied, not settled), 600 updates, in models/policy/smoke-4; resumable
+	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-4 --max-updates 600 --hours 96 --report results/policy/smoke-4.json --no-discard-cands
 
 smoke-learner-2-extend:  ## Smoke-2 on to 600 updates (S, lab #38), its layout-3 checkpoint loaded with the discard candidates hidden, with its own brake; resumable
 	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-2 --max-updates 600 --hours 48 --report results/policy/smoke-2.json --dual-clip 0 --brake-kl raw

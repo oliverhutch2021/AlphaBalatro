@@ -373,6 +373,10 @@ pub struct Env {
     /// B's hand-order gap (lab #38): before each hand played with two or more jokers, whether another order of them
     /// would have scored more (`teacher::order_gap`, into the tally). Costly: the evaluator's, off in training.
     pub measure_order: bool,
+    /// Whether the discard candidates are worked out (lab #38): off when the network hides them
+    /// (`--no-discard-cands`), so the engine doesn't spend the time; their part of the input is then all zeros,
+    /// which a network that hides them never reads.
+    pub discards: bool,
 }
 
 /// Kinds the learner never chooses (train_policy.py's NEVER): the sorts, buy-and-use, the boss reroll.
@@ -472,6 +476,7 @@ impl Env {
             log: Vec::new(),
             ended_log: Vec::new(),
             measure_order: false,
+            discards: true,
         }
     }
 
@@ -657,8 +662,10 @@ impl Env {
         crate::learner::write_candidates(&mut out[at..], &self.run, &cands);
         let at = out.len();
         out.resize(at + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES, 0.0);
-        let throws = crate::learner::discard_candidates(&self.run, salt);
-        crate::learner::write_discards(&mut out[at..], &self.run, &throws);
+        if self.discards {
+            let throws = crate::learner::discard_candidates(&self.run, salt);
+            crate::learner::write_discards(&mut out[at..], &self.run, &throws);
+        }
     }
 }
 
@@ -703,6 +710,12 @@ mod tests {
         let d = &v[DCANDS_START..];
         assert_eq!(d[0], 1.0, "a first discard candidate");
         assert_eq!(d[crate::learner::DISCARD_CANDS * crate::learner::DCAND_FEATURES + 15], 1.0, "the free throw");
+        // With the discard candidates off, their part is zeros and the rest of the input is unchanged.
+        e.discards = false;
+        let mut w = Vec::new();
+        e.observe(&mut w);
+        assert!(w[DCANDS_START..].iter().all(|&x| x == 0.0));
+        assert_eq!(w[..DCANDS_START], v[..DCANDS_START]);
     }
 
     /// Lab #38: each step reports where the run stands (blinds beaten so far, 24 at a win; skipped blinds never
@@ -895,14 +908,14 @@ mod learner_tests {
                 // A card moved onto itself changes nothing: refused.
                 if e.run.phase == Phase::Round && e.run.hand.len() > 1 {
                     let mut c = Env { run: e.run.clone(), seeds: SeedSampler::new(1), stake: 3, episodes: 0,
-                        tally: Tally::default(), ended: None, high: e.high, auto: true, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false };
+                        tally: Tally::default(), ended: None, high: e.high, auto: true, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false, discards: true };
                     assert!(c.step(MoveKind::MoveCard as i64, 0).refused, "a card moved onto itself");
                 }
                 // Any move refused as null left the run itself as it was, not only the screen (B, lab #38): money,
                 // deck, hand order, jokers, consumables and the random streams.
                 {
                     let mut c = Env { run: e.run.clone(), seeds: SeedSampler::new(1), stake: 3, episodes: 0,
-                        tally: Tally::default(), ended: None, high: e.high, auto: false, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false };
+                        tally: Tally::default(), ended: None, high: e.high, auto: false, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false, discards: true };
                     let probe = random_move(&e.run, &mut XorShift(rng.0 ^ 0xA5));
                     if k[probe.0 as usize] {
                         let before = format!("{:?}", c.run);

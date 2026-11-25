@@ -311,6 +311,14 @@ impl VecEnv {
         }
     }
 
+    /// Work out the discard candidates or not (lab #38): off for a network that hides them, saving the engine's
+    /// time; their part of the input is then zeros.
+    fn discard_candidates(&mut self, on: bool) {
+        for e in self.envs.iter_mut() {
+            e.discards = on;
+        }
+    }
+
     /// Start run `i` again on this seed (to play chosen seeds, such as another bot's).
     fn set_seed(&mut self, i: usize, seed: &str) -> PyResult<()> {
         let s = bm_rng::normalize_seed(seed)
