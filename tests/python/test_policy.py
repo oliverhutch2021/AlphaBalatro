@@ -770,3 +770,21 @@ def test_the_gpu_memory_cap_takes_a_device_without_an_index(monkeypatch):
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: seen.update(f=f, d=d))
     assert tp.cap_gpu_memory(torch, torch.device("cuda"), 0.92) == 0 and seen == {"f": 0.92, "d": 0}
     assert tp.cap_gpu_memory(torch, torch.device("cuda", 1), 0.9) == 1 and seen == {"f": 0.9, "d": 1}
+
+
+def test_outliers_split_by_move_kind_and_the_early_stop():
+    """S and B, lab #38: outliers counted by move kind (play or discard, by candidate or free pick, the rest), the
+    free-pick shares, and S's early stop on a brake held down."""
+    k = torch.tensor([tp.PLAY, tp.PLAY, tp.DISCARD, tp.DISCARD, tp.BUY, tp.PLAY])
+    sl = torch.tensor([2, tp.FREE_SLOT, 0, tp.D_FREE, 1, -1])
+    masks = dict(tp.outlier_masks(k, sl))
+    assert masks["outliers_play_candidate"].tolist() == [True, False, False, False, False, False]
+    assert masks["outliers_play_free"].tolist() == [False, True, False, False, False, True]
+    assert masks["outliers_discard_candidate"].tolist() == [False, False, True, False, False, False]
+    assert masks["outliers_discard_free"].tolist() == [False, False, False, True, False, False]
+    assert masks["outliers_other"].tolist() == [False, False, False, False, True, False]
+    assert tp.free_pick_shares(k, sl) == {"free_play_share": round(2 / 3, 4), "free_discard_share": 0.5}
+    assert tp.rate_share_stop([1.0] * 19, 20, 0.5) is None
+    assert tp.rate_share_stop([1.0] * 10 + [0.14] * 10, 20, 0.5) is None   # mean 0.57
+    assert abs(tp.rate_share_stop([0.14] * 20, 20, 0.5) - 0.14) < 1e-9
+    assert tp.rate_share_stop([0.14] * 20, 20, 0.0) is None

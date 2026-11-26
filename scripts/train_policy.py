@@ -1416,7 +1416,7 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
     fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
     fsh = rest[0] if rest else None
     out = dict.fromkeys(("policy", "value", "entropy", "clip", "kl", "kl_brake", "entropy_shop", "entropy_round",
-                         "outliers_shop", "outliers_round"), 0.0)
+                         "outliers_shop", "outliers_round") + OUTLIER_KINDS, 0.0)
     n = len(mb)
     for c in range(0, n, micro):
         sub = mb[c:c + micro]
@@ -1462,7 +1462,45 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
             out["outliers_round"] += float((far & ~fsh[sub]).sum())
         else:
             out["outliers_round"] += float(far.sum())
+        # By move kind (S and B, lab #38: smoke-2 and smoke-4 broke on round moves; which ones?).
+        k, sl = fk[sub], fs[sub]
+        for name, m in outlier_masks(k, sl):
+            out[name] += float((far & m).sum())
     return out
+
+
+OUTLIER_KINDS = ("outliers_play_candidate", "outliers_play_free", "outliers_discard_candidate",
+                 "outliers_discard_free", "outliers_other")
+
+
+def outlier_masks(k, sl):
+    """The moves split by kind for the outlier counts: a play by candidate or free pick, a discard likewise, the
+    rest (shop, packs, consumables, reorders)."""
+    play_c = (k == PLAY) & (sl >= 0) & (sl < FREE_SLOT)
+    play_f = (k == PLAY) & ~play_c
+    disc_c = (k == DISCARD) & (sl >= 0) & (sl < D_FREE)
+    disc_f = (k == DISCARD) & ~disc_c
+    other = ~(play_c | play_f | disc_c | disc_f)
+    return zip(OUTLIER_KINDS, (play_c, play_f, disc_c, disc_f, other))
+
+
+def free_pick_shares(k, sl) -> dict:
+    """The share of the batch's plays and of its discards made by free pick, not by candidate (S, lab #38)."""
+    play, disc = k == PLAY, k == DISCARD
+    pf = play & ~((sl >= 0) & (sl < FREE_SLOT))
+    df = disc & ~((sl >= 0) & (sl < D_FREE))
+    n_p, n_d = int(play.sum()), int(disc.sum())
+    return {"free_play_share": round(int(pf.sum()) / n_p, 4) if n_p else None,
+            "free_discard_share": round(int(df.sum()) / n_d, 4) if n_d else None}
+
+
+def rate_share_stop(history: list, window: int, line: float) -> float | None:
+    """S's early stop (lab #38, smoke-5): the mean rate share over the last `window` updates, when it is under
+    `line` (the run is then stopped and reported); None otherwise."""
+    if line <= 0 or len(history) < window:
+        return None
+    m = sum(history[-window:]) / window
+    return m if m < line else None
 
 
 def cap_gpu_memory(torch, device, fraction: float) -> int:
@@ -1824,6 +1862,7 @@ def ppo(a) -> dict:
         scale_sum = 0.0
         kl_max = 0.0
         outliers = [0.0, 0.0]
+        by_kind = dict.fromkeys(OUTLIER_KINDS, 0)
         breaches_clamped = 0
         first_kl_full = None
         if not warm and (state["updates"] + 1) % 10 == 0:
@@ -1873,6 +1912,8 @@ def ppo(a) -> dict:
                 kl_read = got["kl"] if a.brake_kl == "raw" else got["kl_brake"]
                 outliers[0] += got["outliers_shop"]
                 outliers[1] += got["outliers_round"]
+                for name in OUTLIER_KINDS:
+                    by_kind[name] += int(got[name])
                 if not warm and a.target_kl and got["kl_brake"] > 1.5 * a.target_kl:
                     breaches_clamped += 1  # counted whichever reading drives the brake (B: S's drift question)
                 if not warm and a.target_kl and kl_read > 1.5 * a.target_kl:
@@ -1969,7 +2010,8 @@ def ppo(a) -> dict:
                "gpu_play_gb": None if gpu_play is None else round(gpu_play, 2),
                "kl_max": round(kl_max, 5), "brake_kl": a.brake_kl, "dual_clip": a.dual_clip,
                "breaches_clamped": breaches_clamped,
-               "outliers_shop": int(outliers[0]), "outliers_round": int(outliers[1]),
+               "outliers_shop": int(outliers[0]), "outliers_round": int(outliers[1]), **by_kind,
+               **free_pick_shares(fk, fs),
                "first_kl_full": None if first_kl_full is None else round(first_kl_full, 7),
                "lr": round(opt.param_groups[0]["lr"], 8), "beta": state["beta"],
                "spreads": [round(x, 5) for x in spread.sigma()], **last_losses,
@@ -1985,6 +2027,17 @@ def ppo(a) -> dict:
             log_copy.parent.mkdir(parents=True, exist_ok=True)
             with open(log_copy, "a") as fh:
                 fh.write(json.dumps(row) + "\n")
+        hist = state.setdefault("rate_hist", [])
+        hist.append(row["rate_share"])
+        del hist[:-max(a.stop_window, 1)]
+        low = rate_share_stop(hist, a.stop_window, a.stop_rate_share)
+        if low is not None:
+            # S's early stop (lab #38): a brake held down this long is a broken run; smoke-4 spent 300 updates at
+            # its floor to say what update 300 already said. Saved and reported as usual, then stopped.
+            print(f"Stopped: the mean rate share over the last {a.stop_window} updates is {low:.2f}, under "
+                  f"{a.stop_rate_share} (S's early stop).", flush=True)
+            state["stopped_by_rate"] = {"update": state["updates"], "mean_rate_share": round(low, 4)}
+            stop["now"] = True
         if a.eval_every and state["updates"] % a.eval_every == 0:
             # The evaluator: the evaluator's seeds with the likeliest moves, the checkpoint kept beside its numbers.
             model.eval()
@@ -2161,6 +2214,10 @@ def main() -> None:
                    help="rate (S's default, lab #38): a breach lowers the rate for the rest of the pass and the batch "
                         "is learned from in full; stop: the old brake, the rest of the batch thrown away")
     p.add_argument("--brake-factor", type=float, default=0.5, help="the rate's fall at each breach (--brake rate)")
+    p.add_argument("--stop-rate-share", type=float, default=0.5,
+                   help="S's early stop (lab #38): stop when the mean rate share over --stop-window updates falls "
+                        "under this (0: never)")
+    p.add_argument("--stop-window", type=int, default=20)
     p.add_argument("--brake-kl", choices=("clamped", "raw"), default="clamped",
                    help="what the brake reads (B, lab #38): clamped, the KL with each sample's log-ratio held to +-1 "
                         "(one outlier can't trip it); raw, as smoke-2 ran (the log keeps the raw kl either way)")

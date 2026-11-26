@@ -2070,6 +2070,19 @@ policy is sharp (round entropy under 0.5). The discard candidates, which tied sm
 smoke-3 stable: the "not settled" reading of step 76 is reversed by this evidence. `make smoke-learner-5`: smoke-3's
 recipe (discard candidates shown) with the brake fix, 600 updates.
 
+## Step 79: smoke-4 to the end, and smoke-5's watch (lab #38, 26 November)
+
+Smoke-4 ran to update 600 and fell: 15.44% won at u400, 13.09% at u600 (600 against 400: −3.06 blinds a run, paired),
+with the brake at its floor from u301. S and B: discard candidates go forward for stability; smoke-5 runs on 4749caf.
+The spend test runs on smoke-4's u400, its best evaluation (B). Two readouts that change no learning:
+
+- `train_log.jsonl` counts outliers by move kind (`outliers_play_candidate`, `_play_free`, `_discard_candidate`,
+  `_discard_free`, `_other`) and the batch's `free_play_share` and `free_discard_share`.
+- S's early stop: a run stops, saved and reported, when its mean `rate_share` over 20 updates is under 0.5
+  (`--stop-rate-share`, `--stop-window`; 0 never stops).
+
+Smoke-5 picks both up by a stop and resume: Ctrl-C, `make sync`, `make smoke-learner-5`.
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001
