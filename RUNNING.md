@@ -2056,6 +2056,20 @@ In:
   first 2,000 seeds, paired. Through a hook in `play_seeds` (none by default) and a read-only `VecEnv.shop()`. Too
   slow on the cloud's CPU; it runs on the PC's GPU after smoke-4 (about 10 minutes).
 
+## Step 78: smoke-4 stalls on round outliers; smoke-5 is smoke-3's recipe with the brake fix (lab #38, 26 November)
+
+Smoke-4 (6f84b85: discard candidates hidden, the brake fix), evaluator: u100 2.67%, u200 11.76%, u300 15.20%, u400
+15.44% (u400 - u300 -0.23 blinds a run, 95% -0.34 to -0.12; u300 against smoke-2's u300 -0.80, below S's line 5).
+From about u200 the round outliers (samples whose probability moved more than e^2 between acting and learning) grow
+from about 10 an update to 102 (u201), 1,886 (u226), 18,196 (u276); the raw KL reaches 10^5; the clamped brake breaches
+from u270 and `rate_share` sits at its floor (0.14) from about u280. So it is real drift on round moves, not single
+outliers, and the learner has run at an eighth of its rate since. Smoke-2 broke at the same point (u230). Smoke-3, with
+the discard candidates, never did (2 round outliers in its last 30 updates, no breach in 300). Without them a discard
+is a free pick of cards by the card head, a product of up to 24 independent choices, whose ratio swings once the
+policy is sharp (round entropy under 0.5). The discard candidates, which tied smoke-2 on wins at u300, are what kept
+smoke-3 stable: the "not settled" reading of step 76 is reversed by this evidence. `make smoke-learner-5`: smoke-3's
+recipe (discard candidates shown) with the brake fix, 600 updates.
+
 ## Later steps
 
 Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001
