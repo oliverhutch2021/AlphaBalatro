@@ -160,10 +160,18 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             continue;
         }
         seen.push(m);
-        out.push(Candidate { mask: m, score: crate::bots::preview(&fair, m) });
+        out.push(Candidate {
+            mask: m,
+            score: crate::bots::preview(&fair, m),
+        });
     }
     // Best first; equal scores keep the planner's order (stable).
-    out.sort_by(|a, b| b.score.score.partial_cmp(&a.score.score).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.score
+            .score
+            .partial_cmp(&a.score.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out.truncate(PLAY_CANDS);
     out
 }
@@ -251,7 +259,9 @@ pub fn chance_at_least(pile: u32, outs: u32, draws: u32, need: u32) -> f64 {
         if k > n {
             return f64::NEG_INFINITY;
         }
-        (1..=k).map(|i| ((n - k + i) as f64).ln() - (i as f64).ln()).sum()
+        (1..=k)
+            .map(|i| ((n - k + i) as f64).ln() - (i as f64).ln())
+            .sum()
     };
     let total = lc(pile, draws);
     (need..=draws.min(outs))
@@ -261,7 +271,11 @@ pub fn chance_at_least(pile: u32, outs: u32, draws: u32, need: u32) -> f64 {
 }
 
 fn discard_live(run: &Run) -> bool {
-    run.phase == Phase::Round && run.discards_left > 0 && run.hands_left > 0 && !run.hand.is_empty() && !run.won
+    run.phase == Phase::Round
+        && run.discards_left > 0
+        && run.hands_left > 0
+        && !run.hand.is_empty()
+        && !run.won
 }
 
 /// The discard candidates of `run` (empty when no discard is legal), in the planner's order, at most
@@ -303,16 +317,25 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             Plan::Flush(s) => {
                 let n = pile_cards
                     .iter()
-                    .filter(|c| usable(c) && (c.suit == s || c.enhancement == crate::card::Enhancement::Wild))
+                    .filter(|c| {
+                        usable(c)
+                            && (c.suit == s || c.enhancement == crate::card::Enhancement::Wild)
+                    })
                     .count();
                 (1, 5u32.saturating_sub(kept), in_pile(n))
             }
             Plan::Kind(r) => {
-                let n = pile_cards.iter().filter(|c| usable(c) && c.rank == r).count();
+                let n = pile_cards
+                    .iter()
+                    .filter(|c| usable(c) && c.rank == r)
+                    .count();
                 (2, 4u32.saturating_sub(kept), in_pile(n))
             }
             Plan::House(a, b) => {
-                let n = pile_cards.iter().filter(|c| usable(c) && (c.rank == a || c.rank == b)).count();
+                let n = pile_cards
+                    .iter()
+                    .filter(|c| usable(c) && (c.rank == a || c.rank == b))
+                    .count();
                 (3, 5u32.saturating_sub(kept), in_pile(n))
             }
             Plan::Straight(low) => {
@@ -334,7 +357,14 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
                 (4, 5u32.saturating_sub(kept), in_pile(n))
             }
         };
-        out.push(DiscardCand { mask, plan: code, kept, need, outs, pile });
+        out.push(DiscardCand {
+            mask,
+            plan: code,
+            kept,
+            need,
+            outs,
+            pile,
+        });
         if out.len() == DISCARD_CANDS {
             break;
         }
@@ -356,9 +386,21 @@ pub fn write_discards(out: &mut [f32], run: &Run, cands: &[DiscardCand]) {
         row[6] = d.kept as f32 / 8.0;
         row[7] = thrown as f32 / 5.0;
         row[8] = d.need as f32 / 5.0;
-        row[9] = if d.pile > 0 { d.outs as f32 / d.pile as f32 } else { 0.0 };
-        row[10] = if d.pile > 0 { (thrown.min(d.pile) as f32 * d.outs as f32 / d.pile as f32) / 5.0 } else { 0.0 };
-        row[11] = if d.plan == 0 { 0.0 } else { chance_at_least(d.pile, d.outs, thrown, d.need) as f32 };
+        row[9] = if d.pile > 0 {
+            d.outs as f32 / d.pile as f32
+        } else {
+            0.0
+        };
+        row[10] = if d.pile > 0 {
+            (thrown.min(d.pile) as f32 * d.outs as f32 / d.pile as f32) / 5.0
+        } else {
+            0.0
+        };
+        row[11] = if d.plan == 0 {
+            0.0
+        } else {
+            chance_at_least(d.pile, d.outs, thrown, d.need) as f32
+        };
         row[12] = run.discards_left as f32 / 5.0;
         row[13] = run.hands_left as f32 / 5.0;
         row[14] = k as f32 / DISCARD_CANDS as f32;
@@ -387,7 +429,9 @@ mod tests {
         assert!(a[2] > a[0] && a[4] > a[3] && a[5] > a[4], "{a:?}");
         let c = fast_capacity(&run, 7, DEALS).expect("a reading");
         assert!(c.ln > 0.0);
-        assert!(c.margin[5] < c.margin[4] && c.margin[4] < c.margin[2] && c.margin[2] < c.margin[0]);
+        assert!(
+            c.margin[5] < c.margin[4] && c.margin[4] < c.margin[2] && c.margin[2] < c.margin[0]
+        );
         assert!(c.clear[5] <= c.clear[2] && c.clear[2] <= c.clear[0]);
         assert_eq!(fast_capacity(&run, 7, DEALS), Some(c));
         let mut out = [0.0f32; CAPACITY_COLUMNS];
@@ -410,17 +454,27 @@ mod tests {
         assert!(!c.is_empty() && c.len() <= PLAY_CANDS);
         let n = run.hand.len() as u32;
         for (i, x) in c.iter().enumerate() {
-            assert!((1..=5).contains(&x.mask.count_ones()) && x.mask >> n == 0, "{:b}", x.mask);
-            assert!(c[..i].iter().all(|y| y.mask != x.mask && y.score.score >= x.score.score));
+            assert!(
+                (1..=5).contains(&x.mask.count_ones()) && x.mask >> n == 0,
+                "{:b}",
+                x.mask
+            );
+            assert!(c[..i]
+                .iter()
+                .all(|y| y.mask != x.mask && y.score.score >= x.score.score));
         }
         let again = play_candidates(&run, 3);
-        assert_eq!(c.iter().map(|x| x.mask).collect::<Vec<_>>(), again.iter().map(|x| x.mask).collect::<Vec<_>>());
+        assert_eq!(
+            c.iter().map(|x| x.mask).collect::<Vec<_>>(),
+            again.iter().map(|x| x.mask).collect::<Vec<_>>()
+        );
         let mut out = vec![0.0f32; PLAY_SLOTS * CAND_FEATURES];
         write_candidates(&mut out, &run, &c);
         for (k, x) in c.iter().enumerate() {
             let row = &out[k * CAND_FEATURES..(k + 1) * CAND_FEATURES];
             assert_eq!(row[0], 1.0);
-            let bits = (0..crate::observe::MAX_HAND).fold(0u64, |m, i| m | (u64::from(row[CAND_CARDS + i] > 0.5) << i));
+            let bits = (0..crate::observe::MAX_HAND)
+                .fold(0u64, |m, i| m | (u64::from(row[CAND_CARDS + i] > 0.5) << i));
             assert_eq!(bits, x.mask);
             assert_eq!(row[1..13].iter().sum::<f32>(), 1.0);
         }
@@ -440,7 +494,9 @@ mod tests {
         assert_eq!(chance_at_least(40, 9, 1, 2), 0.0);
         // P(at least 1 of 4 in 3 draws from 10) = 1 - C(6,3)/C(10,3) = 1 - 20/120.
         assert!((chance_at_least(10, 4, 3, 1) - (1.0 - 20.0 / 120.0)).abs() < 1e-12);
-        let all: f64 = (0..=3).map(|k| chance_at_least(10, 4, 3, k) - chance_at_least(10, 4, 3, k + 1)).sum();
+        let all: f64 = (0..=3)
+            .map(|k| chance_at_least(10, 4, 3, k) - chance_at_least(10, 4, 3, k + 1))
+            .sum();
         assert!((all - 1.0).abs() < 1e-12);
     }
 
@@ -455,19 +511,34 @@ mod tests {
         assert!(!d.is_empty() && d.len() <= DISCARD_CANDS);
         let n = run.hand.len() as u32;
         for (i, x) in d.iter().enumerate() {
-            assert!((1..=5).contains(&x.mask.count_ones()) && x.mask >> n == 0, "{:b}", x.mask);
+            assert!(
+                (1..=5).contains(&x.mask.count_ones()) && x.mask >> n == 0,
+                "{:b}",
+                x.mask
+            );
             assert!(d[..i].iter().all(|y| y.mask != x.mask));
             assert!(x.outs <= x.pile && x.plan <= 4);
-            assert_eq!(x.pile as usize, run.deck.len(), "only the draw pile can be drawn (B)");
-            assert!(crate::env::apply(&mut run.clone(), crate::env::MoveKind::Discard, x.mask).is_ok());
+            assert_eq!(
+                x.pile as usize,
+                run.deck.len(),
+                "only the draw pile can be drawn (B)"
+            );
+            assert!(
+                crate::env::apply(&mut run.clone(), crate::env::MoveKind::Discard, x.mask).is_ok()
+            );
         }
         let again = discard_candidates(&run, 3);
-        assert_eq!(d.iter().map(|x| x.mask).collect::<Vec<_>>(), again.iter().map(|x| x.mask).collect::<Vec<_>>());
+        assert_eq!(
+            d.iter().map(|x| x.mask).collect::<Vec<_>>(),
+            again.iter().map(|x| x.mask).collect::<Vec<_>>()
+        );
         let mut out = vec![0.0f32; DISCARD_SLOTS * DCAND_FEATURES];
         write_discards(&mut out, &run, &d);
         for (k, x) in d.iter().enumerate() {
             let row = &out[k * DCAND_FEATURES..(k + 1) * DCAND_FEATURES];
-            let bits = (0..crate::observe::MAX_HAND).fold(0u64, |m, i| m | (u64::from(row[DCAND_CARDS + i] > 0.5) << i));
+            let bits = (0..crate::observe::MAX_HAND).fold(0u64, |m, i| {
+                m | (u64::from(row[DCAND_CARDS + i] > 0.5) << i)
+            });
             assert_eq!(bits, x.mask);
             assert_eq!(row[1..6].iter().sum::<f32>(), 1.0);
             assert!((0.0..=1.0).contains(&row[11]));

@@ -650,5 +650,4 @@ impl Run {
             ConsumableSet::Spectral => CreateKind::Spectral,
         }
     }
-
 }

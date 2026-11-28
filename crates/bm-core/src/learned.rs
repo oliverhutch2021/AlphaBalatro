@@ -64,8 +64,10 @@ fn read_u32(b: &mut &[u8]) -> Result<u32, String> {
 
 fn read_f32s(b: &mut &[u8], n: usize) -> Result<Vec<f32>, String> {
     let s = take(b, n * 4)?;
-    Ok(s.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+    Ok(s.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect())
 }
 

@@ -31,14 +31,28 @@ struct Change {
     apply: Box<dyn Fn(&mut Run) + Sync>,
 }
 
-fn change(name: impl Into<String>, group: &'static str, apply: impl Fn(&mut Run) + Sync + 'static) -> Change {
-    Change { name: name.into(), group, apply: Box::new(apply) }
+fn change(
+    name: impl Into<String>,
+    group: &'static str,
+    apply: impl Fn(&mut Run) + Sync + 'static,
+) -> Change {
+    Change {
+        name: name.into(),
+        group,
+        apply: Box::new(apply),
+    }
 }
 
 /// The value's power read: (next round, this ante's boss with its effect), each a mean log total.
 pub fn power(run: &Run, salt: u64, samples: usize) -> Option<(f64, f64)> {
     let o = crate::value::outlook(run, salt, samples)?;
-    let m = |v: &[f64]| if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let m = |v: &[f64]| {
+        if v.is_empty() {
+            f64::NAN
+        } else {
+            v.iter().sum::<f64>() / v.len() as f64
+        }
+    };
     Some((m(&o.next), m(&o.boss)))
 }
 
@@ -66,7 +80,9 @@ fn swap_in(run: &mut Run, weakest: Option<usize>, kind: JokerKind, salt: u64) {
     run.add_joker(kind);
     order_jokers(run);
     if matches!(kind, JokerKind::Blueprint | JokerKind::Brainstorm) {
-        let Some(at) = run.jokers.iter().position(|j| j.kind == kind) else { return };
+        let Some(at) = run.jokers.iter().position(|j| j.kind == kind) else {
+            return;
+        };
         let best = (0..run.jokers.len())
             .filter_map(|to| {
                 let mut c = run.clone();
@@ -95,7 +111,9 @@ fn weakest_joker(run: &Run, salt: u64) -> Option<usize> {
 /// The deck's cards by worth, best first (Stone cards last).
 fn by_worth(run: &Run) -> Vec<crate::state::CardId> {
     let mut ids = run.playing_cards.clone();
-    ids.sort_by(|&a, &b| crate::value::card_value(run, b).total_cmp(&crate::value::card_value(run, a)));
+    ids.sort_by(|&a, &b| {
+        crate::value::card_value(run, b).total_cmp(&crate::value::card_value(run, a))
+    });
     ids
 }
 
@@ -107,7 +125,9 @@ fn most_common_suit(run: &Run) -> Suit {
             n[c.suit as usize] += 1;
         }
     }
-    let i = (0..4).max_by_key(|&i| (n[i], std::cmp::Reverse(i))).unwrap_or(0);
+    let i = (0..4)
+        .max_by_key(|&i| (n[i], std::cmp::Reverse(i)))
+        .unwrap_or(0);
     [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i]
 }
 
@@ -148,11 +168,17 @@ fn changes(run: &Run, salt: u64, cands: &mut Candidates) -> Vec<Change> {
     let focus = crate::teacher::focus_hand(run).or(scoring);
     if let Some(h) = focus {
         for n in [3, 5] {
-            out.push(change(format!("levels+{n}"), "levels", move |r: &mut Run| r.hand_levels.level_up(h, n)));
+            out.push(change(
+                format!("levels+{n}"),
+                "levels",
+                move |r: &mut Run| r.hand_levels.level_up(h, n),
+            ));
         }
     }
     if let Some(h) = scoring.filter(|&s| Some(s) != focus) {
-        out.push(change("scoring-levels+3", "levels", move |r: &mut Run| r.hand_levels.level_up(h, 3)));
+        out.push(change("scoring-levels+3", "levels", move |r: &mut Run| {
+            r.hand_levels.level_up(h, 3)
+        }));
     }
     // The deck.
     let suit = most_common_suit(run);
@@ -171,7 +197,11 @@ fn changes(run: &Run, salt: u64, cands: &mut Candidates) -> Vec<Change> {
     }));
     let rank = most_common_rank(run);
     out.push(change("rank-x8", "deck", move |r: &mut Run| {
-        let have = r.playing_cards.iter().filter(|&&id| r.card(id).rank == rank).count();
+        let have = r
+            .playing_cards
+            .iter()
+            .filter(|&&id| r.card(id).rank == rank)
+            .count();
         let mut low: Vec<_> = r
             .playing_cards
             .iter()
@@ -191,12 +221,24 @@ fn changes(run: &Run, salt: u64, cands: &mut Candidates) -> Vec<Change> {
     }));
     // The best card, and the best four.
     for (name, group, f) in [
-        ("red-seal", "seal", (|c: &mut crate::card::Card| c.seal = Seal::Red) as fn(&mut crate::card::Card)),
-        ("glass", "enh", |c: &mut crate::card::Card| c.enhancement = Enhancement::Glass),
-        ("steel", "enh", |c: &mut crate::card::Card| c.enhancement = Enhancement::Steel),
+        (
+            "red-seal",
+            "seal",
+            (|c: &mut crate::card::Card| c.seal = Seal::Red) as fn(&mut crate::card::Card),
+        ),
+        ("glass", "enh", |c: &mut crate::card::Card| {
+            c.enhancement = Enhancement::Glass
+        }),
+        ("steel", "enh", |c: &mut crate::card::Card| {
+            c.enhancement = Enhancement::Steel
+        }),
     ] {
         for n in [1usize, 4] {
-            let label = if n == 1 { format!("best-card-{name}") } else { format!("best-4-{name}") };
+            let label = if n == 1 {
+                format!("best-card-{name}")
+            } else {
+                format!("best-4-{name}")
+            };
             out.push(change(label, group, move |r: &mut Run| {
                 for id in by_worth(r).into_iter().take(n) {
                     f(r.card_mut(id));
@@ -207,9 +249,22 @@ fn changes(run: &Run, salt: u64, cands: &mut Candidates) -> Vec<Change> {
     // Jokers in place of the weakest.
     let weakest = weakest_joker(run, salt);
     use JokerKind as J;
-    for k in [J::HangingChad, J::SockAndBuskin, J::Dusk, J::Mime, J::Hack, J::Seltzer, J::Blueprint, J::Brainstorm] {
+    for k in [
+        J::HangingChad,
+        J::SockAndBuskin,
+        J::Dusk,
+        J::Mime,
+        J::Hack,
+        J::Seltzer,
+        J::Blueprint,
+        J::Brainstorm,
+    ] {
         if !run.jokers.iter().any(|j| j.kind == k) {
-            out.push(change(format!("joker:{}", k.name()), "joker", move |r: &mut Run| swap_in(r, weakest, k, salt)));
+            out.push(change(
+                format!("joker:{}", k.name()),
+                "joker",
+                move |r: &mut Run| swap_in(r, weakest, k, salt),
+            ));
         }
     }
     cands.before = power(run, salt, SCREEN_SAMPLES).map_or(f64::NAN, |p| p.0);
@@ -230,13 +285,23 @@ fn changes(run: &Run, salt: u64, cands: &mut Candidates) -> Vec<Change> {
         let best = reads.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1));
         cands.by_rarity.push((&label[5..], reads));
         if let Some((k, _)) = best {
-            out.push(change(format!("{label}:{}", k.name()), "joker", move |r: &mut Run| swap_in(r, weakest, k, salt)));
+            out.push(change(
+                format!("{label}:{}", k.name()),
+                "joker",
+                move |r: &mut Run| swap_in(r, weakest, k, salt),
+            ));
         }
     }
     // Hands, discards, hand size.
-    out.push(change("hand+1", "hands", |r: &mut Run| r.hands_per_round += 1));
-    out.push(change("discard+1", "discards", |r: &mut Run| r.discards_per_round += 1));
-    out.push(change("hand-size+1", "size", |r: &mut Run| r.hand_size_real += 1));
+    out.push(change("hand+1", "hands", |r: &mut Run| {
+        r.hands_per_round += 1
+    }));
+    out.push(change("discard+1", "discards", |r: &mut Run| {
+        r.discards_per_round += 1
+    }));
+    out.push(change("hand-size+1", "size", |r: &mut Run| {
+        r.hand_size_real += 1
+    }));
     out
 }
 
@@ -271,24 +336,37 @@ pub fn line(run: &Run, salt: u64, bench_tries: u64) -> Option<String> {
     // The best pair: the two best single changes by power, of different groups.
     singles.sort_by(|a, b| b.1.total_cmp(&a.1));
     let pair = singles.first().and_then(|&(a, _)| {
-        singles.iter().find(|&&(b, _)| changes[b].group != changes[a].group).map(|&(b, _)| (a, b))
+        singles
+            .iter()
+            .find(|&&(b, _)| changes[b].group != changes[a].group)
+            .map(|&(b, _)| (a, b))
     });
     if let Some((a, b)) = pair {
         let mut c = run.clone();
         (changes[a].apply)(&mut c);
         (changes[b].apply)(&mut c);
         if let Some((rec, _)) = read(&c) {
-            after.push(format!("\"pair:{}+{}\":{rec}", changes[a].name, changes[b].name));
+            after.push(format!(
+                "\"pair:{}+{}\":{rec}",
+                changes[a].name, changes[b].name
+            ));
         }
     }
     let scaling = scaling_for_stake(run.cfg.stake);
     let ask = |k: BlindKind| blind_target(ante, scaling, k, 1.0).max(1.0).ln();
-    let jokers: Vec<String> = run.jokers.iter().map(|j| format!("\"{}\"", j.kind.name())).collect();
+    let jokers: Vec<String> = run
+        .jokers
+        .iter()
+        .map(|j| format!("\"{}\"", j.kind.name()))
+        .collect();
     let cand_json: Vec<String> = cands
         .by_rarity
         .iter()
         .map(|(r, v)| {
-            let xs: Vec<String> = v.iter().map(|(k, p)| format!("[\"{}\",{p:.4}]", k.name())).collect();
+            let xs: Vec<String> = v
+                .iter()
+                .map(|(k, p)| format!("[\"{}\",{p:.4}]", k.name()))
+                .collect();
             format!("\"{r}\":[{}]", xs.join(","))
         })
         .collect();
@@ -334,7 +412,8 @@ pub fn offer_line(run: &Run, salt: u64) -> Option<String> {
         .filter_map(|&(k, cost)| {
             let mut c = run.clone();
             swap_in(&mut c, weakest, k, salt);
-            power(&c, salt, SCREEN_SAMPLES).map(|p| format!("[\"{}\",{cost},{:.4}]", k.name(), (p.0 - before).exp()))
+            power(&c, salt, SCREEN_SAMPLES)
+                .map(|p| format!("[\"{}\",{cost},{:.4}]", k.name(), (p.0 - before).exp()))
         })
         .collect();
     Some(format!(
@@ -379,7 +458,11 @@ mod tests {
         let run = at_blind_choice("MULTA");
         assert_eq!(run.phase, crate::state::Phase::BlindSelect);
         let chs = changes(&run, 7, &mut Candidates::default());
-        let get = |name: &str| chs.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
+        let get = |name: &str| {
+            chs.iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+        };
         let mut c = run.clone();
         (get("one-suit").apply)(&mut c);
         let suits: std::collections::HashSet<_> = c
@@ -391,9 +474,19 @@ mod tests {
         assert_eq!(suits.len(), 1);
         let mut c = run.clone();
         (get("rank-x8").apply)(&mut c);
-        assert_eq!(c.playing_cards.len(), run.playing_cards.len(), "the deck's size kept");
+        assert_eq!(
+            c.playing_cards.len(),
+            run.playing_cards.len(),
+            "the deck's size kept"
+        );
         let r = most_common_rank(&run);
-        assert!(c.playing_cards.iter().filter(|&&id| c.card(id).rank == r).count() >= 8);
+        assert!(
+            c.playing_cards
+                .iter()
+                .filter(|&&id| c.card(id).rank == r)
+                .count()
+                >= 8
+        );
         let mut c = run.clone();
         (get("thin-to-40").apply)(&mut c);
         assert_eq!(c.playing_cards.len(), 40);
@@ -413,7 +506,15 @@ mod tests {
     fn a_line_has_before_after_and_the_asks() {
         let run = at_blind_choice("MULTB");
         let l = line(&run, 3, 2).expect("a line");
-        for key in ["\"before\":{\"power\":", "\"hand+1\":{\"power\":", "\"ask\":[", "\"pair:", "\"one-suit+flush+3\"", "\"candidates\":{\"before\":", "\"rare\":[["] {
+        for key in [
+            "\"before\":{\"power\":",
+            "\"hand+1\":{\"power\":",
+            "\"ask\":[",
+            "\"pair:",
+            "\"one-suit+flush+3\"",
+            "\"candidates\":{\"before\":",
+            "\"rare\":[[",
+        ] {
             assert!(l.contains(key), "{key} in {l}");
         }
         assert_eq!(l.matches('{').count(), l.matches('}').count());

@@ -215,7 +215,10 @@ fn main() {
         let steps = parts.next().unwrap_or("");
         // The stake the run was played at (1 White ... 8 Gold; White when the line doesn't say).
         let mut cfg = RunConfig::new(&seed);
-        cfg.stake = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
+        cfg.stake = parts
+            .next()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(1);
         let mut run = Run::new(cfg);
         let mut done = 0u64;
         for (step, s) in steps.split('|').enumerate() {

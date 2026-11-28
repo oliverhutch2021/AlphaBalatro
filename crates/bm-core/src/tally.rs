@@ -106,7 +106,8 @@ impl Tally {
             }
             MoveKind::LeaveShop => {
                 if let Some((ante, open, r0)) = self.shop_open.take() {
-                    self.shops.push([ante, open, run.money, (self.rerolls - r0) as i64]);
+                    self.shops
+                        .push([ante, open, run.money, (self.rerolls - r0) as i64]);
                 }
             }
             MoveKind::SelectBlind => {

@@ -732,7 +732,7 @@ impl Run {
         for &id in &score.destroyed {
             self.destroy_card(id);
         }
-        let rest: Vec<CardId> = self.play.drain(..).collect();
+        let rest: Vec<CardId> = std::mem::take(&mut self.play);
         for id in rest {
             if !score.destroyed.contains(&id) {
                 self.discard.push(id);
@@ -1049,12 +1049,12 @@ impl Run {
         self.held_end_of_round();
         // Hand to the discard pile, then (after a boss) the ante goes up,
         // then the pile goes back under the undrawn cards.
-        let held: Vec<CardId> = self.hand.drain(..).collect();
+        let held: Vec<CardId> = std::mem::take(&mut self.hand);
         self.discard.extend(held);
         if boss_round {
             self.ante += 1;
         }
-        let mut deck: Vec<CardId> = self.discard.drain(..).collect();
+        let mut deck: Vec<CardId> = std::mem::take(&mut self.discard);
         deck.append(&mut self.deck);
         self.deck = deck;
         self.purge_jokers();

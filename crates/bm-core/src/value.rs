@@ -567,7 +567,8 @@ pub fn flows_for(run: &Run, shares: &[f64; 12]) -> Flows {
     // Gold Stake's rental jokers cost their rent at every round's end, working or not (`run.rs`): money the shops to
     // come won't have. Bought for $1 they look like a bargain otherwise. Taken off after the economy's credit is
     // scaled ("fam-econ-x" scales what the jokers make, never the rent: B, lab #33).
-    let rent = run.jokers.iter().filter(|j| j.rental).count() as f64 * crate::run::RENTAL_COST as f64;
+    let rent =
+        run.jokers.iter().filter(|j| j.rental).count() as f64 * crate::run::RENTAL_COST as f64;
     for j in &run.jokers {
         if j.debuffed {
             continue;
@@ -1454,8 +1455,8 @@ fn breakdown_with(run: &Run, salt: u64, samples: usize) -> Option<Breakdown> {
     let power = (1.0 - deck_share) * mean(&o.next) + deck_share * deck_power(run, salt, deals);
     let long_weight = p("long-run", LONG_RUN);
     let shopping = p("long-money-x", LONG_MONEY_X) * shopping;
-    let mut long_run =
-        long_weight * (p("long-power-x", LONG_POWER_X) * (power + growth(&f, &o, run, long)) + shopping);
+    let mut long_run = long_weight
+        * (p("long-power-x", LONG_POWER_X) * (power + growth(&f, &o, run, long)) + shopping);
     // "danger-x" (S, lab #33): the long run and its money count only as far as the run is likely to live through this
     // ante's blinds left: a build about to die is paid for what keeps it alive now.
     if crate::teacher::on("danger-x") {
@@ -1503,7 +1504,9 @@ static FORECAST: std::sync::OnceLock<Forecast> = std::sync::OnceLock::new();
 /// Load the forecast's tables (once, for the whole process).
 pub fn load_forecast(text: &str) -> Result<(), String> {
     let f = Forecast::parse(text)?;
-    FORECAST.set(f).map_err(|_| "the forecast is already loaded".to_string())
+    FORECAST
+        .set(f)
+        .map_err(|_| "the forecast is already loaded".to_string())
 }
 
 impl Forecast {
@@ -1524,22 +1527,32 @@ impl Forecast {
         }
         fn after<'a>(s: &'a str, key: &str) -> Result<&'a str, String> {
             let k = format!("\"{key}\"");
-            s.find(&k).map(|i| &s[i + k.len()..]).ok_or(format!("no {key}"))
+            s.find(&k)
+                .map(|i| &s[i + k.len()..])
+                .ok_or(format!("no {key}"))
         }
         fn table(s: &str, key: &str) -> Result<Vec<Vec<f64>>, String> {
             let body = after(s, key)?;
             let end = body.find('}').ok_or(format!("{key}: an open table"))?;
             let body = &body[..end];
-            (1..=9).map(|h| floats(after(body, &h.to_string())?)).collect()
+            (1..=9)
+                .map(|h| floats(after(body, &h.to_string())?))
+                .collect()
         }
         fn number(s: &str, key: &str) -> Option<f64> {
-            let rest = after(s, key).ok()?.trim_start().strip_prefix(':')?.trim_start();
+            let rest = after(s, key)
+                .ok()?
+                .trim_start()
+                .strip_prefix(':')?
+                .trim_start();
             let end = rest
                 .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
                 .unwrap_or(rest.len());
             rest[..end].parse().ok()
         }
-        let link = after(text, "link").ok().map(|l| &l[..l.find('}').unwrap_or(l.len())]);
+        let link = after(text, "link")
+            .ok()
+            .map(|l| &l[..l.find('}').unwrap_or(l.len())]);
         let get = |k: &str| link.and_then(|l| number(l, k)).unwrap_or(0.0);
         let f = Forecast {
             mean: floats(after(text, "mean_power_by_blind")?)?,
@@ -1559,9 +1572,15 @@ impl Forecast {
     /// link; None past the tables.
     pub fn chance(&self, power: f64, now: usize, h: usize, ante: i32, target: f64) -> Option<f64> {
         let (centre, sigma) = self.at(power, now, h, ante)?;
-        let boss = if (now + h) % 3 == 2 { self.boss_shift } else { 0.0 };
+        let boss = if (now + h) % 3 == 2 {
+            self.boss_shift
+        } else {
+            0.0
+        };
         let spread = (sigma * sigma + self.round_spread * self.round_spread).sqrt();
-        Some(upper_tail((target.max(1.0).ln() - centre - self.offset - boss) / spread))
+        Some(upper_tail(
+            (target.max(1.0).ln() - centre - self.offset - boss) / spread,
+        ))
     }
 
     /// (centre, spread) of ln power `h` rounds on, from `power` now at blind `now` (0-23) in ante `ante`.
@@ -1587,7 +1606,9 @@ fn upper_tail(z: f64) -> f64 {
     let x = z.abs() / std::f64::consts::SQRT_2;
     let t = 1.0 / (1.0 + 0.327_591_1 * x);
     let erf = 1.0
-        - t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))))
+        - t * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))))
             * (-x * x).exp();
     let below = 0.5 * (1.0 + erf.copysign(z));
     1.0 - below
@@ -1604,14 +1625,23 @@ pub fn blinds_left_this_ante(run: &Run) -> usize {
 
 /// The chance of living through this ante's blinds left, from a breakdown's blinds (this ante's come first).
 fn survival_of(run: &Run, blinds: &[(f64, f64, f64)]) -> f64 {
-    blinds.iter().take(blinds_left_this_ante(run)).map(|b| b.1).product()
+    blinds
+        .iter()
+        .take(blinds_left_this_ante(run))
+        .map(|b| b.1)
+        .product()
 }
 
 /// The value's own chances for each blind left in this ante, and their product (S, lab #33: did the bot see the danger?).
 /// On fair copies, `samples` sample rounds; None when the run is over.
 pub fn ante_chances(run: &Run, salt: u64, samples: usize) -> Option<(Vec<f64>, f64)> {
     let b = breakdown_with(run, salt, samples)?;
-    let ps: Vec<f64> = b.blinds.iter().take(blinds_left_this_ante(run)).map(|x| x.1).collect();
+    let ps: Vec<f64> = b
+        .blinds
+        .iter()
+        .take(blinds_left_this_ante(run))
+        .map(|x| x.1)
+        .collect();
     let prod = ps.iter().product();
     Some((ps, prod))
 }
@@ -1661,7 +1691,9 @@ pub fn calibration(run: &Run, salt: u64, samples: usize) -> Option<String> {
     let mut proj = Vec::new();
     for n in [3.0f64, 6.0, 9.0] {
         let jc = ((chips + f.chips * n).max(1.0) / chips).ln();
-        let lc = ((chips + (f.chips + f.levels * level_chips) * n).max(1.0) / (chips + f.chips * n).max(1.0)).ln();
+        let lc = ((chips + (f.chips + f.levels * level_chips) * n).max(1.0)
+            / (chips + f.chips * n).max(1.0))
+        .ln();
         let jm = ((added_mult + f.mult * n).max(1.0) / added_mult).ln();
         let lm = ((added_mult + (f.mult + f.levels * level_mult) * n).max(1.0)
             / (added_mult + f.mult * n).max(1.0))
@@ -1678,7 +1710,9 @@ pub fn calibration(run: &Run, salt: u64, samples: usize) -> Option<String> {
         let drain = -f.drain * n;
         let shopping = bought(run, money + per_round * n);
         let total = jc + lc + jm + lm + xm + deck + drain + shopping;
-        debug_assert!((jc + lc + jm + lm + xm + deck + drain - growth(&f, &o, run, n)).abs() < 1e-6);
+        debug_assert!(
+            (jc + lc + jm + lm + xm + deck + drain - growth(&f, &o, run, n)).abs() < 1e-6
+        );
         proj.push(format!(
             "\"{n}\":{{\"jokers_chips\":{jc:.4},\"jokers_mult\":{jm:.4},\"levels\":{:.4},\"xmult\":{xm:.4},\
              \"deck\":{deck:.4},\"drain\":{drain:.4},\"money\":{shopping:.4},\"total\":{total:.4}}}",
@@ -1690,7 +1724,11 @@ pub fn calibration(run: &Run, salt: u64, samples: usize) -> Option<String> {
         .iter()
         .map(|j| format!("\"{}\"", j.kind.name()))
         .collect();
-    let xmult: Vec<String> = f.xmult.iter().map(|(x, r)| format!("[{x:.3},{r:.4}]")).collect();
+    let xmult: Vec<String> = f
+        .xmult
+        .iter()
+        .map(|(x, r)| format!("[{x:.3},{r:.4}]"))
+        .collect();
     // The deck as counts (B, lab #20: Plan v0's "on target" inputs are derived from these exactly): cards by rank
     // (2 ... Ace) and suit (Spades, Hearts, Clubs, Diamonds), as 52 cells, rank-major; Stone cards, which have
     // neither, apart. With the hand size and the round's hands and discards.
@@ -2499,10 +2537,24 @@ mod tests {
     #[test]
     fn the_long_run_s_numbers_are_a8e3_s_and_options_set_them_back() {
         use crate::teacher::with_options;
-        let read = || (p("long-run", LONG_RUN), p("long-power-x", LONG_POWER_X), p("long-money-x", LONG_MONEY_X),
-                       p("money-scale", MONEY_SCALE));
-        with_options(&["light"], || assert_eq!(read(), (0.255, 0.773, 0.841, 36.1)));
-        let d5 = ["light", "long-run=0.35", "long-power-x=1", "long-money-x=1", "money-scale=25"];
+        let read = || {
+            (
+                p("long-run", LONG_RUN),
+                p("long-power-x", LONG_POWER_X),
+                p("long-money-x", LONG_MONEY_X),
+                p("money-scale", MONEY_SCALE),
+            )
+        };
+        with_options(&["light"], || {
+            assert_eq!(read(), (0.255, 0.773, 0.841, 36.1))
+        });
+        let d5 = [
+            "light",
+            "long-run=0.35",
+            "long-power-x=1",
+            "long-money-x=1",
+            "money-scale=25",
+        ];
         with_options(&d5, || assert_eq!(read(), (0.35, 1.0, 1.0, 25.0)));
         let usual = |n: &str| PARAMS.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
         assert_eq!(usual("long-power-x"), Some(LONG_POWER_X));
@@ -2576,7 +2628,14 @@ mod tests {
         assert_ne!(total(&["money-scale=40", "precise"]), usual);
         // The long run's parts apart: at a8e3's values as usual (-d6); the power's part moves the total, and so does
         // the money's (this first shop holds money and has shops to come).
-        assert_eq!(total(&["long-power-x=0.773", "long-money-x=0.841", "money-scale=36.1"]), usual);
+        assert_eq!(
+            total(&[
+                "long-power-x=0.773",
+                "long-money-x=0.841",
+                "money-scale=36.1"
+            ]),
+            usual
+        );
         assert_ne!(total(&["long-power-x=1", "long-money-x=1"]), usual);
         assert_ne!(total(&["long-power-x=1.4"]), usual);
         assert_ne!(total(&["long-money-x=1.4"]), usual);
@@ -2746,7 +2805,11 @@ mod tests {
         // Off: as before. On, scored once: 45 for the x2 (30 off).
         assert_eq!(
             worth(&run, &five, &["no-glass", "no-card-tiers"])
-                - worth(&run, &Card::new(0, Suit::Hearts, Rank::Five), &["no-glass", "no-card-tiers"]),
+                - worth(
+                    &run,
+                    &Card::new(0, Suit::Hearts, Rank::Five),
+                    &["no-glass", "no-card-tiers"]
+                ),
             30.0
         );
         assert_eq!(
@@ -2882,7 +2945,9 @@ mod tests {
             let r: Vec<String> = (1..=9).map(|h| format!("\"{h}\": {}", row(x))).collect();
             format!("{{{}}}", r.join(", "))
         };
-        let mean: Vec<String> = (0..24).map(|b| format!("{}", 7.0 + 0.5 * b as f64)).collect();
+        let mean: Vec<String> = (0..24)
+            .map(|b| format!("{}", 7.0 + 0.5 * b as f64))
+            .collect();
         let text = format!(
             "{{\"what\": \"t\", \"mean_power_by_blind\": [{}], \"spread_by_blind\": [1], \"rho\": {}, \"sigma\": {}}}",
             mean.join(", "),
@@ -2896,7 +2961,11 @@ mod tests {
         assert!(f.at(9.0, 22, 3, 8).is_none(), "past ante 8's boss");
         assert!((upper_tail(0.0) - 0.5).abs() < 1e-6 && (upper_tail(1.96) - 0.025).abs() < 1e-3);
         assert!(Forecast::parse("{}").is_err());
-        assert_eq!((f.offset, f.round_spread, f.boss_shift), (0.0, 0.0, 0.0), "no link: the raw tail");
+        assert_eq!(
+            (f.offset, f.round_spread, f.boss_shift),
+            (0.0, 0.0, 0.0),
+            "no link: the raw tail"
+        );
         // S's link: offset 0.45, round spread 0.45, boss shift -0.1. Blind 5 is a boss (ante 2's).
         let linked = Forecast::parse(&text.replacen(
             "{",
@@ -2904,14 +2973,22 @@ mod tests {
             1,
         ))
         .unwrap();
-        assert_eq!((linked.offset, linked.round_spread, linked.boss_shift), (0.45, 0.45, -0.1));
+        assert_eq!(
+            (linked.offset, linked.round_spread, linked.boss_shift),
+            (0.45, 0.45, -0.1)
+        );
         let (c, s) = linked.at(9.5, 3, 2, 2).unwrap();
         let want = upper_tail((10.0f64.exp().ln() - c - 0.45 + 0.1) / (s * s + 0.45 * 0.45).sqrt());
         assert!((linked.chance(9.5, 3, 2, 2, 10.0f64.exp()).unwrap() - want).abs() < 1e-12);
         // S's own file, when it is at hand (the PC's copy staged into the cloud): it parses, with its link.
-        if let Ok(real) = std::fs::read_to_string(std::env::var("FORECAST_TABLES").unwrap_or_default()) {
+        if let Ok(real) =
+            std::fs::read_to_string(std::env::var("FORECAST_TABLES").unwrap_or_default())
+        {
             let f = Forecast::parse(&real).unwrap();
-            eprintln!("S's file: offset {} round spread {} boss shift {}", f.offset, f.round_spread, f.boss_shift);
+            eprintln!(
+                "S's file: offset {} round spread {} boss shift {}",
+                f.offset, f.round_spread, f.boss_shift
+            );
             assert!(f.round_spread > 0.0);
         }
     }
@@ -2925,26 +3002,50 @@ mod tests {
         let mut run = first_shop("GENES1");
         let tarot = run.make_consumable(C::Strength);
         let planet = run.make_consumable(C::Mercury);
-        let base = (consumable_dollars(&run, &tarot), consumable_dollars(&run, &planet));
+        let base = (
+            consumable_dollars(&run, &tarot),
+            consumable_dollars(&run, &planet),
+        );
         let x = with_options(&["tarot-x=2", "planet-x=0.5"], || {
-            (consumable_dollars(&run, &tarot), consumable_dollars(&run, &planet))
+            (
+                consumable_dollars(&run, &tarot),
+                consumable_dollars(&run, &planet),
+            )
         });
-        assert!((x.0 - 2.0 * base.0).abs() < 1e-9 && (x.1 - 0.5 * base.1).abs() < 1e-9, "{base:?} {x:?}");
+        assert!(
+            (x.0 - 2.0 * base.0).abs() < 1e-9 && (x.1 - 0.5 * base.1).abs() < 1e-9,
+            "{base:?} {x:?}"
+        );
         run.add_joker(JokerKind::GreenJoker);
         run.add_joker(JokerKind::GoldenJoker);
         let shares = [1.0 / 12.0; 12];
         let f1 = flows_for(&run, &shares);
-        let f2 = with_options(&["fam-scaling-x=2", "fam-econ-x=0"], || flows_for(&run, &shares));
-        assert!(f1.mult > 0.0 && (f2.mult - 2.0 * f1.mult).abs() < 1e-9, "Green Joker's growth doubled");
-        assert!(f1.money > 0.0 && f2.money == 0.0, "Golden Joker's money off");
+        let f2 = with_options(&["fam-scaling-x=2", "fam-econ-x=0"], || {
+            flows_for(&run, &shares)
+        });
+        assert!(
+            f1.mult > 0.0 && (f2.mult - 2.0 * f1.mult).abs() < 1e-9,
+            "Green Joker's growth doubled"
+        );
+        assert!(
+            f1.money > 0.0 && f2.money == 0.0,
+            "Golden Joker's money off"
+        );
         // A rental's rent is never scaled (B, lab #33): with the economy's credit off it still costs its rent.
         run.jokers.last_mut().unwrap().rental = true;
         let rent = crate::run::RENTAL_COST as f64;
         let f3 = flows_for(&run, &shares);
         let f4 = with_options(&["fam-econ-x=0"], || flows_for(&run, &shares));
         let f5 = with_options(&["fam-econ-x=2"], || flows_for(&run, &shares));
-        assert!((f3.money - (f1.money - rent)).abs() < 1e-9, "{} {}", f3.money, f1.money);
-        assert!((f4.money + rent).abs() < 1e-9 && (f5.money - (2.0 * f1.money - rent)).abs() < 1e-9);
+        assert!(
+            (f3.money - (f1.money - rent)).abs() < 1e-9,
+            "{} {}",
+            f3.money,
+            f1.money
+        );
+        assert!(
+            (f4.money + rent).abs() < 1e-9 && (f5.money - (2.0 * f1.money - rent)).abs() < 1e-9
+        );
     }
 
     /// C8 (lab #30): the user's tiers ("card-tiers", off by default from -d6) rank Lucky above Mult and Steel, Glass at
@@ -2960,11 +3061,22 @@ mod tests {
             crate::teacher::with_options(opts, || card_worth(&run, &c))
         };
         let tiers = ["card-tiers"];
-        let on: Vec<f64> =
-            [E::Glass, E::Lucky, E::Steel, E::Gold, E::Mult, E::Bonus].iter().map(|&e| worth(e, &tiers)).collect();
-        assert!(on.windows(2).all(|w| w[0] >= w[1]), "Glass, Lucky, Steel, Gold, Mult, Bonus: {on:?}");
-        assert!(worth(E::Mult, &[]) > worth(E::Lucky, &[]), "the old order, -d6's default");
-        assert!(worth(E::Mult, &["no-card-tiers"]) > worth(E::Lucky, &["no-card-tiers"]), "the old order");
+        let on: Vec<f64> = [E::Glass, E::Lucky, E::Steel, E::Gold, E::Mult, E::Bonus]
+            .iter()
+            .map(|&e| worth(e, &tiers))
+            .collect();
+        assert!(
+            on.windows(2).all(|w| w[0] >= w[1]),
+            "Glass, Lucky, Steel, Gold, Mult, Bonus: {on:?}"
+        );
+        assert!(
+            worth(E::Mult, &[]) > worth(E::Lucky, &[]),
+            "the old order, -d6's default"
+        );
+        assert!(
+            worth(E::Mult, &["no-card-tiers"]) > worth(E::Lucky, &["no-card-tiers"]),
+            "the old order"
+        );
     }
 
     /// C9's premise checked (lab #30): the one-deal measure (a hand dealt, at most two throws) does credit a thinned
@@ -2999,7 +3111,10 @@ mod tests {
         let gain = |r: &Run| deck_power(&thin_of(r), 3, DECK_DEALS) - deck_power(r, 3, DECK_DEALS);
         let (plain, glassy) = (gain(&run), gain(&glass));
         assert!(plain > 0.12, "thinning a plain deck: {plain}");
-        assert!(glassy > plain, "more with cards worth seeing: {glassy} against {plain}");
+        assert!(
+            glassy > plain,
+            "more with cards worth seeing: {glassy} against {plain}"
+        );
     }
 
     fn the_deck_is_measured_by_the_hands_it_deals_off() {

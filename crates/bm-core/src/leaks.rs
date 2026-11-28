@@ -582,16 +582,20 @@ impl Leaks {
             }
         }
         match k {
-            MoveKind::Buy | MoveKind::BuyAndUse => match shop.row.get(a as usize).map(|r| &r.item) {
-                Some(RowItem::Joker(j)) => self.jokers.push((before.ante, j.kind.name(), "buy")),
-                Some(RowItem::Consumable(c)) => {
-                    bump_owned(&mut self.packs, format!("bought:{:?}", c.kind.set()));
-                    if k == MoveKind::BuyAndUse {
-                        bump(&mut self.used_at_once, c.kind.name());
+            MoveKind::Buy | MoveKind::BuyAndUse => {
+                match shop.row.get(a as usize).map(|r| &r.item) {
+                    Some(RowItem::Joker(j)) => {
+                        self.jokers.push((before.ante, j.kind.name(), "buy"))
                     }
+                    Some(RowItem::Consumable(c)) => {
+                        bump_owned(&mut self.packs, format!("bought:{:?}", c.kind.set()));
+                        if k == MoveKind::BuyAndUse {
+                            bump(&mut self.used_at_once, c.kind.name());
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             MoveKind::OpenBooster => {
                 if let Some(Some(b)) = shop.boosters.get(a as usize) {
                     let kind = format!("{:?}", BOOSTERS[b.booster as usize].kind);
@@ -826,7 +830,10 @@ mod tests {
             t.observe(&before, (MoveKind::Play, 1), &run, &[]);
         }
         let g = |k: &str| t.sharp.get(k).copied().unwrap_or(0);
-        assert_eq!((g("plays_held"), g("rounds_held"), g("rounds_fired")), (2, 1, 1));
+        assert_eq!(
+            (g("plays_held"), g("rounds_held"), g("rounds_fired")),
+            (2, 1, 1)
+        );
         assert_eq!((g("plays:High Card"), g("fired:High Card")), (2, 1));
         assert!(t.json().contains("\"card_sharp\":{"));
         assert!(t.json().contains("\"used_at_once\":{") && t.json().contains("\"packs\":{"));
@@ -851,8 +858,15 @@ mod tests {
             run
         };
         let (off, on) = (play(false), play(true));
-        assert!(off.phase == Phase::GameOver && off.played_on == 0, "the greedy bot loses this run");
-        assert!(on.played_on > 0 && on.phase != Phase::GameOver, "played on: {} lost", on.played_on);
+        assert!(
+            off.phase == Phase::GameOver && off.played_on == 0,
+            "the greedy bot loses this run"
+        );
+        assert!(
+            on.played_on > 0 && on.phase != Phase::GameOver,
+            "played on: {} lost",
+            on.played_on
+        );
         assert!(on.ante > off.ante);
         // A look-ahead copy: the same play-on run stepped outside `live` ends where the game ends it.
         let mut cfg = RunConfig::at_stake("PLAYON1", 3);
@@ -865,6 +879,9 @@ mod tests {
             let m = crate::bots::greedy_move(&copy, step);
             apply(&mut copy, m.0, m.1).unwrap();
         }
-        assert!(copy.phase == Phase::GameOver && copy.played_on == 0 && copy.ante == off.ante, "a copy loses as the game does");
+        assert!(
+            copy.phase == Phase::GameOver && copy.played_on == 0 && copy.ante == off.ante,
+            "a copy loses as the game does"
+        );
     }
 }

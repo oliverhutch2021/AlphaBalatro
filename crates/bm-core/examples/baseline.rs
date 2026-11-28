@@ -289,7 +289,8 @@ fn play(
     let mut leaks = LEAKS_OUT.get().is_some().then(bm_core::leaks::Leaks::new);
     // `--calibrate FILE`: each round's start (ante, blind, the value's power now and its projections) and what the
     // round then scored: (ante, blind, record, round total, best hand).
-    let mut calib: Option<Vec<(i32, usize, String, f64, f64)>> = CALIB_OUT.get().is_some().then(Vec::new);
+    type CalibEntry = (i32, usize, String, f64, f64);
+    let mut calib: Option<Vec<CalibEntry>> = CALIB_OUT.get().is_some().then(Vec::new);
     // With --calibrate, the shop before each round (S, lab #27): money as it opened, rerolls, jokers, Tarots and
     // other cards bought, packs opened, vouchers, and money as it was left; written into the next round's record.
     let mut shop_open: Option<(i64, [u32; 6])> = None;
@@ -323,11 +324,22 @@ fn play(
             && at_win.is_none()
             && run.phase == Phase::BlindSelect
             && run.ante >= 5
-            && run.slots.iter().all(|x| matches!(x, bm_core::blinds::SlotState::Upcoming | bm_core::blinds::SlotState::Select))
+            && run.slots.iter().all(|x| {
+                matches!(
+                    x,
+                    bm_core::blinds::SlotState::Upcoming | bm_core::blinds::SlotState::Select
+                )
+            })
             && bench_at.last().is_none_or(|b| b.0 != run.ante)
         {
             // On fair copies with their own salt: the run itself is untouched.
-            if let Some(sc) = bm_core::bench::ante_score(&run, run.ante, Some(run.boss), bm_core::bench::TRIES, salt << 20 ^ 0xBE4C ^ run.ante as u64) {
+            if let Some(sc) = bm_core::bench::ante_score(
+                &run,
+                run.ante,
+                Some(run.boss),
+                bm_core::bench::TRIES,
+                salt << 20 ^ 0xBE4C ^ run.ante as u64,
+            ) {
                 bench_at.push((run.ante, sc));
             }
         }
@@ -335,11 +347,20 @@ fn play(
             && at_win.is_none()
             && run.phase == Phase::BlindSelect
             && MULT_AT.get().is_some_and(|a| a.contains(&run.ante))
-            && run.slots.iter().all(|x| matches!(x, bm_core::blinds::SlotState::Upcoming | bm_core::blinds::SlotState::Select))
+            && run.slots.iter().all(|x| {
+                matches!(
+                    x,
+                    bm_core::blinds::SlotState::Upcoming | bm_core::blinds::SlotState::Select
+                )
+            })
             && mult_at.last().is_none_or(|b| b.0 != run.ante)
         {
             // On copies with their own salt: the run itself is untouched.
-            if let Some(l) = bm_core::multipliers::line(&run, salt << 20 ^ 0x3017 ^ run.ante as u64, bm_core::bench::TRIES) {
+            if let Some(l) = bm_core::multipliers::line(
+                &run,
+                salt << 20 ^ 0x3017 ^ run.ante as u64,
+                bm_core::bench::TRIES,
+            ) {
                 mult_at.push((run.ante, l));
             }
         }
@@ -361,12 +382,18 @@ fn play(
                     .unwrap_or_default();
                 if !ids.is_empty() && !offer_seen.contains(&ids) {
                     offer_seen.push(ids);
-                    if let Some(l) = bm_core::multipliers::offer_line(&run, salt << 20 ^ 0x0FFE ^ step) {
+                    if let Some(l) =
+                        bm_core::multipliers::offer_line(&run, salt << 20 ^ 0x0FFE ^ step)
+                    {
                         offer_rows.push(l);
                     }
                 }
             } else if prev_phase == Phase::Shop && !offer_seen.is_empty() {
-                let held: Vec<String> = run.jokers.iter().map(|j| format!("\"{}\"", j.kind.name())).collect();
+                let held: Vec<String> = run
+                    .jokers
+                    .iter()
+                    .map(|j| format!("\"{}\"", j.kind.name()))
+                    .collect();
                 offer_shops.push(format!(
                     "{{\"ante\":{},\"rows\":[{}],\"left_with\":[{}],\"money_left\":{}}}",
                     run.ante,
@@ -539,14 +566,22 @@ fn play(
         }
         if calib.is_some() && run.phase == Phase::Shop {
             if shop_open.is_none() {
-                seen_open = bm_core::value::ante_chances(&run, salt << 20 ^ step ^ 0x09E, bm_core::value::SAMPLES)
-                    .map_or("null".to_string(), |(ps, prod)| {
-                        let ps: Vec<String> = ps.iter().map(|p| format!("{p:.4}")).collect();
-                        format!("{{\"chances\":[{}],\"survive\":{prod:.4}}}", ps.join(","))
-                    });
+                seen_open = bm_core::value::ante_chances(
+                    &run,
+                    salt << 20 ^ step ^ 0x09E,
+                    bm_core::value::SAMPLES,
+                )
+                .map_or("null".to_string(), |(ps, prod)| {
+                    let ps: Vec<String> = ps.iter().map(|p| format!("{p:.4}")).collect();
+                    format!("{{\"chances\":[{}],\"survive\":{prod:.4}}}", ps.join(","))
+                });
             }
             let (_, n) = shop_open.get_or_insert((run.money, [0; 6]));
-            let row = run.shop.as_ref().and_then(|sh| sh.row.get(a as usize)).map(|r| &r.item);
+            let row = run
+                .shop
+                .as_ref()
+                .and_then(|sh| sh.row.get(a as usize))
+                .map(|r| &r.item);
             match k {
                 MoveKind::Reroll => n[0] += 1,
                 MoveKind::Buy | MoveKind::BuyAndUse => match row {
@@ -564,11 +599,15 @@ fn play(
                     let (open, n) = shop_open.take().unwrap_or((run.money, [0; 6]));
                     // What the value saw as the shop closed (S, lab #33): its chance of beating each blind left in
                     // this ante, and their product. On fair copies with their own salt; play is unchanged.
-                    let seen = bm_core::value::ante_chances(&run, salt << 20 ^ step ^ 0x5EE, bm_core::value::SAMPLES)
-                        .map_or("null".to_string(), |(ps, prod)| {
-                            let ps: Vec<String> = ps.iter().map(|p| format!("{p:.4}")).collect();
-                            format!("{{\"chances\":[{}],\"survive\":{prod:.4}}}", ps.join(","))
-                        });
+                    let seen = bm_core::value::ante_chances(
+                        &run,
+                        salt << 20 ^ step ^ 0x5EE,
+                        bm_core::value::SAMPLES,
+                    )
+                    .map_or("null".to_string(), |(ps, prod)| {
+                        let ps: Vec<String> = ps.iter().map(|p| format!("{p:.4}")).collect();
+                        format!("{{\"chances\":[{}],\"survive\":{prod:.4}}}", ps.join(","))
+                    });
                     shop_done = Some(format!(
                         "{{\"money_open\":{open},\"money_left\":{},\"rerolls\":{},\"jokers\":{},\"tarots\":{},\"other\":{},\"packs\":{},\"vouchers\":{},\"seen_open\":{seen_open},\"seen\":{seen}}}",
                         run.money, n[0], n[1], n[2], n[3], n[4], n[5]
@@ -619,8 +658,9 @@ fn play(
                     BlindKind::Boss(_) => 2,
                 });
                 // Its own salt, on fair copies: the run and its decisions are untouched.
-                let rec = bm_core::value::calibration(&run, salt << 20 ^ step ^ 0xCA1B, CALIB_SAMPLES)
-                    .unwrap_or_else(|| "null".into());
+                let rec =
+                    bm_core::value::calibration(&run, salt << 20 ^ step ^ 0xCA1B, CALIB_SAMPLES)
+                        .unwrap_or_else(|| "null".into());
                 // With --play-on: the blinds lost before this one (a lost round shows as the next count up).
                 let rec = if run.cfg.play_on && rec.starts_with('{') {
                     rec.replacen('{', &format!("{{\"lost_before\":{},", run.played_on), 1)
@@ -628,12 +668,16 @@ fn play(
                     rec
                 };
                 let rec = match shop_done.take() {
-                    Some(sh) if rec.starts_with('{') => rec.replacen('{', &format!("{{\"shop_before\":{sh},"), 1),
+                    Some(sh) if rec.starts_with('{') => {
+                        rec.replacen('{', &format!("{{\"shop_before\":{sh},"), 1)
+                    }
                     _ => rec,
                 };
                 // The boss being played (S, lab #33: kills per appearance by boss at antes 4 to 6).
                 let rec = match run.blind.as_ref().and_then(|b| b.boss()) {
-                    Some(b) if rec.starts_with('{') => rec.replacen('{', &format!("{{\"boss\":\"{}\",", b.name()), 1),
+                    Some(b) if rec.starts_with('{') => {
+                        rec.replacen('{', &format!("{{\"boss\":\"{}\",", b.name()), 1)
+                    }
                     _ => rec,
                 };
                 c.push((run.ante, slot, rec, 0.0, 0.0));
@@ -702,11 +746,14 @@ fn play(
     }
     if let (Some(out), Some((ante, shop))) = (DANGER_OUT.get(), pre_boss.as_ref()) {
         // Lost at that boss, with $10 or more as the shop closed: the ceiling of spending it (3 fair sample shops).
-        let at_boss = !run.won && run.ante == *ante && run.blind.as_ref().is_some_and(|b| b.boss().is_some());
+        let at_boss =
+            !run.won && run.ante == *ante && run.blind.as_ref().is_some_and(|b| b.boss().is_some());
         if at_boss && shop.money >= 10 && !s.refused && !s.unfinished {
             use std::io::Write as _;
             let tries: Vec<(f64, f64)> = (0..3u64)
-                .filter_map(|t| bm_core::bench::spend_for_boss(shop, *ante, shop.boss, salt << 20 ^ 0xDA4 ^ t))
+                .filter_map(|t| {
+                    bm_core::bench::spend_for_boss(shop, *ante, shop.boss, salt << 20 ^ 0xDA4 ^ t)
+                })
                 .collect();
             if !tries.is_empty() {
                 let before = tries[0].0;
@@ -755,16 +802,32 @@ fn play(
         let f = |x: &[f64; 4]| format!("[{:.4},{:.4},{:.4},{:.4}]", x[0], x[1], x[2], x[3]);
         let entered: Vec<String> = bench_at
             .iter()
-            .map(|(a, sc)| format!("{{\"ante\":{a},\"score\":{},\"cleared\":{}}}", f(sc), run.won || run.ante > *a))
+            .map(|(a, sc)| {
+                format!(
+                    "{{\"ante\":{a},\"score\":{},\"cleared\":{}}}",
+                    f(sc),
+                    run.won || run.ante > *a
+                )
+            })
             .collect();
         // The final build, frozen, at antes 5 to 8 (each boss the ante can hold, averaged).
         let finals: Vec<String> = (5..=8)
             .filter_map(|a| {
-                bm_core::bench::ante_score(&run, a, None, bm_core::bench::TRIES, salt << 20 ^ 0xF1A1 ^ a as u64)
-                    .map(|sc| format!("\"{a}\":{}", f(&sc)))
+                bm_core::bench::ante_score(
+                    &run,
+                    a,
+                    None,
+                    bm_core::bench::TRIES,
+                    salt << 20 ^ 0xF1A1 ^ a as u64,
+                )
+                .map(|sc| format!("\"{a}\":{}", f(&sc)))
             })
             .collect();
-        let jokers: Vec<String> = run.jokers.iter().map(|j| format!("\"{}\"", j.kind.name())).collect();
+        let jokers: Vec<String> = run
+            .jokers
+            .iter()
+            .map(|j| format!("\"{}\"", j.kind.name()))
+            .collect();
         let line = format!(
             "{{\"seed\":{},\"run\":{index},\"won\":{},\"end_ante\":{},\"entered\":[{}],\"final\":{{{}}},\"jokers\":[{}]}}",
             esc(&s.seed),
@@ -1105,18 +1168,22 @@ static LEAKS_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> 
     std::sync::OnceLock::new();
 /// `--bench FILE`: one line per run: the bench's score of the build as each ante from 5 began and whether the run
 /// cleared it, and the final build's score at antes 5 to 8 (bench.rs; the bench's validation, lab #33).
-static BENCH_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> = std::sync::OnceLock::new();
+static BENCH_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> =
+    std::sync::OnceLock::new();
 /// `--danger-bench FILE`: for each run lost at the boss of ante 4, 5 or 6 holding $10 or more as the shop before it
 /// closed, the boss's chance as it was and after spending that money in fair copies of the shop (bench::spend_for_boss).
-static DANGER_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> = std::sync::OnceLock::new();
+static DANGER_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> =
+    std::sync::OnceLock::new();
 /// `--multipliers FILE --at 5,7` (S, lab #33): the multiplier table's line (multipliers::line) for each build at the
 /// first blind choice of each ante named, with how the run ended; the run itself plays on untouched.
-static MULT_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> = std::sync::OnceLock::new();
+static MULT_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> =
+    std::sync::OnceLock::new();
 static MULT_AT: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
 /// `--offers FILE` (S and B, lab #33: offered and passed): every shop row the run sees at antes 2 to 7 (each new row:
 /// the shop's first look and after each reroll), each joker on offer read as a multiplier on the build's power, and
 /// what the run held when it left that shop; one line per shop.
-static OFFER_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> = std::sync::OnceLock::new();
+static OFFER_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> =
+    std::sync::OnceLock::new();
 /// `--calibrate FILE`: one line per run, each round's start with the value's power and projections (value::calibration)
 /// and what that round scored.
 static CALIB_OUT: std::sync::OnceLock<Mutex<std::io::BufWriter<std::fs::File>>> =
@@ -2032,8 +2099,10 @@ fn load_replay(dir: &Path) -> (Vec<Replayed>, String, u8) {
             .to_string();
         let kinds = npy_data(Path::new(&format!("{stem}-mkind.npy")));
         let args: Vec<u64> = npy_data(Path::new(&format!("{stem}-marg.npy")))
-            .chunks_exact(8)
-            .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&b| u64::from_le_bytes(b))
             .collect();
         assert_eq!(
             kinds.len(),

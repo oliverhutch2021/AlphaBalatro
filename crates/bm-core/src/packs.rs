@@ -264,7 +264,7 @@ impl Run {
             }
         }
         // Each hand card from the left goes to the bottom of the deck.
-        let hand: Vec<u32> = self.hand.drain(..).collect();
+        let hand: Vec<u32> = std::mem::take(&mut self.hand);
         for id in hand {
             self.deck.insert(0, id);
         }

@@ -11,7 +11,7 @@
 //! blinds. Its validation (`baseline --bench FILE`, `scripts/bench_check.py`) asks whether the score predicts which
 //! of the bot's runs clear the antes they enter.
 
-use crate::blinds::{Boss, BlindKind};
+use crate::blinds::{BlindKind, Boss};
 use crate::state::{Phase, Run};
 
 /// Tries per blind (fair copies, each played out by the planner).
@@ -26,7 +26,11 @@ pub fn blind_chance(run: &Run, ante: i32, kind: BlindKind, tries: u64, salt: u64
         r.phase = Phase::BlindSelect;
         r.won = false;
         r.blind = None;
-        r.slots = [crate::blinds::SlotState::Select, crate::blinds::SlotState::Upcoming, crate::blinds::SlotState::Upcoming];
+        r.slots = [
+            crate::blinds::SlotState::Select,
+            crate::blinds::SlotState::Upcoming,
+            crate::blinds::SlotState::Upcoming,
+        ];
         r.hand.clear();
         let all = r.playing_cards.clone();
         r.deck = all;
@@ -92,13 +96,25 @@ pub fn bosses_for(ante: i32, win_ante: i32) -> Vec<Boss> {
     Boss::ALL
         .iter()
         .copied()
-        .filter(|b| if ante >= win_ante { b.is_showdown() } else { !b.is_showdown() && b.min_ante() <= ante })
+        .filter(|b| {
+            if ante >= win_ante {
+                b.is_showdown()
+            } else {
+                !b.is_showdown() && b.min_ante() <= ante
+            }
+        })
         .collect()
 }
 
 /// One ante's score: the chances of the Small, the Big and the boss, and their product. With `boss` None, the boss's
 /// chance is the mean over the bosses the ante can hold.
-pub fn ante_score(run: &Run, ante: i32, boss: Option<Boss>, tries: u64, salt: u64) -> Option<[f64; 4]> {
+pub fn ante_score(
+    run: &Run,
+    ante: i32,
+    boss: Option<Boss>,
+    tries: u64,
+    salt: u64,
+) -> Option<[f64; 4]> {
     let small = blind_chance(run, ante, BlindKind::Small, tries, salt)?;
     let big = blind_chance(run, ante, BlindKind::Big, tries, salt ^ 1)?;
     let boss_p = match boss {
@@ -108,7 +124,15 @@ pub fn ante_score(run: &Run, ante: i32, boss: Option<Boss>, tries: u64, salt: u6
             let ps: Vec<f64> = all
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &b)| blind_chance(run, ante, BlindKind::Boss(b), tries.div_ceil(2), salt ^ (16 + i as u64)))
+                .filter_map(|(i, &b)| {
+                    blind_chance(
+                        run,
+                        ante,
+                        BlindKind::Boss(b),
+                        tries.div_ceil(2),
+                        salt ^ (16 + i as u64),
+                    )
+                })
                 .collect();
             if ps.is_empty() {
                 return None;
@@ -152,7 +176,10 @@ pub fn spend_for_boss(run: &Run, ante: i32, boss: Boss, salt: u64) -> Option<(f6
         if let Some((d, v)) = best {
             c = d;
             now = v;
-        } else if rerolls < SPEND_REROLLS && c.spendable() >= c.reroll_cost && apply(&mut c, MoveKind::Reroll, 0).is_ok() {
+        } else if rerolls < SPEND_REROLLS
+            && c.spendable() >= c.reroll_cost
+            && apply(&mut c, MoveKind::Reroll, 0).is_ok()
+        {
             rerolls += 1;
         } else {
             break;
@@ -194,12 +221,21 @@ mod tests {
         assert!(a1[3] > a6[3], "ante 1 {a1:?} against ante 6 {a6:?}");
         assert!((a1[3] - a1[0] * a1[1] * a1[2]).abs() < 1e-12);
         let mut strong = bare.clone();
-        for k in [JokerKind::Cavendish, JokerKind::Triboulet, JokerKind::Joker, JokerKind::Baron] {
+        for k in [
+            JokerKind::Cavendish,
+            JokerKind::Triboulet,
+            JokerKind::Joker,
+            JokerKind::Baron,
+        ] {
             strong.add_joker(k);
         }
         let s6 = ante_score(&strong, 6, Some(Boss::Hook), TRIES, 7).unwrap();
         assert!(s6[3] >= a6[3], "a strong row {s6:?} against bare {a6:?}");
-        assert_eq!(ante_score(&strong, 6, Some(Boss::Hook), TRIES, 7), Some(s6), "the same salt, the same score");
+        assert_eq!(
+            ante_score(&strong, 6, Some(Boss::Hook), TRIES, 7),
+            Some(s6),
+            "the same salt, the same score"
+        );
         assert!(bosses_for(8, 8).iter().all(|b| b.is_showdown()) && !bosses_for(5, 8).is_empty());
     }
 }
