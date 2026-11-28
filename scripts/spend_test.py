@@ -76,8 +76,8 @@ def paired(a: str, b: str) -> dict:
     md = sum(d) / n
     se = math.sqrt(sum((v - md) ** 2 for v in d) / (n - 1) / n)
     wa, wb = sum(c == "Y" for c in a[:n]), sum(c == "Y" for c in b[:n])
-    only_a = sum(x == "Y" and y != "Y" for x, y in zip(a, b))
-    only_b = sum(y == "Y" and x != "Y" for x, y in zip(a, b))
+    only_a = sum(x == "Y" and y != "Y" for x, y in zip(a[:n], b[:n]))
+    only_b = sum(y == "Y" and x != "Y" for x, y in zip(a[:n], b[:n]))
     return {"blinds_diff": round(md, 3), "blinds_lo": round(md - 1.96 * se, 3), "blinds_hi": round(md + 1.96 * se, 3),
             "wins_diff_points": round(100 * (wb - wa) / n, 2), "won_only_by_arm": only_b, "won_only_by_base": only_a}
 
@@ -113,6 +113,7 @@ def main() -> int:
                "blinds_per_run": round(sum(L.index(c) for c in st) / len(st), 3),
                "survival_after_ante": [round(sum(L.index(c) >= 3 * k for c in st) / len(st), 4) for k in range(1, 9)],
                "economy": f.get("economy"), "per_run": f.get("per_run"),
+               "strategy_health": f.get("strategy_health"),
                "jokers_bought_top": (f.get("jokers_bought") or [])[:12]}
         if hook is not None:
             row["forced_per_run"] = {k: round(v / stats["runs"], 3) for k, v in hook.counts.items()}

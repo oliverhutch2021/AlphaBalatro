@@ -403,8 +403,9 @@ fn mark_round(jokers: &[JokerKind]) -> (Run, Run) {
 
 #[test]
 fn face_down_cards_in_hand_are_dealt_again_in_a_fair_copy() {
-    // The player sees card backs: a lookahead must not play the real cards, only cards that fit what the screen
-    // tells (under The Mark a face card, and with a card of each suit in sight, sorting by suit tells its suit).
+    // The player sees card backs: a lookahead must not read hidden rank or suit (the learner cannot even execute
+    // SortSuit, and Screen does not expose suit-sort order). Only public boss constraints (under The Mark, a face
+    // card) hold, and swapping hidden cards between hand and deck produces identical fair copies.
     let (run, other) = mark_round(&[]);
     let all = |r: &Run| {
         let mut v: Vec<u32> = r.deck.iter().chain(r.hand.iter()).copied().collect();
@@ -412,6 +413,7 @@ fn face_down_cards_in_hand_are_dealt_again_in_a_fair_copy() {
         v
     };
     let mut dealt = std::collections::HashSet::new();
+    let mut suits = std::collections::HashSet::new();
     for salt in 0..20 {
         let c = fair_copy(&run, salt);
         assert_eq!(all(&c), all(&run), "the same cards");
@@ -422,16 +424,16 @@ fn face_down_cards_in_hand_are_dealt_again_in_a_fair_copy() {
                 card.face_down && card.rank.is_face(),
                 "a face card, face down"
             );
-            assert_eq!(
-                card.suit,
-                run.card(run.hand[i]).suit,
-                "sorting by suit shows its suit"
-            );
             dealt.insert(c.hand[i]);
+            suits.insert(card.suit);
         }
         assert!(c.deck.iter().all(|&id| !c.card(id).face_down));
     }
     assert!(dealt.len() >= 3, "dealt again: {dealt:?}");
+    assert!(
+        suits.len() >= 2,
+        "hidden suit must not be leaked: {suits:?}"
+    );
     // Which of those cards lie face down makes no difference to the copies.
     for salt in 0..5 {
         let (x, y) = (fair_copy(&run, salt), fair_copy(&other, salt));
@@ -716,5 +718,102 @@ fn the_value_input_shows_the_stake_as_the_rules_in_force() {
             [usize::from(stake) - 2],
             "stake {stake} adds its own rule alone"
         );
+    }
+}
+
+#[test]
+fn swapping_facedown_cards_preserves_fair_copy_learner_input_and_teacher_move() {
+    use bm_core::card::{Rank, Suit};
+    use bm_core::env::Env;
+    use bm_core::planner::plan;
+    use bm_core::teacher::{new_run, teacher_move};
+
+    let mut run = Run::new(RunConfig::new("FAIRFD01"));
+    run.select_blind().unwrap();
+    let ids = run.hand.clone();
+    // Face-up cards in the middle of rank/suit range; 6 face-down cards with distant hidden ranks/suits.
+    run.card_mut(ids[0]).rank = Rank::Seven;
+    run.card_mut(ids[0]).suit = Suit::Hearts;
+    run.card_mut(ids[1]).rank = Rank::Seven;
+    run.card_mut(ids[1]).suit = Suit::Diamonds;
+    for &id in &ids[2..8] {
+        run.card_mut(id).face_down = true;
+    }
+    run.card_mut(ids[2]).rank = Rank::Two;
+    run.card_mut(ids[2]).suit = Suit::Clubs;
+    run.card_mut(ids[3]).rank = Rank::Ace;
+    run.card_mut(ids[3]).suit = Suit::Spades;
+    run.card_mut(ids[4]).rank = Rank::Five;
+    run.card_mut(ids[4]).suit = Suit::Clubs;
+    run.card_mut(ids[5]).rank = Rank::Six;
+    run.card_mut(ids[5]).suit = Suit::Diamonds;
+    run.card_mut(ids[6]).rank = Rank::Nine;
+    run.card_mut(ids[6]).suit = Suit::Hearts;
+    run.card_mut(ids[7]).rank = Rank::Ten;
+    run.card_mut(ids[7]).suit = Suit::Spades;
+    if let Some(b) = run.blind.as_mut() {
+        b.chips = 10_000.0;
+    }
+
+    // Twin 1: swap two face-down cards in hand.
+    let mut swapped_hand = run.clone();
+    swapped_hand.hand.swap(2, 3);
+    assert_eq!(screen(&run), screen(&swapped_hand));
+
+    // Twin 2: swap a face-down card in hand with a card in deck.
+    let mut swapped_deck = run.clone();
+    let h_id = swapped_deck.hand[2];
+    let d_id = swapped_deck.deck[0];
+    swapped_deck.card_mut(h_id).face_down = false;
+    swapped_deck.card_mut(d_id).face_down = true;
+    swapped_deck.hand[2] = d_id;
+    swapped_deck.deck[0] = h_id;
+    assert_eq!(screen(&run), screen(&swapped_deck));
+
+    // fair_copy must deal identically (by card content) across all three runs for any salt.
+    for other in [&swapped_hand, &swapped_deck] {
+        for salt in 0..8u64 {
+            let f1 = fair_copy(&run, salt);
+            let f2 = fair_copy(other, salt);
+            let hand1: Vec<_> = f1
+                .hand
+                .iter()
+                .map(|&id| {
+                    let c = f1.card(id);
+                    (c.rank, c.suit, c.enhancement, c.edition, c.seal)
+                })
+                .collect();
+            let hand2: Vec<_> = f2
+                .hand
+                .iter()
+                .map(|&id| {
+                    let c = f2.card(id);
+                    (c.rank, c.suit, c.enhancement, c.edition, c.seal)
+                })
+                .collect();
+            assert_eq!(
+                hand1, hand2,
+                "fair_copy leaked face-down card identity (salt {salt})"
+            );
+        }
+        // Env::observe() (including play/discard candidates & capacity) must be bit-identical.
+        let mut e1 = Env::new(1, 1);
+        e1.run = run.clone();
+        let mut e2 = Env::new(1, 1);
+        e2.run = other.clone();
+        let (mut o1, mut o2) = (Vec::new(), Vec::new());
+        e1.observe(&mut o1);
+        e2.observe(&mut o2);
+        assert!(
+            o1.iter().zip(&o2).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "Env::observe() leaked hidden face-down card identity"
+        );
+        // planner::plan and teacher_move must match identically.
+        assert_eq!(plan(&run, (100.0, 3), 77), plan(other, (100.0, 3), 77));
+        new_run();
+        let m1 = teacher_move(&run, 77);
+        new_run();
+        let m2 = teacher_move(other, 77);
+        assert_eq!(m1, m2, "teacher_move leaked hidden face-down card identity");
     }
 }

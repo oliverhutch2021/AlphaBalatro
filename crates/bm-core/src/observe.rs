@@ -857,21 +857,6 @@ fn redeal_face_down(c: &mut Run, order: u64) {
     }
     let mark = c.blind.as_ref().and_then(|b| b.active_boss()) == Some(Boss::Mark);
     let pareidolia = c.pareidolia();
-    let sight: Vec<(f64, f64)> = c
-        .hand
-        .iter()
-        .map(|&id| c.card(id))
-        .filter(|card| !card.face_down)
-        .map(|card| (card.sort_key(SortMode::Rank), card.sort_key(SortMode::Suit)))
-        .collect();
-    let place = |id: u32| -> Vec<(std::cmp::Ordering, std::cmp::Ordering)> {
-        let card = c.card(id);
-        let (r, s) = (card.sort_key(SortMode::Rank), card.sort_key(SortMode::Suit));
-        sight
-            .iter()
-            .map(|&(or, os)| (r.total_cmp(&or), s.total_cmp(&os)))
-            .collect()
-    };
     let fits_boss = |id: u32| !mark || c.card(id).is_face_for_boss(pareidolia);
     let mut pool: Vec<u32> = c
         .deck
@@ -879,17 +864,29 @@ fn redeal_face_down(c: &mut Run, order: u64) {
         .copied()
         .chain(down.iter().map(|&i| c.hand[i]))
         .collect();
-    pool.sort_by_cached_key(|&id| card_key(order ^ 0xFACE_D0E5_CA2D_5EED, id as u64));
+    // Canonical sort by visible attributes first so the shuffle depends only on
+    // the unseen multiset and `order`, never on hidden card IDs or hidden sort brackets.
+    pool.sort_by_key(|&id| {
+        let card = c.card(id);
+        (
+            card.rank.id(),
+            card.suit as u8,
+            card.enhancement as u8,
+            card.edition as u8,
+            card.seal as u8,
+            card.perma_bonus,
+        )
+    });
+    let mut keyed: Vec<(u64, u32)> = pool
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| (card_key(order ^ 0xFACE_D0E5_CA2D_5EED, idx as u64), id))
+        .collect();
+    keyed.sort_by_key(|&(k, _)| k);
+    let mut pool: Vec<u32> = keyed.into_iter().map(|(_, id)| id).collect();
     let mut dealt = Vec::with_capacity(down.len());
-    for &i in &down {
-        let own = c.hand[i];
-        let want = place(own);
-        let k = pool
-            .iter()
-            .position(|&id| fits_boss(id) && place(id) == want)
-            .or_else(|| pool.iter().position(|&id| id == own))
-            .or_else(|| pool.iter().position(|&id| fits_boss(id)))
-            .unwrap_or(0);
+    for _ in &down {
+        let k = pool.iter().position(|&id| fits_boss(id)).unwrap_or(0);
         dealt.push(pool.remove(k));
     }
     for (&i, id) in down.iter().zip(dealt) {
@@ -899,8 +896,13 @@ fn redeal_face_down(c: &mut Run, order: u64) {
     for &id in &pool {
         c.card_mut(id).face_down = false;
     }
-    pool.sort_by_cached_key(|&id| card_key(order, id as u64));
-    c.deck = pool;
+    let mut deck_keyed: Vec<(u64, u32)> = pool
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| (card_key(order, idx as u64), id))
+        .collect();
+    deck_keyed.sort_by_key(|&(k, _)| k);
+    c.deck = deck_keyed.into_iter().map(|(_, id)| id).collect();
 }
 
 /// A card's place in a fair copy's draw order (a well-mixed hash of the salt and the card).

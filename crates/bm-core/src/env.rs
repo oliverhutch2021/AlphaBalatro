@@ -377,11 +377,17 @@ pub struct Env {
     /// (`--no-discard-cands`), so the engine doesn't spend the time; their part of the input is then all zeros,
     /// which a network that hides them never reads.
     pub discards: bool,
+    /// True when the current episode started from a resampled mid-run snapshot rather than Ante 1.
+    pub is_snapshot: bool,
 }
 
 /// Kinds the learner never chooses (train_policy.py's NEVER): the sorts, buy-and-use, the boss reroll.
-pub const LEARNER_NEVER: [MoveKind; 4] =
-    [MoveKind::SortRank, MoveKind::SortSuit, MoveKind::BuyAndUse, MoveKind::RerollBoss];
+pub const LEARNER_NEVER: [MoveKind; 4] = [
+    MoveKind::SortRank,
+    MoveKind::SortSuit,
+    MoveKind::BuyAndUse,
+    MoveKind::RerollBoss,
+];
 /// Moves the engine makes by itself in a row at most (a guard; a few are ever needed).
 const AUTO_MAX: usize = 32;
 
@@ -397,7 +403,8 @@ pub const LEARNER_FEATURES: usize = 32;
 /// Where the play candidates' block starts (`learner::play_candidates`): after the learner's block.
 pub const CANDS_START: usize = OBS_LEN + LEARNER_FEATURES;
 /// Where the discard candidates' block starts (`learner::discard_candidates`): after the play candidates.
-pub const DCANDS_START: usize = CANDS_START + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES;
+pub const DCANDS_START: usize =
+    CANDS_START + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES;
 /// The learner's whole input: the screen, then the learner's block, then the play candidates (`PLAY_SLOTS` tokens),
 /// then the discard candidates (`DISCARD_SLOTS` tokens).
 pub const POLICY_OBS_LEN: usize =
@@ -407,8 +414,18 @@ pub const POLICY_OBS_LEN: usize =
 pub fn policy_layout() -> Vec<(&'static str, usize, usize, usize)> {
     let mut l = obs_layout();
     l.push(("learner", OBS_LEN, 1, LEARNER_FEATURES));
-    l.push(("cands", CANDS_START, crate::learner::PLAY_SLOTS, crate::learner::CAND_FEATURES));
-    l.push(("dcands", DCANDS_START, crate::learner::DISCARD_SLOTS, crate::learner::DCAND_FEATURES));
+    l.push((
+        "cands",
+        CANDS_START,
+        crate::learner::PLAY_SLOTS,
+        crate::learner::CAND_FEATURES,
+    ));
+    l.push((
+        "dcands",
+        DCANDS_START,
+        crate::learner::DISCARD_SLOTS,
+        crate::learner::DCAND_FEATURES,
+    ));
     l
 }
 
@@ -442,7 +459,17 @@ pub fn position(run: &Run) -> i32 {
     if run.won {
         return 24;
     }
-    let beaten = run.slots.iter().filter(|s| matches!(s, crate::blinds::SlotState::Defeated)).count() as i32;
+    // Beating a Boss Blind increments `run.ante` inside `end_round()` before `cash_out()`
+    // resets `run.slots`. During Boss RoundEval `slots[Boss]` is still Defeated while `ante`
+    // is already the next ante, so counting `beaten` would double-count 3 blinds.
+    if matches!(run.slots[2], crate::blinds::SlotState::Defeated) {
+        return 3 * (run.ante.max(1) - 1);
+    }
+    let beaten = run
+        .slots
+        .iter()
+        .filter(|s| matches!(s, crate::blinds::SlotState::Defeated))
+        .count() as i32;
     3 * (run.ante.max(1) - 1) + beaten
 }
 
@@ -477,6 +504,7 @@ impl Env {
             ended_log: Vec::new(),
             measure_order: false,
             discards: true,
+            is_snapshot: false,
         }
     }
 
@@ -542,7 +570,12 @@ impl Env {
                 match open.as_slice() {
                     [i] if matches!(
                         MoveKind::from_index(*i as i64),
-                        Some(MoveKind::SelectBlind | MoveKind::LeaveShop | MoveKind::PackSkip | MoveKind::CashOut)
+                        Some(
+                            MoveKind::SelectBlind
+                                | MoveKind::LeaveShop
+                                | MoveKind::PackSkip
+                                | MoveKind::CashOut
+                        )
                     ) =>
                     {
                         MoveKind::from_index(*i as i64).map(|m| (m, 0))
@@ -572,6 +605,7 @@ impl Env {
         self.tally = Tally::default();
         self.high = 0;
         self.log.clear();
+        self.is_snapshot = false;
         self.auto_steps();
     }
 
@@ -583,7 +617,32 @@ impl Env {
         self.tally = Tally::default();
         self.high = 0;
         self.log.clear();
+        self.is_snapshot = false;
         self.auto_steps();
+    }
+
+    /// Start an episode from an ante-start snapshot with all hidden state resampled via `fair_copy`.
+    pub fn start_snapshot(&mut self, snap: &Run, salt: u64) {
+        self.run = crate::observe::fair_copy(snap, salt);
+        self.tally = Tally::default();
+        self.ended = None;
+        self.high = position(&self.run);
+        self.log.clear();
+        self.is_snapshot = true;
+        self.auto_steps();
+    }
+
+    /// True if this fresh episode is sitting at the start of Small Blind of an ante in `min_ante..=max_ante`
+    /// (before any hand or discard), making it a clean snapshot source.
+    pub fn snapshot_ready(&self, min_ante: i32, max_ante: i32) -> bool {
+        !self.is_snapshot
+            && self.run.phase == Phase::Round
+            && !self.run.won
+            && self.run.ante >= min_ante
+            && self.run.ante <= max_ante
+            && self.run.slots[0] == crate::blinds::SlotState::Current
+            && self.run.hands_played_round == 0
+            && self.run.discards_used_round == 0
     }
 
     /// Apply a move; at the end of an episode (lost, or won by beating
@@ -601,7 +660,8 @@ impl Env {
         };
         let in_round = self.run.phase == Phase::Round;
         if self.measure_order && k == MoveKind::Play && in_round && self.run.jokers.len() >= 2 {
-            let (used, best) = crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
+            let (used, best) =
+                crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
             let needed = self.run.blind.as_ref().map_or(0.0, |b| b.chips) - self.run.round_chips;
             self.tally.order_check(used, best, needed);
         }
@@ -655,13 +715,22 @@ impl Env {
         out.resize(start + LEARNER_FEATURES, 0.0);
         out[start] = (self.high - position(&self.run)).max(0) as f32 / 3.0;
         let cap = crate::learner::fast_capacity(&self.run, salt, crate::learner::DEALS);
-        crate::learner::write_capacity(&mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS], cap.as_ref());
+        crate::learner::write_capacity(
+            &mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS],
+            cap.as_ref(),
+        );
         let at = out.len();
-        out.resize(at + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES, 0.0);
+        out.resize(
+            at + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES,
+            0.0,
+        );
         let cands = crate::learner::play_candidates(&self.run, salt);
         crate::learner::write_candidates(&mut out[at..], &self.run, &cands);
         let at = out.len();
-        out.resize(at + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES, 0.0);
+        out.resize(
+            at + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES,
+            0.0,
+        );
         if self.discards {
             let throws = crate::learner::discard_candidates(&self.run, salt);
             crate::learner::write_discards(&mut out[at..], &self.run, &throws);
@@ -685,19 +754,44 @@ mod tests {
         assert_eq!(&v[..OBS_LEN], &s[..]);
         assert_eq!(v[OBS_LEN], 0.0, "nothing paid ahead on a fresh run");
         assert!(v[OBS_LEN + 1] > 0.0, "the build's capacity is read");
-        assert!(v[OBS_LEN + 1 + crate::learner::CAPACITY_COLUMNS..].iter().all(|&x| x == 0.0),
-                "the rest kept at 0, and no play candidates before a round");
+        assert!(
+            v[OBS_LEN + 1 + crate::learner::CAPACITY_COLUMNS..]
+                .iter()
+                .all(|&x| x == 0.0),
+            "the rest kept at 0, and no play candidates before a round"
+        );
         let mut e = e;
         e.high = 6;
         let mut v = Vec::new();
         e.observe(&mut v);
-        assert_eq!(v[OBS_LEN], 2.0, "six blinds paid ahead of a fresh run: two antes");
+        assert_eq!(
+            v[OBS_LEN], 2.0,
+            "six blinds paid ahead of a fresh run: two antes"
+        );
         let l = policy_layout();
         assert_eq!(l[l.len() - 3].0, "learner");
-        assert_eq!(l[l.len() - 2].clone(), ("cands", CANDS_START, crate::learner::PLAY_SLOTS, crate::learner::CAND_FEATURES));
-        assert_eq!(l.last().map(|p| (p.0, p.1, p.2, p.3)),
-                   Some(("dcands", DCANDS_START, crate::learner::DISCARD_SLOTS, crate::learner::DCAND_FEATURES)));
-        assert_eq!(DCANDS_START + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES, POLICY_OBS_LEN);
+        assert_eq!(
+            l[l.len() - 2].clone(),
+            (
+                "cands",
+                CANDS_START,
+                crate::learner::PLAY_SLOTS,
+                crate::learner::CAND_FEATURES
+            )
+        );
+        assert_eq!(
+            l.last().map(|p| (p.0, p.1, p.2, p.3)),
+            Some((
+                "dcands",
+                DCANDS_START,
+                crate::learner::DISCARD_SLOTS,
+                crate::learner::DCAND_FEATURES
+            ))
+        );
+        assert_eq!(
+            DCANDS_START + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES,
+            POLICY_OBS_LEN
+        );
         // In a round the candidates' block shows the plays and the free pick.
         let mut e = Env::new(3, 1);
         e.step(MoveKind::SelectBlind as i64, 0);
@@ -706,10 +800,18 @@ mod tests {
         e.observe(&mut v);
         let c = &v[CANDS_START..];
         assert_eq!(c[0], 1.0, "a first candidate");
-        assert_eq!(c[crate::learner::PLAY_CANDS * crate::learner::CAND_FEATURES], 1.0, "the free pick");
+        assert_eq!(
+            c[crate::learner::PLAY_CANDS * crate::learner::CAND_FEATURES],
+            1.0,
+            "the free pick"
+        );
         let d = &v[DCANDS_START..];
         assert_eq!(d[0], 1.0, "a first discard candidate");
-        assert_eq!(d[crate::learner::DISCARD_CANDS * crate::learner::DCAND_FEATURES + 15], 1.0, "the free throw");
+        assert_eq!(
+            d[crate::learner::DISCARD_CANDS * crate::learner::DCAND_FEATURES + 15],
+            1.0,
+            "the free throw"
+        );
         // With the discard candidates off, their part is zeros and the rest of the input is unchanged.
         e.discards = false;
         let mut w = Vec::new();
@@ -734,11 +836,17 @@ mod tests {
             if info.done {
                 assert_eq!(info.position, if info.won { 24 } else { beaten });
                 if !info.won {
-                    assert!(info.progress > 0.0 && info.progress < 1.0, "a loss keeps its round's progress");
+                    assert!(
+                        info.progress > 0.0 && info.progress < 1.0,
+                        "a loss keeps its round's progress"
+                    );
                 }
                 return;
             }
-            assert_eq!(info.position, beaten, "with no skips, position counts the blinds beaten");
+            assert_eq!(
+                info.position, beaten,
+                "with no skips, position counts the blinds beaten"
+            );
             assert_eq!(info.position, position(&e.run));
         }
     }
@@ -773,7 +881,10 @@ mod learner_tests {
             cleared += u64::from(info.cleared && !info.won);
             if info.done {
                 let end = e.ended.take().expect("an ending");
-                assert_eq!(end.tally.blinds_beaten, cleared, "cash-outs by the engine are counted");
+                assert_eq!(
+                    end.tally.blinds_beaten, cleared,
+                    "cash-outs by the engine are counted"
+                );
                 if cleared > 0 {
                     return;
                 }
@@ -810,7 +921,8 @@ mod learner_tests {
                 cfg.stake = 3;
                 let mut r = Run::new(cfg);
                 for &(kind, arg) in &e.ended_log {
-                    apply(&mut r, MoveKind::from_index(kind).unwrap(), arg).expect("each logged move replays");
+                    apply(&mut r, MoveKind::from_index(kind).unwrap(), arg)
+                        .expect("each logged move replays");
                 }
                 assert!(r.phase == Phase::GameOver || r.won);
                 assert_eq!(r.ante, ended.ante);
@@ -833,7 +945,11 @@ mod learner_tests {
         let mut e = Env::new(5, 1);
         e.reject_seeds(std::sync::Arc::new(banned.clone()));
         for _ in 0..50 {
-            assert!(!banned.contains(&e.run.cfg.seed), "{} was rejected", e.run.cfg.seed);
+            assert!(
+                !banned.contains(&e.run.cfg.seed),
+                "{} was rejected",
+                e.run.cfg.seed
+            );
             e.reset();
         }
     }
@@ -862,7 +978,11 @@ mod learner_tests {
             let (a, b) = (copy(step * 2 + 1), copy(step * 2 + 2));
             let mut mine = Vec::new();
             e.observe(&mut mine);
-            assert_eq!(a, b, "two fair copies, one screen, at step {step} in {:?}", e.run.phase);
+            assert_eq!(
+                a, b,
+                "two fair copies, one screen, at step {step} in {:?}",
+                e.run.phase
+            );
             assert_eq!(a, mine, "a fair copy shows what the run shows");
             checked += 1;
             // The play and discard candidates' parts are in the comparison (S, lab #38): count the screens that show
@@ -882,7 +1002,10 @@ mod learner_tests {
             }
         }
         assert!(checked > 1000);
-        assert!(with_plays > 50 && with_throws > 20, "candidates shown on {with_plays} and {with_throws} screens");
+        assert!(
+            with_plays > 50 && with_throws > 20,
+            "candidates shown on {with_plays} and {with_throws} screens"
+        );
     }
 
     /// Lab #38 (Stage 0): with `auto`, the learner is never asked for a move with no decision in it: no cash-out
@@ -900,22 +1023,61 @@ mod learner_tests {
             for _ in 0..1500 {
                 assert_ne!(e.run.phase, Phase::RoundEval, "cash-out is the engine's");
                 let open = e.learner_kinds().iter().filter(|&&x| x).count();
-                assert!(e.run.phase != Phase::BlindSelect || open > 1, "a blind choice with nothing else to do is the engine's");
-                assert!(e.run.phase == Phase::Round || crate::teacher::reorder(&e.run).is_none(), "the jokers are in the teacher's order between hands");
+                assert!(
+                    e.run.phase != Phase::BlindSelect || open > 1,
+                    "a blind choice with nothing else to do is the engine's"
+                );
+                assert!(
+                    e.run.phase == Phase::Round || crate::teacher::reorder(&e.run).is_none(),
+                    "the jokers are in the teacher's order between hands"
+                );
                 let k = e.learner_kinds();
                 assert!(!k[MoveKind::MoveJoker as usize] && !k[MoveKind::SkipBlind as usize]);
                 assert!(LEARNER_NEVER.iter().all(|m| !k[*m as usize]));
                 // A card moved onto itself changes nothing: refused.
                 if e.run.phase == Phase::Round && e.run.hand.len() > 1 {
-                    let mut c = Env { run: e.run.clone(), seeds: SeedSampler::new(1), stake: 3, episodes: 0,
-                        tally: Tally::default(), ended: None, high: e.high, auto: true, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false, discards: true };
-                    assert!(c.step(MoveKind::MoveCard as i64, 0).refused, "a card moved onto itself");
+                    let mut c = Env {
+                        run: e.run.clone(),
+                        seeds: SeedSampler::new(1),
+                        stake: 3,
+                        episodes: 0,
+                        tally: Tally::default(),
+                        ended: None,
+                        high: e.high,
+                        auto: true,
+                        skips: false,
+                        reject: None,
+                        log: Vec::new(),
+                        ended_log: Vec::new(),
+                        measure_order: false,
+                        discards: true,
+                        is_snapshot: false,
+                    };
+                    assert!(
+                        c.step(MoveKind::MoveCard as i64, 0).refused,
+                        "a card moved onto itself"
+                    );
                 }
                 // Any move refused as null left the run itself as it was, not only the screen (B, lab #38): money,
                 // deck, hand order, jokers, consumables and the random streams.
                 {
-                    let mut c = Env { run: e.run.clone(), seeds: SeedSampler::new(1), stake: 3, episodes: 0,
-                        tally: Tally::default(), ended: None, high: e.high, auto: false, skips: false, reject: None, log: Vec::new(), ended_log: Vec::new(), measure_order: false, discards: true };
+                    let mut c = Env {
+                        run: e.run.clone(),
+                        seeds: SeedSampler::new(1),
+                        stake: 3,
+                        episodes: 0,
+                        tally: Tally::default(),
+                        ended: None,
+                        high: e.high,
+                        auto: false,
+                        skips: false,
+                        reject: None,
+                        log: Vec::new(),
+                        ended_log: Vec::new(),
+                        measure_order: false,
+                        discards: true,
+                        is_snapshot: false,
+                    };
                     let probe = random_move(&e.run, &mut XorShift(rng.0 ^ 0xA5));
                     if k[probe.0 as usize] {
                         let before = format!("{:?}", c.run);
@@ -926,7 +1088,11 @@ mod learner_tests {
                             encode(&screen(&c.run), &mut s1);
                             if s1 == s0 {
                                 nulls += 1;
-                                assert_eq!(format!("{:?}", c.run), before, "a null move changed the run: {probe:?}");
+                                assert_eq!(
+                                    format!("{:?}", c.run),
+                                    before,
+                                    "a null move changed the run: {probe:?}"
+                                );
                             }
                         }
                     }
@@ -946,5 +1112,49 @@ mod learner_tests {
             }
         }
         eprintln!("null moves met and checked: {nulls}");
+    }
+
+    #[test]
+    fn boss_blind_clear_does_not_double_count_position() {
+        let mut e = Env::new(42, 1);
+        e.auto = true;
+        e.skips = false;
+        e.start("BOSSPOS1");
+        let mut expected_pos = 0;
+        let mut obs = Vec::new();
+        for _ in 0..30 {
+            if e.run.phase == Phase::Round {
+                if let Some(b) = e.run.blind.as_mut() {
+                    b.chips = 1.0;
+                }
+                let info = e.step(MoveKind::Play as i64, 1);
+                expected_pos += 1;
+                assert!(info.cleared, "single play must clear 1-chip blind");
+                assert_eq!(
+                    info.position, expected_pos,
+                    "position must increment by +1 per blind cleared (ante {})",
+                    e.run.ante
+                );
+                assert_eq!(e.high, expected_pos, "high-water mark must match position");
+                obs.clear();
+                e.observe(&mut obs);
+                assert_eq!(
+                    obs[OBS_LEN], 0.0,
+                    "without Hieroglyph/Petroglyph, paid-ahead col0 must stay 0.0 (ante {})",
+                    e.run.ante
+                );
+                if expected_pos == 6 {
+                    break;
+                }
+            } else if e.run.phase == Phase::Shop {
+                e.step(MoveKind::LeaveShop as i64, 0);
+            } else {
+                e.auto_steps();
+            }
+        }
+        assert_eq!(
+            expected_pos, 6,
+            "cleared two full antes including both bosses"
+        );
     }
 }

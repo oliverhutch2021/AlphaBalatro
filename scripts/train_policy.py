@@ -192,21 +192,26 @@ def hand_features(torch, raw):
     return torch.stack([same_rank / 4, same_suit / 8, stretch / 5], -1)
 
 
-def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True):
+def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True,
+                effects: bool = True):
     nn = torch.nn
     lay = layout()
     e = engine()
     if (e.PLAY_CANDS, e.CAND_CARDS, getattr(e, "DISCARD_CANDS", None), getattr(e, "DCAND_CARDS", None)) != (
             PLAY_CANDS, CAND_CARDS, DISCARD_CANDS, DCAND_CARDS):
         raise SystemExit("the engine's play or discard candidates differ from this script's: rebuild (make build)")
+    has_eff_keys = all(hasattr(e, k) for k in ("JOKER_KEYS", "CONSUMABLE_KEYS", "VOUCHER_KEYS"))
+    use_effects = bool(effects and has_eff_keys)
 
     class Policy(nn.Module):
         def __init__(self):
             super().__init__()
-            self.cfg = {"d": d, "layers": layers, "heads": heads, "ff": ff, "discards": discards}
+            self.cfg = {"d": d, "layers": layers, "heads": heads, "ff": ff, "discards": discards,
+                        "effects": use_effects}
             # With discards off (S, lab #38: smoke-2's recipe on the layout-4 code, `--no-discard-cands`), the discard
             # candidates' tokens are never present: a discard picks its cards with the card head, as before them.
             self.discards = discards
+            self.effects = use_effects
             self.lay = lay
             self.proj = nn.ModuleDict({g: nn.Linear(lay[g][2] + (HAND_EXTRA if g == "hand" else 0), d)
                                        for g in GROUPS})
@@ -214,6 +219,17 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             self.group_emb = nn.Embedding(len(GROUPS) + 1, d)
             self.slot_emb = nn.Embedding(MAX_HAND, d)
             self.joker_emb = nn.Embedding(N_JOKER_TOKENS + 1, d)
+            if use_effects:
+                from balatro_meta.item_effects import build_effect_tables
+                tabs = build_effect_tables(list(e.JOKER_KEYS), list(e.CONSUMABLE_KEYS), list(e.VOUCHER_KEYS))
+                self.register_buffer("joker_eff", torch.from_numpy(tabs["joker"]), persistent=False)
+                self.register_buffer("cons_eff", torch.from_numpy(tabs["consumable"]), persistent=False)
+                self.register_buffer("vouch_eff", torch.from_numpy(tabs["voucher"]), persistent=False)
+                self.eff_joker = nn.Linear(tabs["joker"].shape[1], d, bias=False)
+                self.eff_cons = nn.Linear(tabs["consumable"].shape[1], d, bias=False)
+                self.eff_vouch = nn.Linear(tabs["voucher"].shape[1], d, bias=False)
+                for layer_eff in (self.eff_joker, self.eff_cons, self.eff_vouch):
+                    nn.init.zeros_(layer_eff.weight)
             self.norm_in = nn.LayerNorm(d)
             layer = nn.TransformerEncoderLayer(d, heads, ff, dropout=0.0, batch_first=True, norm_first=True,
                                                activation="gelu")
@@ -269,13 +285,31 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
                     feats = torch.cat([hand_features(torch, raw), feats], -1)
                 t = self.proj[g](feats) + self.group_emb.weight[gi] + self.slot_emb.weight[:n][None]
                 if g == "jokers":
-                    t = t + self.joker_emb(self._joker_ids(raw[..., 1], raw[..., 0] > 0))
+                    j_ids = self._joker_ids(raw[..., 1], raw[..., 0] > 0)
+                    t = t + self.joker_emb(j_ids)
+                    if self.effects:
+                        t = t + self.eff_joker(self.joker_eff[j_ids])
                     p = raw[..., 0] > 0
                 elif g in ("shop_row", "pack"):
                     is_joker = raw[..., 0] > 0
-                    t = t + self.joker_emb(self._joker_ids(raw[..., 4], is_joker))
+                    j_ids = self._joker_ids(raw[..., 4], is_joker)
+                    t = t + self.joker_emb(j_ids)
+                    if self.effects:
+                        t = t + self.eff_joker(self.joker_eff[j_ids])
+                        jw = self.lay["jokers"][2]
+                        nc = self.cons_eff.shape[0]
+                        c_oh = raw[..., 3 + jw:3 + jw + nc].float() * (raw[..., 1:2] > 0)
+                        t = t + self.eff_cons(c_oh @ self.cons_eff)
                     p = raw[..., 0:3].sum(-1) > 0
                 else:
+                    if self.effects and g == "consumables":
+                        nc = self.cons_eff.shape[0]
+                        c_oh = raw[..., 1:1 + nc].float() * (raw[..., 0:1] > 0)
+                        t = t + self.eff_cons(c_oh @ self.cons_eff)
+                    elif self.effects and g == "shop_vouchers":
+                        nv = self.vouch_eff.shape[0]
+                        v_oh = raw[..., 1:1 + nv].float() * (raw[..., 0:1] > 0)
+                        t = t + self.eff_vouch(v_oh @ self.vouch_eff)
                     p = raw[..., 0] > 0
                 if g == "dcands" and not self.discards:
                     p = torch.zeros_like(p)
@@ -354,86 +388,118 @@ def count_dist(torch, p, top: int):
     return c
 
 
+def log_count_dist(torch, lp1, lp0, here, top: int):
+    """log P(number picked = 0..top, and more) in float64 log-space (finite sentinel avoids -inf autograd NaNs)."""
+    B, n = lp1.shape
+    neg = -1e30
+    d = torch.full((B, top + 2), neg, dtype=torch.float64, device=lp1.device)
+    d[:, 0] = 0.0
+    lp1_64 = torch.where(here, lp1.double(), torch.zeros_like(lp1, dtype=torch.float64))
+    lp0_64 = torch.where(here, lp0.double(), torch.zeros_like(lp0, dtype=torch.float64))
+    for i in range(n):
+        h = here[:, i:i + 1]
+        a, b = lp1_64[:, i:i + 1], lp0_64[:, i:i + 1]
+        stay = d + b
+        mid = torch.logaddexp(stay[:, 1:top + 1], d[:, :top] + a)
+        overflow = torch.logaddexp(d[:, top:top + 1], d[:, top + 1:top + 2]) + a
+        tail = torch.logaddexp(stay[:, top + 1:top + 2], overflow)
+        nd = torch.cat([stay[:, :1], mid, tail], dim=1)
+        d = torch.where(h, nd, d)
+    return d
+
+
 def cards_logp(torch, logits, here, cards, lo, hi):
     """log P(these cards) for independent picks conditioned on picking between lo and hi of them (per row)."""
-    l = logits.float()
+    l = torch.where(here, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
     lp1 = -torch.nn.functional.softplus(-l)
     lp0 = -torch.nn.functional.softplus(l)
     picked = cards & here
-    base = torch.where(picked, lp1, torch.where(here, lp0, torch.zeros_like(l))).sum(1)
-    p = torch.sigmoid(l) * here
-    dist = count_dist(torch, p, 5)
+    base = torch.where(picked, lp1, torch.where(here, lp0, torch.zeros_like(l))).double().sum(1)
+    log_dist = log_count_dist(torch, lp1, lp0, here, 5)
     ks = torch.arange(7, device=l.device)[None, :]
-    valid = ((ks >= lo[:, None]) & (ks <= hi[:, None])).float()
-    z = (dist * valid).sum(1).clamp(min=1e-12)
-    return base - torch.log(z)
+    valid = (ks >= lo[:, None]) & (ks <= hi[:, None])
+    log_z = torch.logsumexp(log_dist.masked_fill(~valid, -1e30), dim=1)
+    possible = log_z > -1e20
+    return torch.where(possible, base - log_z, torch.zeros_like(base)).float()
 
 
 def cards_entropy(torch, logits, here):
-    p = torch.sigmoid(logits.float())
-    h = -(p * torch.log(p.clamp(min=1e-9)) + (1 - p) * torch.log((1 - p).clamp(min=1e-9)))
-    return (h * here).sum(1)
+    """Mean per-present-card Bernoulli entropy (bounded by ln 2), preventing an artificial entropy bonus for
+    abandoning play/discard candidates onto the free-pick path."""
+    l = torch.where(here, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
+    p = torch.sigmoid(l)
+    lp1 = -torch.nn.functional.softplus(-l)
+    lp0 = -torch.nn.functional.softplus(l)
+    h = -(p * lp1 + (1 - p) * lp0)
+    return (h * here).sum(1) / here.sum(1).clamp(min=1).float()
 
 
-def conditioned_picks(torch, p, lo, hi, gen=None):
-    """Independent picks with probabilities p (B, n), conditioned on picking between lo and hi of them, drawn exactly:
-    card by card, each taken with the chance that taking it (or not) still leaves the rest able to bring the count into
-    range. So a draw has exactly the probability cards_logp gives it. Returns the picks and which rows could fit at
-    all (a row that can't, fewer cards present than lo, picks nothing)."""
-    B, n = p.shape
-    q = p.double()
+def conditioned_picks(torch, logits, here, lo, hi, gen=None):
+    """Independent picks with log-odds `logits` (B, n) on present cards `here`, conditioned on picking between lo
+    and hi of them, drawn exactly in float64 log-space so arbitrarily large logits never underflow or saturate."""
+    B, n = logits.shape
+    l = logits.float()
+    lp1 = torch.where(here, -torch.nn.functional.softplus(-l).double(), torch.full((B, n), float("-inf"), dtype=torch.float64, device=l.device))
+    lp0 = torch.where(here, -torch.nn.functional.softplus(l).double(), torch.zeros((B, n), dtype=torch.float64, device=l.device))
     K = int(hi.max()) + 2 if B else 2  # counts 0 .. the largest hi, and "more" (which never fits)
-    # suffix[:, i, k]: P(k of the cards from i on are picked), as count_dist counts all of them.
-    suffix = torch.zeros(B, n + 1, K, dtype=torch.float64, device=p.device)
-    suffix[:, n, 0] = 1.0
+    suffix = torch.full((B, n + 1, K), float("-inf"), dtype=torch.float64, device=l.device)
+    suffix[:, n, 0] = 0.0
     for i in range(n - 1, -1, -1):
-        nxt, pi = suffix[:, i + 1], q[:, i:i + 1]
-        shifted = torch.cat([torch.zeros_like(nxt[:, :1]), nxt[:, :-1]], 1)
-        cur = nxt * (1 - pi) + shifted * pi
-        cur[:, -1] = cur[:, -1] + nxt[:, -1] * pi[:, 0]
-        suffix[:, i] = cur
-    ks = torch.arange(K - 1, device=p.device)[None, :]
+        nxt = suffix[:, i + 1]
+        a, b = lp1[:, i:i + 1], lp0[:, i:i + 1]
+        cur = nxt + b
+        cur[:, 1:K - 1] = torch.logaddexp(cur[:, 1:K - 1], nxt[:, :K - 2] + a)
+        overflow = torch.logaddexp(nxt[:, K - 2], nxt[:, K - 1]) + a[:, 0]
+        cur[:, K - 1] = torch.logaddexp(cur[:, K - 1], overflow)
+        suffix[:, i] = torch.where(here[:, i:i + 1], cur, nxt)
+    ks = torch.arange(K - 1, device=l.device)[None, :]
 
-    def fits(rest, count):
+    def log_fits(rest, count):
         total = count[:, None] + ks
-        return (rest[:, :K - 1] * ((total >= lo[:, None]) & (total <= hi[:, None]))).sum(1)
+        valid = (total >= lo[:, None]) & (total <= hi[:, None])
+        return torch.logsumexp(rest[:, :K - 1].masked_fill(~valid, float("-inf")), dim=1)
 
-    count = torch.zeros(B, dtype=torch.long, device=p.device)
-    pick = torch.zeros(B, n, dtype=torch.bool, device=p.device)
-    u = torch.rand(B, n, device=p.device, generator=gen, dtype=torch.float64)
+    count = torch.zeros(B, dtype=torch.long, device=l.device)
+    pick = torch.zeros(B, n, dtype=torch.bool, device=l.device)
+    u = torch.rand(B, n, device=l.device, generator=gen, dtype=torch.float64)
     for i in range(n):
         rest = suffix[:, i + 1]
-        yes = q[:, i] * fits(rest, count + 1)
-        no = (1 - q[:, i]) * fits(rest, count)
-        take = u[:, i] * (yes + no) < yes
+        lyes = lp1[:, i] + log_fits(rest, count + 1)
+        lno = lp0[:, i] + log_fits(rest, count)
+        yes_fin, no_fin = torch.isfinite(lyes), torch.isfinite(lno)
+        diff = torch.where(yes_fin & no_fin, lyes - lno, torch.zeros_like(lyes))
+        pyes = torch.where(yes_fin & no_fin, torch.sigmoid(diff),
+                           torch.where(yes_fin, torch.ones_like(lyes), torch.zeros_like(lyes)))
+        take = (u[:, i] < pyes) & here[:, i]
         pick[:, i] = take
         count = count + take.long()
-    return pick, fits(suffix[:, 0], torch.zeros_like(count)) > 0
+    return pick, torch.isfinite(log_fits(suffix[:, 0], torch.zeros_like(count)))
 
 
 def sample_cards(torch, logits, here, lo, hi, greedy: bool, gen=None):
     """Picks between lo and hi of the present cards: sampled from the picks' distribution given that the count fits
     (conditioned_picks: exactly what cards_logp scores), or the likeliest."""
-    p = torch.sigmoid(logits.float()) * here
+    l = logits.float()
     if greedy:
-        pick = (p > 0.5) & here
+        pick = (l > 0.0) & here
     else:
         # Only the columns up to the last card present in any row: the rest pick nothing.
         cols = int(here.any(0).nonzero().max()) + 1 if here.any() else 0
         pick = torch.zeros_like(here)
         if cols:
-            got, _ = conditioned_picks(torch, p[:, :cols], lo, hi, gen)
+            got, _ = conditioned_picks(torch, l[:, :cols], here[:, :cols], lo, hi, gen)
             pick[:, :cols] = got & here[:, :cols]
-    # Rows outside the range (greedy, or a row no pick could fit): the likeliest cards fill or trim them.
+    # Rows outside the range (greedy, or a row no pick could fit): the likeliest cards by raw logit fill or trim them.
     n = pick.sum(1)
-    order = torch.argsort(torch.where(here, p, torch.full_like(p, -1.0)), 1, descending=True)
+    score = torch.where(here, l, torch.full_like(l, float("-inf")))
+    order = torch.argsort(score, 1, descending=True)
     rank = torch.empty_like(order)
-    rank.scatter_(1, order, torch.arange(p.shape[1], device=p.device)[None].expand_as(order))
+    rank.scatter_(1, order, torch.arange(l.shape[1], device=l.device)[None].expand_as(order))
     need_more = n < lo
     pick = torch.where(need_more[:, None], (rank < lo[:, None]) & here, pick)
     too_many = pick.sum(1) > hi
     if too_many.any():
-        sel_rank = torch.argsort(torch.argsort(torch.where(pick, p, torch.full_like(p, -1.0)), 1, descending=True), 1)
+        sel_rank = torch.argsort(torch.argsort(torch.where(pick, l, torch.full_like(l, float("-inf"))), 1, descending=True), 1)
         pick = torch.where(too_many[:, None], pick & (sel_rank < hi[:, None]), pick)
     return pick
 
@@ -445,14 +511,52 @@ class Parts:
         # value_detached: the value head learns on the network's features without changing them, so learning the
         # value can't change how it plays (PPO; with them shared, a value going wrong drags the play down with it).
         self.t, self.m, self.value_detached = torch, model, value_detached
+        limits = getattr(engine(), "CONSUMABLE_SEL_LIMITS", None)
+        self._sel_lo = torch.tensor([a for a, _ in limits], dtype=torch.long) if limits else None
+        self._sel_hi = torch.tensor([b for _, b in limits], dtype=torch.long) if limits else None
 
-    def lo_hi(self, kind):
+    def lo_hi(self, kind, x=None, slot=None):
         torch = self.t
         lo = torch.zeros_like(kind)
         hi = torch.zeros_like(kind)
-        for k, (a, b) in CARD_RANGE.items():
+        for k in (PLAY, DISCARD):
+            a, b = CARD_RANGE[k]
             lo = torch.where(kind == k, torch.full_like(kind, a), lo)
             hi = torch.where(kind == k, torch.full_like(kind, b), hi)
+        if x is not None and slot is not None and self._sel_lo is not None:
+            dev = kind.device
+            if self._sel_lo.device != dev:
+                self._sel_lo = self._sel_lo.to(dev)
+                self._sel_hi = self._sel_hi.to(dev)
+            n_cons = len(self._sel_lo)
+            B = x.shape[0]
+            ar = torch.arange(B, device=dev)
+            # Held consumables: col 0 = present, cols 1..1+N_CONSUMABLES = one-hot kind.
+            cs, cn, cw = self.m.lay["consumables"]
+            c_rows = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
+            c_row = c_rows[ar, slot.clamp(0, cn - 1)]
+            c_oh = c_row[:, 1:1 + n_cons]
+            c_ok = (c_row[:, 0] > 0.5) & (c_oh.max(1).values > 0.5)
+            c_id = c_oh.argmax(1)
+            is_use = (kind == USE_CONSUMABLE) & (slot >= 0)
+            lo = torch.where(is_use & c_ok, self._sel_lo[c_id], lo)
+            hi = torch.where(is_use & c_ok, self._sel_hi[c_id], hi)
+            # Open pack cards: col 1 = is_consumable, cols 3+JOKER_FEATURES..+N_CONSUMABLES = one-hot kind.
+            ps, pn, pw = self.m.lay["pack"]
+            jw = self.m.lay["jokers"][2]
+            p_rows = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
+            p_row = p_rows[ar, slot.clamp(0, pn - 1)]
+            p_oh = p_row[:, 3 + jw:3 + jw + n_cons]
+            p_ok = (p_row[:, 1] > 0.5) & (p_oh.max(1).values > 0.5)
+            p_id = p_oh.argmax(1)
+            is_pack = (kind == PACK_CHOOSE) & (slot >= 0)
+            lo = torch.where(is_pack & p_ok, self._sel_lo[p_id], lo)
+            hi = torch.where(is_pack & p_ok, self._sel_hi[p_id], hi)
+        else:
+            for k in (USE_CONSUMABLE, PACK_CHOOSE):
+                a, b = CARD_RANGE[k]
+                lo = torch.where(kind == k, torch.full_like(kind, a), lo)
+                hi = torch.where(kind == k, torch.full_like(kind, b), hi)
         return lo, hi
 
     def slot_token(self, kind, slot):
@@ -505,12 +609,14 @@ class Parts:
         to_tok = self.slot_token(kind, to)
         logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), torch.zeros_like(logp))
         ent = ent + torch.where(has_to, cat_entropy(torch, tl), torch.zeros_like(ent))
-        has_cards = torch.isin(kind, torch.tensor(list(CARD_RANGE), device=x.device))
-        has_cards = has_cards & ~(self.is_candidate(kind, slot) & has_slot)
-        cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x))
-        lo, hi = self.lo_hi(kind)
-        logp = logp + torch.where(has_cards, cards_logp(torch, cl, here, cards, lo, hi), torch.zeros_like(logp))
-        ent = ent + torch.where(has_cards, cards_entropy(torch, cl, here), torch.zeros_like(ent))
+        lo, hi = self.lo_hi(kind, x, slot)
+        has_cards = (hi > 0) & ~(self.is_candidate(kind, slot) & has_slot)
+        cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
+        has_cards = has_cards & here.any(1)
+        if has_cards.any():
+            idx = has_cards.nonzero(as_tuple=True)[0]
+            logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
+            ent = ent.index_add(0, idx, cards_entropy(torch, cl[idx], here[idx]))
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
     def act(self, x, legal, greedy: bool = False):
@@ -535,10 +641,11 @@ class Parts:
         for k in HAS_TO:
             to = torch.where(kind == k, tt - m.spans[SLOT_GROUP[k]][0], to)
         to = torch.where(has_to, to, torch.full_like(to, -1))
-        cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x))
-        lo, hi = self.lo_hi(kind)
-        cand = self.is_candidate(kind, slot)
-        has_cards = torch.isin(kind, torch.tensor(list(CARD_RANGE), device=x.device)) & ~cand
+        lo, hi = self.lo_hi(kind, x, slot)
+        cand = self.is_candidate(kind, slot) & has_slot
+        has_cards = (hi > 0) & ~cand
+        cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
+        has_cards = has_cards & here.any(1)
         cards = sample_cards(torch, cl, here, lo, hi, greedy) & has_cards[:, None]
         cards = torch.where(cand[:, None], self.candidate_cards(x, kind, slot), cards)
         # The log-probability of exactly this move (the same sums as evaluate()).
@@ -546,7 +653,9 @@ class Parts:
         logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), torch.zeros_like(logp))
         to_tok = self.slot_token(kind, to)
         logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), torch.zeros_like(logp))
-        logp = logp + torch.where(has_cards, cards_logp(torch, cl, here, cards, lo, hi), torch.zeros_like(logp))
+        if has_cards.any():
+            idx = has_cards.nonzero(as_tuple=True)[0]
+            logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
         return kind, slot, to, cards, logp, m.value(cls)
 
 
@@ -577,7 +686,9 @@ def load_model(torch, path: Path, device):
                          "(the inputs moved: v2 the hand's features, v3 the play candidates, v4 the discard "
                          "candidates): it would load with its "
                          "inputs scrambled; train afresh")
-    model = build_model(torch, **ck["cfg"]).to(device)
+    cfg = dict(ck["cfg"])
+    cfg.setdefault("effects", False)  # older checkpoints trained without fixed item-effect projections
+    model = build_model(torch, **cfg).to(device)
     if upgraded:
         upgrade_v3(torch, ck, model)
     check_growth(ck.get("layout", {}), dict(model.lay))
@@ -1067,6 +1178,15 @@ def add_end(t: dict, end: dict) -> None:
     order = t.setdefault("order", [0, 0, 0])
     for i, x in enumerate(end.get("order", (0, 0, 0))):
         order[i] += int(x)
+    # Strategic health: track wins holding Bull or Bootstraps separately to prevent hoarding-monoculture blind spots.
+    if won:
+        held_set = set(end["held"])
+        if "Bull" in held_set or "Bootstraps" in held_set:
+            t["wins_bull_bs"] = t.get("wins_bull_bs", 0) + 1
+            t["money_wins_bull_bs"] = t.get("money_wins_bull_bs", 0) + int(end["money"])
+        else:
+            t["wins_other"] = t.get("wins_other", 0) + 1
+            t["money_wins_other"] = t.get("money_wins_other", 0) + int(end["money"])
 
 
 def breakdown(t: dict, hand_names) -> dict:
@@ -1112,6 +1232,14 @@ def readouts(t: dict) -> dict:
     if o[0]:
         out["hand_order"] = {"hands": o[0], "another_order_scores_more": round(o[1] / o[0], 4),
                              "it_would_have_won": round(o[2] / o[0], 4)}
+    w_bb = t.get("wins_bull_bs", 0)
+    w_ot = t.get("wins_other", 0)
+    if w_bb + w_ot > 0:
+        out["strategy_health"] = {
+            "bull_bootstraps_win_share": round(w_bb / (w_bb + w_ot), 4),
+            "money_wins_bull_bs": round(t.get("money_wins_bull_bs", 0) / w_bb, 1) if w_bb else None,
+            "money_wins_other": round(t.get("money_wins_other", 0) / w_ot, 1) if w_ot else None,
+        }
     return out
 
 
@@ -1347,7 +1475,7 @@ def explain(a) -> dict:
         _, done, won, refused, _ = env.step(k, to_moves(k, slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy()))
         r, g, high_now, phi_now = shaped(high, phi, env.position, env.progress, env.cleared, done, won, GAMMA_BLIND)
         rews[t, :, WIN] = won * WIN_REWARD
-        rews[t, :, DEPTH] = r - won * WIN_REWARD - refused * REFUSED_COST
+        rews[t, :, DEPTH] = r - won * WIN_REWARD - refused * REFUSED_COST - np.isin(k, FREE) * FREE_COST
         gam[t], dones[t] = g, done
         high, phi = np.where(done, 0, high_now), np.where(done, 0.0, phi_now)
         guard.after(k, refused, done)
@@ -1603,19 +1731,26 @@ def ppo(a) -> dict:
         if state.get("micro") and state["micro"] < a.micro:
             a.micro = state["micro"]  # a micro-batch halved for memory stays halved
     else:
+        init_state = {}
         if a.init:
-            model, _ = load_model(torch, Path(a.init), device)
+            model, init_ck = load_model(torch, Path(a.init), device)
+            init_state = init_ck.get("state") or {}
             print(f"Starting from {a.init}.", flush=True)
             if a.no_discard_cands != (not model.discards):
                 print(f"Warning: --init's network {'hides' if not model.discards else 'shows'} the discard "
                       "candidates; --no-discard-cands does not change that.", flush=True)
         else:
             model = build_model(torch, a.width, a.layers, a.heads, a.width * 3,
-                                discards=not a.no_discard_cands).to(device)
-            print("Starting from scratch." + (" Discard candidates hidden." if a.no_discard_cands else ""), flush=True)
+                                discards=not a.no_discard_cands, effects=not a.no_effects).to(device)
+            print("Starting from scratch." + (" Discard candidates hidden." if a.no_discard_cands else "")
+                  + (" Item effects off." if a.no_effects else ""), flush=True)
         ck = None
         state = {"updates": 0, "steps": 0, "seconds": 0.0, "stats": new_stats(), "history": [], "recent": [],
                  "book": None}
+        if "spread" in init_state:
+            state["spread"] = init_state["spread"]
+        if "beta" in init_state:
+            state["beta"] = init_state["beta"]
     torch.manual_seed(a.seed * 1_000_003 + state["updates"])  # a resumed run samples the same from the same checkpoint
     opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
     if ck and "opt" in ck:
@@ -1625,6 +1760,10 @@ def ppo(a) -> dict:
     # The learner's engine (lab #38): the engine makes the moves with no decision in them and refuses a null move.
     env = VecEnv(N, seed=a.seed * 1_000_003 + state["updates"], threads=a.threads, auto=True, skips=a.skips)
     env.discard_candidates(model.discards)  # smoke-4 hides them: the engine skips the work
+    if a.snapshot_prob > 0:
+        env.set_snapshots(a.snapshot_prob, a.snapshot_min_ante, a.snapshot_max_ante)
+        print(f"Snapshot restarts: prob={a.snapshot_prob:.2f}, antes {a.snapshot_min_ante}-{a.snapshot_max_ante} "
+              "(hidden state fair-copied; excluded from fresh stats).", flush=True)
     # Training never plays a seed the evaluator or the exam plays (B, lab #38): the engine passes over them.
     held_out = eval_seeds(e, EVAL_BASE, max(a.eval_runs, EVAL_RUNS)) + eval_seeds(e, EXAM_BASE, EVAL_RUNS)
     env.reject_seeds(held_out)
@@ -1696,7 +1835,7 @@ def ppo(a) -> dict:
     value_ids = {id(q) for q in value_params}
     policy_params = [q for q in model.parameters() if id(q) not in value_ids]
     state.setdefault("beta", 1.0)
-    last_eval = None
+    last_eval = state.get("last_eval")
     # The potential: each run's high-water mark of position and its last potential (lab #38).
     high = np.zeros(N, np.int64)
     phi = np.zeros(N, np.float64)
@@ -1732,6 +1871,7 @@ def ppo(a) -> dict:
             kind_np = kind.cpu().numpy()
             slot_np, to_np, cards_np = slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy()
             args = to_moves(kind_np, slot_np, to_np, cards_np)
+            was_snap = env.is_snapshot() if a.snapshot_prob > 0 else np.zeros(N, dtype=bool)
             _, done, won, refused, ante = env.step(kind_np, args)
             cleared = env.cleared
             moves += 1
@@ -1755,15 +1895,27 @@ def ppo(a) -> dict:
                 r_win[idx] += g[idx] * v_cut[:, WIN]
                 r_depth[idx] += g[idx] * v_cut[:, DEPTH]
             ended = done | cut
-            high = np.where(ended, 0, high_now)
-            phi = np.where(ended, 0.0, phi_now)
+            if ended.any() and a.snapshot_prob > 0:
+                now_snap = env.is_snapshot()
+                pos_now = env.positions_now().astype(np.int64)
+                reset_high = np.where(now_snap, pos_now, 0)
+                reset_phi = np.where(now_snap, W_BLIND * pos_now, 0.0)
+                high = np.where(ended, reset_high, high_now)
+                phi = np.where(ended, reset_phi, phi_now)
+            else:
+                high = np.where(ended, 0, high_now)
+                phi = np.where(ended, 0.0, phi_now)
             seconds = seconds0 + time.time() - t_start
             if done.any():
-                for _, end in env.take_endings():
-                    book.add(end, seconds)
+                for idx_e, end in env.take_endings():
+                    if not was_snap[idx_e]:
+                        book.add(end, seconds)
             cut_logs = {}
             for i in np.flatnonzero(cut):
-                book.add(env.cut_run(int(i)), seconds)
+                if not was_snap[i]:
+                    book.add(env.cut_run(int(i)), seconds)
+                else:
+                    env.cut_run(int(i))
                 if int(i) in rec:
                     cut_logs[int(i)] = env.run_moves(int(i))
                 seed_next = e.run_seed(a.seed + 7919, trunc)
@@ -1780,10 +1932,12 @@ def ppo(a) -> dict:
                     log = cut_logs.get(i) if cut[i] else env.ended_moves(i)
                     rec[i] = (rec[i][0], [[int(k), int(v)] for k, v in log])
             for i in np.flatnonzero(ended):
-                finish(int(i), bool(won[i]), int(ante[i]))
+                if not was_snap[i]:
+                    finish(int(i), bool(won[i]), int(ante[i]))
                 moves[i], blinds[i] = 0, 0
             if ended.any() and watch.dir and len(rec) < 4:
-                fresh = [int(i) for i in np.flatnonzero(ended) if rng.random() < 0.02]
+                now_snap_rec = env.is_snapshot() if a.snapshot_prob > 0 else np.zeros(N, dtype=bool)
+                fresh = [int(i) for i in np.flatnonzero(ended) if not now_snap_rec[i] and rng.random() < 0.02]
                 if fresh:
                     seeds = env.seeds()
                     for i in fresh:
@@ -2042,13 +2196,20 @@ def ppo(a) -> dict:
             # The evaluator: the evaluator's seeds with the likeliest moves, the checkpoint kept beside its numbers.
             model.eval()
             t_ev = time.time()
-            ev_stats, ev_stages, _ = play_seeds(torch, pp, device, e, eval_seeds(e, EVAL_BASE, a.eval_runs),
-                                                a.eval_envs, a.threads, a.skips, a.shop_cap)
+            ev_stats, ev_stages, ev_book = play_seeds(torch, pp, device, e, eval_seeds(e, EVAL_BASE, a.eval_runs),
+                                                      a.eval_envs, a.threads, a.skips, a.shop_cap)
             lo_e, hi_e = wilson(ev_stats["wins"], ev_stats["runs"])
+            ev_f = ev_book.fields()
+            ev_pr = ev_f.get("per_run") or {}
+            ev_sh = ev_f.get("strategy_health") or {}
             ev = {"updates": state["updates"], "steps": state["steps"], "runs": ev_stats["runs"],
                   "win_rate": ev_stats["wins"] / max(ev_stats["runs"], 1), "win_ci": [lo_e, hi_e],
                   "mean_ante": sum((i + 1) * k for i, k in enumerate(ev_stats["ante_hist"])) / max(ev_stats["runs"], 1),
                   "survival": survival(ev_stats["ante_hist"]), "run_stages": "".join(ev_stages),
+                  "vouchers_per_run": round(ev_pr.get("vouchers", 0.0), 3),
+                  "packs_per_run": round(ev_pr.get("packs", 0.0), 3),
+                  "rerolls_per_run": round(ev_pr.get("rerolls", 0.0), 3),
+                  "bull_bootstraps_win_share": ev_sh.get("bull_bootstraps_win_share"),
                   "seconds": round(time.time() - t_ev, 1), "explained": explained}
             # The depth head's weight steps down as the win rate rises (B's rule; undone after a 2 SE fall).
             ev["beta_before"] = state["beta"]
@@ -2057,13 +2218,16 @@ def ppo(a) -> dict:
             if why:
                 print(why, flush=True)
             last_eval = ev
+            state["last_eval"] = ev
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / "evals.jsonl", "a") as fh:
                 fh.write(json.dumps(ev) + "\n")
             save(torch, folder / f"eval-{state['updates']:06d}.pt", model,
                  {"eval": ev, "state": {"spread": spread.state(), "beta": state["beta"]}})
+            bb_s = f", Bull/BS wins {ev['bull_bootstraps_win_share']:.1%}" if ev.get("bull_bootstraps_win_share") is not None else ""
             print(f"eval at update {state['updates']} ({state['steps']:,} moves): won {ev['win_rate']:.2%} "
-                  f"({lo_e:.2%} to {hi_e:.2%}) of {ev['runs']:,}, mean final ante {ev['mean_ante']:.2f}, alive after "
+                  f"({lo_e:.2%} to {hi_e:.2%}) of {ev['runs']:,}, mean final ante {ev['mean_ante']:.2f}, "
+                  f"vouchers {ev['vouchers_per_run']:.2f}, packs {ev['packs_per_run']:.2f}{bb_s}, alive after "
                   f"each ante {ev['survival']} ({ev['seconds']:.0f} s)", flush=True)
             state.setdefault("evals", []).append({k: v for k, v in ev.items() if k != "run_stages"})
         # Keep the best network so far; if play collapses, go back to it and learn more slowly.
@@ -2075,7 +2239,7 @@ def ppo(a) -> dict:
             state["best"] = {"win": sum(w for w, _ in judged) / len(judged),
                              "ante": sum(an for _, an in judged) / len(judged), "update": state["updates"],
                              "runs": stats["runs"]}
-            save(torch, best_path, model, {"best": state["best"]})
+            save(torch, best_path, model, {"best": state["best"], "spread": spread.state()})
         elif verdict == "collapse":
             b = state["best"]
             state["rollbacks"] = state.get("rollbacks", 0) + 1
@@ -2083,7 +2247,11 @@ def ppo(a) -> dict:
             print(f"Play collapsed at update {state['updates']}: won {win_recent:.2%} of its last {len(last):,} runs, "
                   f"final ante {ante_recent:.2f} (best {b['win']:.2%} and {b['ante']:.2f} at update {b['update']}). "
                   f"Back to that network; learning rate now x{state['lr_scale']:g}.", flush=True)
-            model.load_state_dict(torch.load(best_path, map_location=device, weights_only=False)["model"])
+            best_ck = torch.load(best_path, map_location=device, weights_only=False)
+            model.load_state_dict(best_ck["model"])
+            if "spread" in best_ck:
+                spread = Spread(state=best_ck["spread"])
+                state["spread"] = spread.state()
             opt = torch.optim.Adam(model.parameters(), lr=a.lr * state["lr_scale"], eps=1e-5)
             recent.clear()
             if state["rollbacks"] > a.max_rollbacks:
@@ -2210,6 +2378,12 @@ def main() -> None:
                         "an update; the micro-batch's own check below keeps clear of the card's memory)")
     p.add_argument("--no-discard-cands", action="store_true",
                    help="hide the discard candidates (smoke-2's recipe on the layout-4 code; kept in the checkpoint)")
+    p.add_argument("--no-effects", action="store_true",
+                   help="disable fixed item-effect feature projections for jokers, consumables and vouchers")
+    p.add_argument("--snapshot-prob", type=float, default=0.0,
+                   help="share of finished runs restarted from fair-copied ante-start snapshots (0: off)")
+    p.add_argument("--snapshot-min-ante", type=int, default=3, help="lowest ante captured for snapshot restarts")
+    p.add_argument("--snapshot-max-ante", type=int, default=7, help="highest ante captured for snapshot restarts")
     p.add_argument("--brake", choices=("rate", "stop"), default="rate",
                    help="rate (S's default, lab #38): a breach lowers the rate for the rest of the pass and the batch "
                         "is learned from in full; stop: the old brake, the rest of the batch thrown away")

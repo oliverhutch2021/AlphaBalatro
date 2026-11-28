@@ -5,7 +5,7 @@
 # Installs what the PC's bootstrap.sh installs (system packages, uv, Rust, the Python environment with PyTorch for
 # CUDA), builds the engine, then runs the preflight checks at training's own size. Safe to run again.
 # Afterwards: start a run in tmux (so it survives a dropped connection), e.g.
-#     tmux new -s run 'make smoke-learner-3'
+#     tmux new -s run 'make smoke-learner-6'
 # and fetch the results with scripts/rent/pack.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -33,10 +33,11 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 say "The engine"
 make --no-print-directory build
 
-say "Preflight at training's own size (about 30 to 60 minutes)"
-if make --no-print-directory preflight; then
+say "Preflight at training's own size (about 30 to 60 minutes; rented gate 15,000 moves/s)"
+if ~/.venvs/balatro-meta/bin/python scripts/preflight.py --min-speed 15000; then
   echo
-  echo "Ready. Start a run in tmux, e.g.:  tmux new -s run 'make smoke-learner-3'"
+  echo "Ready. Set a spending cap on your GPU provider first, then start in tmux, e.g.:"
+  echo "  tmux new -s run 'make smoke-learner-6'"
 else
   echo
   echo "Preflight failed: see results/preflight.json before spending GPU hours." >&2

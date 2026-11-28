@@ -136,7 +136,15 @@ def check_act_eval(a):
         worst = max(worst, float(np.abs(d).max()))
         kl.append(float(np.mean(s["logp"] - lp.cpu().numpy())))
     detail = f"float32: largest log-probability gap {worst:.2e}, mean {np.mean(kl):+.2e} over {n * steps:,} moves"
-    ok = worst < 2e-2 and abs(np.mean(kl)) < 1e-3
+    # High-logit stability guard: 6 cards at logit 25 must not saturate float32 sigmoid into positive logp.
+    hi_l = torch.tensor([[25.0, 25.0, 25.0, 25.0, 25.0, 25.0, -5.0, -5.0]], device=dev)
+    hi_here = torch.ones(1, 8, dtype=torch.bool, device=dev)
+    hi_cards = torch.tensor([[1, 1, 1, 1, 1, 0, 0, 0]], dtype=torch.bool, device=dev)
+    hi_lp = float(tp.cards_logp(torch, hi_l, hi_here, hi_cards, torch.tensor([1], device=dev),
+                                torch.tensor([5], device=dev)))
+    hi_ok = abs(hi_lp - (-math.log(6))) < 1e-4
+    detail += f"; high-logit cards_logp={hi_lp:.4f} (exact {-math.log(6):.4f})"
+    ok = worst < 2e-2 and abs(np.mean(kl)) < 1e-3 and hi_ok
     if dev.type == "cuda":
         tp.BF16["on"] = True
         try:
@@ -217,7 +225,17 @@ def check_returns(a):
     adv = tp.gae(np, r[..., None], v[..., None], last_v[:, None], done, gamma, lam)[..., 0]
     ref = lambda_returns_reference(r, v, last_v, done, gamma, lam)
     err = float(np.abs(adv + v - ref).max())
-    return err < 1e-9, f"advantages + values against the lambda-returns' definition: largest gap {err:.1e}"
+    # Verify shaped() rewards every blind advance positively across Boss transitions (no Boss double-count).
+    h_arr = np.zeros(1, np.int64)
+    p_arr = np.zeros(1, np.float64)
+    min_clear_r = 1.0
+    for pos_i in range(1, 7):
+        r_i, _, h_arr, p_arr = tp.shaped(h_arr, p_arr, np.array([pos_i]), np.array([0.0]),
+                                         np.array([True]), np.array([False]), np.array([False]), tp.GAMMA_BLIND)
+        min_clear_r = min(min_clear_r, float(r_i[0]))
+    ok = err < 1e-9 and min_clear_r > 0.0
+    return ok, (f"advantages + values against the lambda-returns' definition: largest gap {err:.1e}; "
+                f"min blind-clear depth reward across antes 1-2: {min_clear_r:+.4f}")
 
 
 def check_candidates(a):
@@ -387,9 +405,9 @@ def check_speed(a):
     steps = log[-1]["steps"] - log[0]["steps"]
     secs = log[-1]["seconds"] - log[0]["seconds"]
     total = torch.cuda.get_device_properties(0).total_memory / 2 ** 30
-    peaks = [r["gpu_peak_gb"] for r in log if r.get("gpu_peak_gb") is not None]
+    peaks = [r.get("gpu_reserved_gb", r.get("gpu_peak_gb")) for r in log if r.get("gpu_peak_gb") is not None]
     top = max(peaks) if peaks else None
-    peak = (f"GPU memory peak {top:.1f} of {total:.1f} GB" + (" (SPILLED into system memory)" if top >= total else "")
+    peak = (f"GPU memory reserved peak {top:.1f} of {total:.1f} GB" + (" (SPILLED into system memory)" if top >= total else "")
             if top is not None else "GPU memory peak not logged")
     rate = steps / max(secs, 1e-9)
     spilled = top is not None and top >= total
@@ -453,8 +471,10 @@ def check_known(a):
         detail += (f"; GPU won {w1:.2%}; seeds ending differently: GPU against GPU {rep_diff:.2%}, GPU against CPU "
                    f"{dev_diff:.2%}")
         if recorded:
-            detail += f", GPU against the recorded evaluation {sum(x != y for x, y in zip(g1, recorded)) / runs:.2%}"
-    return True, detail
+            rec_diff = sum(x != y for x, y in zip(g1, recorded)) / runs
+            detail += f", GPU against the recorded evaluation {rec_diff:.2%}"
+        return rep_diff <= 0.02 and dev_diff <= 0.05, detail
+    return len(cpu) == runs and cpu_win > 0.0, detail
 
 
 def check_learns(a):

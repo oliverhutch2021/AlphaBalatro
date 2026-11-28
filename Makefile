@@ -17,7 +17,7 @@ WATCH ?= 1
 JOB_FLAGS := $(FORCE_FLAG) $(if $(filter 0,$(WATCH)),--no-watch,)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup setup-gpu build test doctor sync status smoke rng-check rng-game rng-fixtures rng-stress fmt lint bench baseline teacher teacher-data value-net teacher-learned learned teacher-moves train eval-net teacher-data-2 value-net-2 teacher-learned-2 learned-2 teacher-ensemble teacher-stakes teacher-exam watch watch-mod record-me compare-me diagnose-control look pack-audit green-bench league rule1 multipliers offers smoke-learner smoke-learner-2 smoke-learner-3 smoke-learner-2-extend smoke-learner-4 smoke-learner-5 preflight preflight-quick recheck check-saved diagnose
+.PHONY: help setup setup-gpu build test doctor sync status smoke rng-check rng-game rng-fixtures rng-stress fmt lint bench baseline teacher teacher-data value-net teacher-learned learned teacher-moves train eval-net teacher-data-2 value-net-2 teacher-learned-2 learned-2 teacher-ensemble teacher-stakes teacher-exam watch watch-mod record-me compare-me diagnose-control look pack-audit green-bench league rule1 multipliers offers smoke-learner smoke-learner-2 smoke-learner-3 smoke-learner-2-extend smoke-learner-4 smoke-learner-5 smoke-learner-6 preflight preflight-quick recheck check-saved diagnose
 
 help:  ## List the commands
 	@grep -hE '^[a-z0-9%-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/; s/%/N/' | expand -t 19
@@ -147,6 +147,9 @@ smoke-learner-3:  ## The third smoke run (lab #38): as smoke-learner-2, with dis
 
 smoke-learner-4:  ## The fourth smoke run (lab #38, S): the brake fix (dual clip, clamped KL), discard candidates hidden (smoke-3 tied, not settled), 600 updates, in models/policy/smoke-4; resumable
 	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-4 --max-updates 600 --hours 96 --report results/policy/smoke-4.json --no-discard-cands
+
+smoke-learner-6:  ## Post-audit smoke run: fixed Boss position reward, log-space card head, exact consumable targets, item-effect features, and ante 3-7 snapshot restarts (fresh, 600 updates)
+	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-6 --max-updates 600 --hours 96 --report results/policy/smoke-6.json --snapshot-prob 0.20 --snapshot-min-ante 3 --snapshot-max-ante 7
 
 smoke-learner-5:  ## The fifth smoke run (lab #38): smoke-3's recipe (discard candidates shown) with the brake fix (dual clip, clamped KL), 600 updates, in models/policy/smoke-5; resumable
 	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-5 --max-updates 600 --hours 96 --report results/policy/smoke-5.json

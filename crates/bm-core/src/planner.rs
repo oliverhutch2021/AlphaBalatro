@@ -54,11 +54,12 @@ pub(crate) fn seen(run: &Run) -> Vec<Seen> {
         .iter()
         .map(|&id| {
             let c = run.card(id);
+            let hidden = c.face_down;
             Seen {
-                rank: c.rank.id(),
-                suit: c.suit,
-                stone: c.enhancement == Enhancement::Stone || c.face_down,
-                wild: c.enhancement == Enhancement::Wild,
+                rank: if hidden { 0 } else { c.rank.id() },
+                suit: if hidden { Suit::Spades } else { c.suit },
+                stone: c.enhancement == Enhancement::Stone || hidden,
+                wild: c.enhancement == Enhancement::Wild && !hidden,
             }
         })
         .collect()
@@ -279,7 +280,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
                 ok = false;
                 break;
             }
-            mask |= m & m.wrapping_neg(); // one card of the rank
+            mask |= m.isolate_lowest_one(); // one card of the rank
         }
         if ok {
             cands.push(mask);
@@ -339,7 +340,7 @@ fn mask_first(mask: u64, k: u32) -> u64 {
         if left == 0 {
             break;
         }
-        let bit = left & left.wrapping_neg();
+        let bit = left.isolate_lowest_one();
         out |= bit;
         left &= !bit;
     }
@@ -771,12 +772,18 @@ fn throw_order(run: &Run, spare: &[usize]) -> Vec<usize> {
     let (parking, baron, moon) = (has(J::ReservedParking), has(J::Baron), has(J::ShootTheMoon));
     let faces = spare
         .iter()
-        .filter(|&&i| run.card(run.hand[i]).rank.is_face())
+        .filter(|&&i| {
+            let c = run.card(run.hand[i]);
+            !c.face_down && c.rank.is_face()
+        })
         .count();
     let faceless = has(J::FacelessJoker) && faces >= 3;
     let mut v = spare.to_vec();
     v.sort_by_key(|&i| {
         let c = run.card(run.hand[i]);
+        if c.face_down {
+            return (1, 0);
+        }
         let pays = (mail && c.rank == run.mail_rank)
             || c.seal == Seal::Purple
             || (road && c.rank == Rank::Jack)
@@ -811,16 +818,19 @@ fn extra_play(run: &Run, spare: &[usize], cards: usize) -> u64 {
     if cards == 1 {
         let first_hand = run.hands_played_round == 0;
         let gold = || {
-            spare
-                .iter()
-                .copied()
-                .find(|&i| run.card(run.hand[i]).seal == crate::card::Seal::Gold)
+            spare.iter().copied().find(|&i| {
+                let c = run.card(run.hand[i]);
+                !c.face_down && c.seal == crate::card::Seal::Gold
+            })
         };
         let pick = if first_hand && run.count_jokers(J::SixthSense) > 0 {
             spare
                 .iter()
                 .copied()
-                .find(|&i| run.card(run.hand[i]).rank == Rank::Six)
+                .find(|&i| {
+                    let c = run.card(run.hand[i]);
+                    !c.face_down && c.rank == Rank::Six
+                })
                 .or_else(gold)
         } else if first_hand && run.count_jokers(J::DNA) > 0 {
             dna_pick(run)

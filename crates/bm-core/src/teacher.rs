@@ -496,7 +496,7 @@ fn given_param(name: &str) -> Option<f64> {
             .find(|(k, _)| *k == name)
             .map(|(_, v)| *v)
     };
-    if let Some(v) = LOCAL.with(|l| l.borrow().as_ref().map(&find)) {
+    if let Some(v) = LOCAL.with(|l| l.borrow().as_ref().map(find)) {
         return v;
     }
     ON.get().and_then(find)
@@ -768,7 +768,7 @@ fn rank_of(run: &Run, pos: usize) -> u8 {
 /// Hand positions, lowest rank first (`inside`: only those in `mask`, else only those outside it).
 fn positions(run: &Run, mask: u64, inside: bool) -> Vec<usize> {
     let mut v: Vec<usize> = (0..run.hand.len())
-        .filter(|&i| (mask >> i & 1 == 1) == inside)
+        .filter(|&i| (mask >> i & 1 == 1) == inside && !run.card(run.hand[i]).face_down)
         .collect();
     v.sort_by_key(|&i| rank_of(run, i));
     v
@@ -814,7 +814,7 @@ fn targets(run: &Run, c: &Consumable, best_mask: u64) -> Option<Vec<usize>> {
         Death => {
             let worst = positions(run, best_mask, false).into_iter().next()?;
             let best = (0..run.hand.len())
-                .filter(|&i| i > worst)
+                .filter(|&i| i > worst && !run.card(run.hand[i]).face_down)
                 .max_by_key(|&i| rank_of(run, i))?;
             if rank_of(run, best) <= rank_of(run, worst) {
                 return None;
@@ -1346,7 +1346,8 @@ const DANGER: f64 = 0.75;
 
 /// Whether the value's own chance of living through this ante is under DANGER (quick samples, a fixed salt).
 fn in_danger(run: &Run) -> bool {
-    crate::value::ante_chances(run, 0xDA9, crate::value::quick_samples()).is_some_and(|(_, s)| s < DANGER)
+    crate::value::ante_chances(run, 0xDA9, crate::value::quick_samples())
+        .is_some_and(|(_, s)| s < DANGER)
 }
 
 /// The most rerolls "danger-spend" forces in one shop (the run's own count of paid rerolls).
@@ -1366,8 +1367,12 @@ fn danger_shop_move(run: &Run, vs: u64) -> Option<(MoveKind, u64)> {
     let mut best: Option<((MoveKind, u64), f64)> = None;
     for i in 0..shop.row.len() {
         for k in [MoveKind::Buy, MoveKind::BuyAndUse] {
-            let Some(c) = after(run, vs ^ 0xDA, &[(k, i as u64)]) else { continue };
-            let Some((_, s)) = crate::value::ante_chances(&c, vs, samples) else { continue };
+            let Some(c) = after(run, vs ^ 0xDA, &[(k, i as u64)]) else {
+                continue;
+            };
+            let Some((_, s)) = crate::value::ante_chances(&c, vs, samples) else {
+                continue;
+            };
             if s > now + DANGER_GAIN && best.is_none_or(|b| s > b.1) {
                 best = Some(((k, i as u64), s));
             }
@@ -1376,7 +1381,8 @@ fn danger_shop_move(run: &Run, vs: u64) -> Option<(MoveKind, u64)> {
     if let Some((m, _)) = best {
         return Some(m);
     }
-    (run.spendable() >= run.reroll_cost && run.reroll_increase < DANGER_REROLLS).then_some((MoveKind::Reroll, 0))
+    (run.spendable() >= run.reroll_cost && run.reroll_increase < DANGER_REROLLS)
+        .then_some((MoveKind::Reroll, 0))
 }
 
 /// The least rise in the chance of living through the ante that a danger purchase must make.
@@ -1394,7 +1400,11 @@ fn spend_down(run: &Run) -> bool {
     if run.ante < 3 {
         return false;
     }
-    let floor = if crate::value::shops_left(run) <= 0.0 { 0 } else { floor as i64 };
+    let floor = if crate::value::shops_left(run) <= 0.0 {
+        0
+    } else {
+        floor as i64
+    };
     run.spendable() - run.reroll_cost >= floor && run.reroll_increase < SPEND_DOWN_MAX
 }
 
@@ -2880,7 +2890,11 @@ fn choose_against(
                     let f: f64 = samples
                         .iter()
                         .map(|(c, follow)| {
-                            let d = if follow.is_empty() { None } else { after(c, vs ^ 0x77, follow) };
+                            let d = if follow.is_empty() {
+                                None
+                            } else {
+                                after(c, vs ^ 0x77, follow)
+                            };
                             crate::value::quick_formula(d.as_ref().unwrap_or(c), vs)
                         })
                         .sum::<f64>()
@@ -4140,8 +4154,12 @@ mod tests {
     #[test]
     fn skips_are_on_and_the_tiers_off_by_default() {
         with_options(&["light"], || assert!(on("skips") && !on("card-tiers")));
-        with_options(&["light", "no-skips", "card-tiers"], || assert!(!on("skips") && on("card-tiers")));
-        with_options(&["light", "skips", "no-card-tiers"], || assert!(on("skips") && !on("card-tiers")));
+        with_options(&["light", "no-skips", "card-tiers"], || {
+            assert!(!on("skips") && on("card-tiers"))
+        });
+        with_options(&["light", "skips", "no-card-tiers"], || {
+            assert!(on("skips") && !on("card-tiers"))
+        });
     }
 
     /// Schedules by ante (S, lab #33): "phase=N" puts the late values in force from the decision's ante N on, and only
@@ -4155,21 +4173,43 @@ mod tests {
             DECISION_ANTE.with(|a| a.set(before));
             out
         };
-        let read = || (param("long-power-x"), param("above-cap"), on("open-packs-all"));
-        let early = ["phase=4", "long-power-x=0.75", "late-long-power-x=1.5", "open-packs-all"];
+        let read = || {
+            (
+                param("long-power-x"),
+                param("above-cap"),
+                on("open-packs-all"),
+            )
+        };
+        let early = [
+            "phase=4",
+            "long-power-x=0.75",
+            "late-long-power-x=1.5",
+            "open-packs-all",
+        ];
         with_options(&[&early[..], &["late-no-open-packs-all"]].concat(), || {
-            assert_eq!(at(3, &read), (Some(0.75), None, true), "before the phase: the early values");
-            assert_eq!(at(4, &read), (Some(1.5), None, false), "from the phase: the late ones, only those given");
+            assert_eq!(
+                at(3, &read),
+                (Some(0.75), None, true),
+                "before the phase: the early values"
+            );
+            assert_eq!(
+                at(4, &read),
+                (Some(1.5), None, false),
+                "from the phase: the late ones, only those given"
+            );
             assert_eq!(at(7, &read), (Some(1.5), None, false));
         });
         with_options(&["late-long-power-x=1.5", "late-open-packs-all"], || {
             assert_eq!(at(8, &read), (None, None, false), "no phase, no schedule");
         });
         let spend = || (param("spend-down"), None, on("open-packs-all"));
-        with_options(&["phase=5", "late-open-packs-all", "late-spend-down=20"], || {
-            assert_eq!(at(5, &spend), (Some(20.0), None, true));
-            assert_eq!(at(4, &spend), (None, None, false));
-        });
+        with_options(
+            &["phase=5", "late-open-packs-all", "late-spend-down=20"],
+            || {
+                assert_eq!(at(5, &spend), (Some(20.0), None, true));
+                assert_eq!(at(4, &spend), (None, None, false));
+            },
+        );
     }
 
     /// A decision sets its ante for the schedule and puts the outer one back (a play-out inside a decision).
@@ -4193,17 +4233,41 @@ mod tests {
             crate::env::apply(&mut run, m.0, m.1).unwrap();
         }
         let id = |k: PackKind| BOOSTERS.iter().position(|b| b.kind == k).unwrap() as u8;
-        let slot = |k: PackKind, cost: i64| Some(BoosterSlot { booster: id(k), sort_id: 1, cost, couponed: false });
-        run.shop.as_mut().unwrap().boosters = vec![slot(PackKind::Buffoon, 4), slot(PackKind::Arcana, 6)];
+        let slot = |k: PackKind, cost: i64| {
+            Some(BoosterSlot {
+                booster: id(k),
+                sort_id: 1,
+                cost,
+                couponed: false,
+            })
+        };
+        run.shop.as_mut().unwrap().boosters =
+            vec![slot(PackKind::Buffoon, 4), slot(PackKind::Arcana, 6)];
         run.money = 10;
         run.ante = 2;
         let pick = |opts: &[&str], r: &crate::state::Run| with_options(opts, || forced_pack(r));
         assert_eq!(pick(&["open-packs"], &run), Some(1), "the Arcana pack");
-        assert_eq!(pick(&[], &run), Some(1), "on by default (lab #27, the -d5 base)");
-        assert_eq!(pick(&["no-open-packs"], &run), None, "and off with no-open-packs");
+        assert_eq!(
+            pick(&[], &run),
+            Some(1),
+            "on by default (lab #27, the -d5 base)"
+        );
+        assert_eq!(
+            pick(&["no-open-packs"], &run),
+            None,
+            "and off with no-open-packs"
+        );
         run.money = 5;
-        assert_eq!(pick(&["open-packs"], &run), None, "the Arcana pack unaffordable, Buffoon not asked for");
-        assert_eq!(pick(&["open-packs-all"], &run), Some(0), "with -all, the Buffoon pack");
+        assert_eq!(
+            pick(&["open-packs"], &run),
+            None,
+            "the Arcana pack unaffordable, Buffoon not asked for"
+        );
+        assert_eq!(
+            pick(&["open-packs-all"], &run),
+            Some(0),
+            "with -all, the Buffoon pack"
+        );
         run.money = 10;
         run.ante = 1;
         assert_eq!(pick(&["open-packs"], &run), None, "ante 1 is the value's");
@@ -4220,19 +4284,40 @@ mod tests {
         }
         run.money = 30;
         let vs = 7;
-        assert_eq!(with_options(&[], || danger_shop_move(&run, vs)), None, "off without the option");
-        assert_eq!(with_options(&["danger-spend=0"], || danger_shop_move(&run, vs)), None, "never under a 0 chance");
+        assert_eq!(
+            with_options(&[], || danger_shop_move(&run, vs)),
+            None,
+            "off without the option"
+        );
+        assert_eq!(
+            with_options(&["danger-spend=0"], || danger_shop_move(&run, vs)),
+            None,
+            "never under a 0 chance"
+        );
         let m = with_options(&["danger-spend=1.01"], || danger_shop_move(&run, vs));
-        assert!(matches!(m, Some((MoveKind::Buy | MoveKind::BuyAndUse | MoveKind::Reroll, _))), "{m:?}");
+        assert!(
+            matches!(
+                m,
+                Some((MoveKind::Buy | MoveKind::BuyAndUse | MoveKind::Reroll, _))
+            ),
+            "{m:?}"
+        );
         run.money = 0;
         run.reroll_cost = 5;
         let m = with_options(&["danger-spend=1.01"], || danger_shop_move(&run, vs));
-        assert!(m.is_none_or(|m| m.0 != MoveKind::Reroll), "no reroll past $0");
+        assert!(
+            m.is_none_or(|m| m.0 != MoveKind::Reroll),
+            "no reroll past $0"
+        );
         let best = [0.1, 0.5, 0.2, 0.9];
         run.money = 30;
         let plain = with_options(&[], || reroll_worth(&run, &best, 0.0, true));
         let danger = with_options(&["danger-x"], || {
-            if in_danger(&run) { reroll_worth(&run, &best, 0.0, true) } else { free_search(&best, rerolls_affordable(&run)) }
+            if in_danger(&run) {
+                reroll_worth(&run, &best, 0.0, true)
+            } else {
+                free_search(&best, rerolls_affordable(&run))
+            }
         });
         assert!(danger >= plain - 1e-12);
     }
@@ -4251,17 +4336,32 @@ mod tests {
         run.reroll_cost = 5;
         run.money = 30;
         assert!(!with_options(&[], || spend_down(&run)), "off by default");
-        assert!(with_options(&["spend-down=25"], || spend_down(&run)), "30 - 5 keeps 25");
+        assert!(
+            with_options(&["spend-down=25"], || spend_down(&run)),
+            "30 - 5 keeps 25"
+        );
         run.money = 29;
-        assert!(!with_options(&["spend-down=25"], || spend_down(&run)), "29 - 5 doesn't");
+        assert!(
+            !with_options(&["spend-down=25"], || spend_down(&run)),
+            "29 - 5 doesn't"
+        );
         run.money = 100;
         run.reroll_increase = SPEND_DOWN_MAX - 1;
-        assert!(with_options(&["spend-down=0"], || spend_down(&run)), "the eighth");
+        assert!(
+            with_options(&["spend-down=0"], || spend_down(&run)),
+            "the eighth"
+        );
         run.reroll_increase = SPEND_DOWN_MAX;
-        assert!(!with_options(&["spend-down=0"], || spend_down(&run)), "eight a shop, counted by the run");
+        assert!(
+            !with_options(&["spend-down=0"], || spend_down(&run)),
+            "eight a shop, counted by the run"
+        );
         run.reroll_increase = 0;
         run.ante = 2;
-        assert!(!with_options(&["spend-down=0"], || spend_down(&run)), "not before ante 3");
+        assert!(
+            !with_options(&["spend-down=0"], || spend_down(&run)),
+            "not before ante 3"
+        );
     }
 
     /// C10 (lab #30): The Fool is used at once on The Hanged Man, Death, The Hermit, or a Temperance over $20; on
@@ -4941,8 +5041,17 @@ mod tests {
         use Suit::*;
         let mut run = round_with(
             BlindKind::Small,
-            &[JokerKind::Cavendish, JokerKind::Joker, JokerKind::GrosMichel],
-            &[(Spades, Ace), (Hearts, Ace), (Clubs, Two), (Diamonds, Seven)],
+            &[
+                JokerKind::Cavendish,
+                JokerKind::Joker,
+                JokerKind::GrosMichel,
+            ],
+            &[
+                (Spades, Ace),
+                (Hearts, Ace),
+                (Clubs, Two),
+                (Diamonds, Seven),
+            ],
         );
         run.jokers[1].edition = Edition::Polychrome;
         let mask = 0b11;
@@ -4952,7 +5061,10 @@ mod tests {
         let mut good = run.clone();
         good.jokers = o.iter().map(|&i| run.jokers[i].clone()).collect();
         let (u2, b2) = order_gap(&good, mask, 9);
-        assert!((b2 - u2).abs() <= 1e-9 * b2.max(1.0), "best first: {u2} against {b2}");
+        assert!(
+            (b2 - u2).abs() <= 1e-9 * b2.max(1.0),
+            "best first: {u2} against {b2}"
+        );
         let mut t = crate::tally::Tally::default();
         t.order_check(used, best, (used + best) / 2.0);
         t.order_check(u2, b2, 0.0);

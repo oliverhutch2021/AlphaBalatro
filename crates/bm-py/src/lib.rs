@@ -7,10 +7,11 @@
 use bm_core::blinds::{BlindSlot, SlotState};
 use bm_core::card::{Edition, Enhancement, Seal};
 use bm_core::content::BOOSTERS;
-use bm_core::env::{apply, legal_kinds, policy_layout, random_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN};
-use bm_core::observe::{
-    encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN,
+use bm_core::env::{
+    apply, legal_kinds, policy_layout, random_move, Env, MoveKind, XorShift, N_MOVE_KINDS,
+    POLICY_OBS_LEN,
 };
+use bm_core::observe::{encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
 use bm_core::packs::PackCard;
 use bm_core::shop::RowItem;
 use bm_core::state::{Phase, Run, RunConfig};
@@ -109,6 +110,13 @@ struct VecEnv {
     rngs: Vec<XorShift>,
     obs: Vec<f32>,
     pool: rayon::ThreadPool,
+    snap_prob: f32,
+    snap_min_ante: i32,
+    snap_max_ante: i32,
+    snap_cap: usize,
+    snap_pool: Vec<bm_core::Run>,
+    snap_cursor: usize,
+    snap_rng: XorShift,
 }
 
 #[pymethods]
@@ -117,7 +125,14 @@ impl VecEnv {
     /// `auto` and `skips` (lab #38, Stage 0): the learner's engine (`Env::auto`: moves with no decision made by the
     /// engine, a move that changes nothing refused) and whether blind skips are offered.
     #[pyo3(signature = (n, seed = 0, stake = 1, threads = 0, auto = false, skips = true))]
-    fn new(n: usize, seed: u64, stake: u8, threads: usize, auto: bool, skips: bool) -> PyResult<Self> {
+    fn new(
+        n: usize,
+        seed: u64,
+        stake: u8,
+        threads: usize,
+        auto: bool,
+        skips: bool,
+    ) -> PyResult<Self> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -139,6 +154,13 @@ impl VecEnv {
             rngs,
             obs: vec![0.0; n * POLICY_OBS_LEN],
             pool,
+            snap_prob: 0.0,
+            snap_min_ante: 3,
+            snap_max_ante: 7,
+            snap_cap: 2048,
+            snap_pool: Vec::new(),
+            snap_cursor: 0,
+            snap_rng: XorShift(0x5A17_5A17_1234_5678 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
         })
     }
 
@@ -162,7 +184,8 @@ impl VecEnv {
             pool.install(|| {
                 // SAFETY: `buf` keeps the array alive and checked its size, layout and
                 // writability; each run writes only its own chunk.
-                let dst = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, n * POLICY_OBS_LEN) };
+                let dst =
+                    unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, n * POLICY_OBS_LEN) };
                 dst.par_chunks_mut(POLICY_OBS_LEN)
                     .zip(envs.par_iter())
                     .for_each_init(
@@ -228,6 +251,39 @@ impl VecEnv {
                     .collect()
             })
         });
+        // Ante-start snapshot restarts: collect fresh ante-start states and restart a share of finished envs
+        // from fair-copied snapshots (hidden state resampled via `observe::fair_copy`).
+        if self.snap_prob > 0.0 {
+            let mut added = 0usize;
+            for (i, e) in self.envs.iter().enumerate() {
+                if added >= 4 {
+                    break;
+                }
+                if !infos[i].done && e.snapshot_ready(self.snap_min_ante, self.snap_max_ante) {
+                    if self.snap_pool.len() < self.snap_cap {
+                        self.snap_pool.push(e.run.clone());
+                    } else {
+                        let slot = self.snap_cursor % self.snap_cap;
+                        self.snap_pool[slot] = e.run.clone();
+                        self.snap_cursor = self.snap_cursor.wrapping_add(1);
+                    }
+                    added += 1;
+                }
+            }
+            if !self.snap_pool.is_empty() {
+                let thresh = (self.snap_prob.clamp(0.0, 1.0) as f64 * 1_000_000.0) as usize;
+                let plen = self.snap_pool.len();
+                for (i, info) in infos.iter().enumerate() {
+                    if info.done && self.snap_rng.below(1_000_000) < thresh {
+                        let pick = self.snap_rng.below(plen);
+                        let _ = self.snap_rng.below(1);
+                        let salt = self.snap_rng.0;
+                        let snap = self.snap_pool[pick].clone();
+                        self.envs[i].start_snapshot(&snap, salt);
+                    }
+                }
+            }
+        }
         buffer::<f32>(reward, n, "reward")?
             .copy_from_slice(py, &infos.iter().map(|x| x.reward).collect::<Vec<_>>())?;
         buffer::<u8>(done, n, "done")?
@@ -284,19 +340,31 @@ impl VecEnv {
 
     /// Run `i`'s moves so far, the engine's own among them, as (kind, argument): it replays from its seed.
     fn run_moves(&self, i: usize) -> PyResult<Vec<(i64, u64)>> {
-        Ok(self.envs.get(i).ok_or_else(|| PyValueError::new_err("no such run"))?.log.clone())
+        Ok(self
+            .envs
+            .get(i)
+            .ok_or_else(|| PyValueError::new_err("no such run"))?
+            .log
+            .clone())
     }
 
     /// The moves of run `i`'s last finished run (as `run_moves`).
     fn ended_moves(&self, i: usize) -> PyResult<Vec<(i64, u64)>> {
-        Ok(self.envs.get(i).ok_or_else(|| PyValueError::new_err("no such run"))?.ended_log.clone())
+        Ok(self
+            .envs
+            .get(i)
+            .ok_or_else(|| PyValueError::new_err("no such run"))?
+            .ended_log
+            .clone())
     }
 
     /// Never start a training run on these seeds (the evaluator's and the exam's: lab #38); a run now on one starts
     /// again.
     fn reject_seeds(&mut self, seeds: Vec<String>) {
-        let set: std::collections::HashSet<String> =
-            seeds.iter().filter_map(|s| bm_rng::normalize_seed(s)).collect();
+        let set: std::collections::HashSet<String> = seeds
+            .iter()
+            .filter_map(|s| bm_rng::normalize_seed(s))
+            .collect();
         let set = std::sync::Arc::new(set);
         for e in self.envs.iter_mut() {
             e.reject_seeds(set.clone());
@@ -317,6 +385,33 @@ impl VecEnv {
         for e in self.envs.iter_mut() {
             e.discards = on;
         }
+    }
+
+    /// Enable ante-start snapshot restarts: `prob` share of finished runs restart from a fair-copied
+    /// ante-start snapshot (hidden deck order, future shops, RNG resampled) collected from fresh episodes
+    /// in `min_ante..=max_ante`.
+    #[pyo3(signature = (prob, min_ante = 3, max_ante = 7, cap = 2048))]
+    fn set_snapshots(&mut self, prob: f32, min_ante: i32, max_ante: i32, cap: usize) {
+        self.snap_prob = prob.clamp(0.0, 1.0);
+        self.snap_min_ante = min_ante;
+        self.snap_max_ante = max_ante;
+        self.snap_cap = cap.max(1);
+    }
+
+    /// Which envs are currently running a snapshot episode (uint8, n).
+    fn is_snapshot_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v: Vec<u8> = self.envs.iter().map(|e| u8::from(e.is_snapshot)).collect();
+        buffer::<u8>(out, self.envs.len(), "out")?.copy_from_slice(py, &v)
+    }
+
+    /// Current `env::position` of each running episode (int32, n), used to initialize potential on snapshot starts.
+    fn positions_now_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v: Vec<i32> = self
+            .envs
+            .iter()
+            .map(|e| bm_core::env::position(&e.run))
+            .collect();
+        buffer::<i32>(out, self.envs.len(), "out")?.copy_from_slice(py, &v)
     }
 
     /// Start run `i` again on this seed (to play chosen seeds, such as another bot's).
@@ -368,7 +463,10 @@ impl VecEnv {
                             // The teacher's memory is a thread's, made for one run at a time; here runs share
                             // threads, so it starts fresh for each move (it plans again from the position).
                             bm_core::teacher::new_run();
-                            bm_core::teacher::teacher_move(&e.run, (i as u64) << 20 ^ e.log.len() as u64)
+                            bm_core::teacher::teacher_move(
+                                &e.run,
+                                (i as u64) << 20 ^ e.log.len() as u64,
+                            )
                         })
                     })
                     .collect()
@@ -376,12 +474,25 @@ impl VecEnv {
         });
         buffer::<i64>(kinds, n, "kinds")?.copy_from_slice(
             py,
-            &moves.iter().map(|m| m.map_or(0, |m| m.0 as i64)).collect::<Vec<_>>(),
+            &moves
+                .iter()
+                .map(|m| m.map_or(0, |m| m.0 as i64))
+                .collect::<Vec<_>>(),
         )?;
-        buffer::<u64>(args, n, "args")?
-            .copy_from_slice(py, &moves.iter().map(|m| m.map_or(0, |m| m.1)).collect::<Vec<_>>())?;
-        buffer::<u8>(in_round, n, "in_round")?
-            .copy_from_slice(py, &moves.iter().map(|m| u8::from(m.is_some())).collect::<Vec<_>>())
+        buffer::<u64>(args, n, "args")?.copy_from_slice(
+            py,
+            &moves
+                .iter()
+                .map(|m| m.map_or(0, |m| m.1))
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<u8>(in_round, n, "in_round")?.copy_from_slice(
+            py,
+            &moves
+                .iter()
+                .map(|m| u8::from(m.is_some()))
+                .collect::<Vec<_>>(),
+        )
     }
 
     fn random_moves_into(
@@ -414,8 +525,17 @@ impl VecEnv {
         for e in &self.envs {
             let r = &e.run;
             let open = r.phase == bm_core::state::Phase::Shop && r.shop.is_some();
-            let voucher = r.shop.as_ref().and_then(|s| s.vouchers.first()).map_or(-1.0, |x| x.cost as f64);
-            v.extend_from_slice(&[f64::from(u8::from(open)), r.money as f64, r.reroll_cost as f64, voucher]);
+            let voucher = r
+                .shop
+                .as_ref()
+                .and_then(|s| s.vouchers.first())
+                .map_or(-1.0, |x| x.cost as f64);
+            v.extend_from_slice(&[
+                f64::from(u8::from(open)),
+                r.money as f64,
+                r.reroll_cost as f64,
+                voucher,
+            ]);
         }
         buffer::<f64>(out, n * 4, "out")?.copy_from_slice(py, &v)
     }
@@ -495,7 +615,10 @@ fn end_dict<'py>(py: Python<'py>, end: &RunEnd) -> PyResult<Bound<'py, PyDict>> 
     d.set_item("hands", t.hands.to_vec())?;
     d.set_item("best_hand", t.best_hand)?;
     d.set_item("bosses", t.bosses.clone())?;
-    d.set_item("shops", t.shops.iter().map(|x| x.to_vec()).collect::<Vec<_>>())?;
+    d.set_item(
+        "shops",
+        t.shops.iter().map(|x| x.to_vec()).collect::<Vec<_>>(),
+    )?;
     d.set_item("order", t.order.to_vec())?;
     Ok(d)
 }
@@ -718,6 +841,7 @@ impl Game {
             h.set_item("seal", seal_name(c.seal))?;
             h.set_item("debuff", c.debuffed)?;
             h.set_item("face_down", c.face_down)?;
+            h.set_item("perma_bonus", c.perma_bonus)?;
             hand.append(h)?;
         }
         d.set_item("hand", hand)?;
@@ -1017,6 +1141,33 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CAND_CARDS", bm_core::learner::CAND_CARDS)?;
     m.add("DISCARD_CANDS", bm_core::learner::DISCARD_CANDS)?;
     m.add("DCAND_CARDS", bm_core::learner::DCAND_CARDS)?;
+    m.add(
+        "CONSUMABLE_SEL_LIMITS",
+        bm_core::content::ConsumableKind::ALL
+            .iter()
+            .map(|c| c.selection_limits().unwrap_or((0, 0)))
+            .collect::<Vec<_>>(),
+    )?;
+    m.add(
+        "JOKER_KEYS",
+        bm_core::joker_data::JOKERS
+            .iter()
+            .map(|j| j.key)
+            .collect::<Vec<_>>(),
+    )?;
+    m.add(
+        "CONSUMABLE_KEYS",
+        bm_core::content::ConsumableKind::ALL
+            .iter()
+            .map(|c| c.key())
+            .collect::<Vec<_>>(),
+    )?;
+    m.add(
+        "VOUCHER_KEYS",
+        bm_core::content::VoucherKind::all()
+            .map(|v| v.key())
+            .collect::<Vec<_>>(),
+    )?;
     m.add_function(wrap_pyfunction!(run_seed, m)?)?;
     m.add("VALUE_INPUT_VERSION", VALUE_INPUT_VERSION)?;
     m.add_function(wrap_pyfunction!(pseudohash, m)?)?;

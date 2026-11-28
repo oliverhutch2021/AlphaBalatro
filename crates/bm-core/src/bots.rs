@@ -164,9 +164,16 @@ pub fn greedy_move(run: &Run, salt: u64) -> (MoveKind, u64) {
             if clears || run.discards_left < 1 || run.hands_left <= 1 {
                 return (MoveKind::Play, best.1);
             }
-            // Discard up to 5 of the lowest cards outside the best hand.
+            // Discard up to 5 of the lowest cards outside the best hand (never peeking at face-down rank).
             let mut rest: Vec<usize> = (0..n).filter(|i| best.1 & (1 << i) == 0).collect();
-            rest.sort_by_key(|&i| run.card(run.hand[i]).rank.id());
+            rest.sort_by_key(|&i| {
+                let c = run.card(run.hand[i]);
+                if c.face_down {
+                    0
+                } else {
+                    c.rank.id()
+                }
+            });
             let mut mask = 0u64;
             for &i in rest.iter().take(5) {
                 mask |= 1 << i;

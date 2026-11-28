@@ -92,6 +92,16 @@ def test_card_picks_are_a_distribution():
     for greedy in (False, True):
         pick = tp.sample_cards(torch, logits, here, lo, hi, greedy)
         assert ((pick.sum(1) >= 1) & (pick.sum(1) <= 5)).all()
+    # High logits (past float32 sigmoid saturation at ~16.6) must stay exact in log-space.
+    hi_l = torch.tensor([[25.0, 25.0, 25.0, 25.0, 25.0, 25.0, -5.0, -5.0]])
+    hi_here = torch.ones(1, 8, dtype=torch.bool)
+    five = torch.tensor([[1, 1, 1, 1, 1, 0, 0, 0]], dtype=torch.bool)
+    lp5 = float(tp.cards_logp(torch, hi_l, hi_here, five, torch.tensor([1]), torch.tensor([5])))
+    assert abs(lp5 - (-math.log(6))) < 1e-4, f"high-logit cards_logp saturated: {lp5}"
+    gen = torch.Generator().manual_seed(7)
+    s5 = tp.sample_cards(torch, hi_l.expand(200, 8), hi_here.expand(200, 8),
+                         torch.full((200,), 1), torch.full((200,), 5), False, gen)
+    assert (s5.sum(1) == 5).all() and (s5[:, :6].sum(1) == 5).all()
 
 
 def test_sampled_picks_follow_the_probabilities_they_are_scored_by():
@@ -788,3 +798,69 @@ def test_outliers_split_by_move_kind_and_the_early_stop():
     assert tp.rate_share_stop([1.0] * 10 + [0.14] * 10, 20, 0.5) is None   # mean 0.57
     assert abs(tp.rate_share_stop([0.14] * 20, 20, 0.5) - 0.14) < 1e-9
     assert tp.rate_share_stop([0.14] * 20, 20, 0.0) is None
+
+
+def test_item_effects_cover_every_engine_item_and_zero_init_preserves_output():
+    """Fixed item-effect tables must cover all 150 jokers, 52 consumables and 32 vouchers, and start zero-projected."""
+    from balatro_meta.env import VecEnv
+    from balatro_meta.item_effects import build_effect_tables
+
+    e = tp.engine()
+    tabs = build_effect_tables(list(e.JOKER_KEYS), list(e.CONSUMABLE_KEYS), list(e.VOUCHER_KEYS))
+    assert tabs["joker"].shape[0] == len(e.JOKER_KEYS) + 3
+    assert tabs["consumable"].shape[0] == len(e.CONSUMABLE_KEYS)
+    assert tabs["voucher"].shape[0] == len(e.VOUCHER_KEYS)
+    assert (tabs["joker"][2:-1].sum(1) > 0).all(), "every joker has at least one mechanic tag"
+    assert (tabs["consumable"].sum(1) > 0).all(), "every consumable has at least one mechanic tag"
+    assert (tabs["voucher"].sum(1) > 0).all(), "every voucher has at least one mechanic tag"
+    # Zero-initialized effect projections match effects=False given the same base weights.
+    torch.manual_seed(17)
+    m_off = tp.build_model(torch, 32, 1, 2, 64, effects=False)
+    m_on = tp.build_model(torch, 32, 1, 2, 64, effects=True)
+    m_on.load_state_dict(m_off.state_dict(), strict=False)
+    m_off.eval()
+    m_on.eval()
+    x = torch.from_numpy(VecEnv(8, seed=9, auto=True, skips=False).observe().copy())
+    with torch.no_grad():
+        h0, _, c0 = m_off.encode(x)
+        h1, _, c1 = m_on.encode(x)
+    assert torch.allclose(h0, h1, atol=1e-6) and torch.allclose(c0, c1, atol=1e-6)
+
+
+def test_zero_target_consumables_skip_card_head_and_targeted_ones_use_exact_bounds():
+    """0-target consumables (e.g. Hermit/Planet) get lo=hi=0 (no card-head term); Death gets exact (2, 2)."""
+    from balatro_meta.env import VecEnv
+
+    e = tp.engine()
+    m = tp.build_model(torch, 32, 1, 2, 64)
+    pp = tp.Parts(torch, m)
+    x = torch.from_numpy(VecEnv(2, seed=1, auto=True, skips=False).observe().copy())
+    cs, cn, cw = m.lay["consumables"]
+    cons = x[:, cs:cs + cn * cw].reshape(2, cn, cw)
+    cons.zero_()
+    hermit = list(e.CONSUMABLE_KEYS).index("c_hermit")
+    death = list(e.CONSUMABLE_KEYS).index("c_death")
+    cons[0, 0, 0] = 1.0
+    cons[0, 0, 1 + hermit] = 1.0
+    cons[1, 0, 0] = 1.0
+    cons[1, 0, 1 + death] = 1.0
+    lo, hi = pp.lo_hi(torch.tensor([tp.USE_CONSUMABLE, tp.USE_CONSUMABLE]), x, torch.tensor([0, 0]))
+    assert lo.tolist() == [0, 2] and hi.tolist() == [0, 2]
+
+
+def test_snapshot_restarts_resample_and_report_positions():
+    """Ante-start snapshot restarts collect fresh ante-1 states when min_ante=1 and mark snapshot episodes."""
+    from balatro_meta.env import VecEnv
+
+    env = VecEnv(16, seed=7, auto=True, skips=False)
+    env.set_snapshots(1.0, min_ante=1, max_ante=2, cap=32)
+    assert not env.is_snapshot().any()
+    saw_snap = False
+    for _ in range(80):
+        k, a = env.random_moves()
+        env.step(k, a)
+        if env.is_snapshot().any():
+            saw_snap = True
+            assert (env.positions_now() >= 0).all()
+            break
+    assert saw_snap, "expected at least one finished episode to restart from a snapshot"

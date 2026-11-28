@@ -134,6 +134,22 @@ class VecEnv:
         """Work out the discard candidates (lab #38); off for a network that hides them, saving the engine's time."""
         self._env.discard_candidates(bool(on))
 
+    def set_snapshots(self, prob: float, min_ante: int = 3, max_ante: int = 7, cap: int = 2048) -> None:
+        """Enable ante-start snapshot restarts with fair-copy hidden-state resampling."""
+        self._env.set_snapshots(float(prob), int(min_ante), int(max_ante), int(cap))
+
+    def is_snapshot(self) -> np.ndarray:
+        """bool (n,): whether each env's current episode started from a mid-run snapshot."""
+        out = np.zeros(self.n, np.uint8)
+        self._env.is_snapshot_into(out)
+        return out.astype(bool)
+
+    def positions_now(self) -> np.ndarray:
+        """int32 (n,): current run position of each env (used to seed potential on snapshot starts)."""
+        out = np.zeros(self.n, np.int32)
+        self._env.positions_now_into(out)
+        return out
+
     def measure_order(self, on: bool = True) -> None:
         """B's hand-order gap (lab #38): count, before each hand played, whether another joker order would have scored
         more (each ending's "order": hands, shorter, would have won). The evaluator's: costly."""

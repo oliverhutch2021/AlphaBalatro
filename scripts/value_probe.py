@@ -126,10 +126,18 @@ def main() -> int:
         r = res["by_delta"][str(delta)]["all"]
         print(f"-${delta}: depth {r['depth_blinds']:+.3f} blinds (SE {r['depth_blinds_se']:.3f}), "
               f"win {r['win_points']:+.3f} points, on {r['n']} states (mean money ${res['money_mean']})", flush=True)
+    beta = float((ck.get("state") or {}).get("beta", 1.0))
     m80 = res["by_delta"]["20"]["by_money"]["60-89"]
-    res["s_line"] = {"rule": "$20 off about $80 costs more than 0.1 blind -> the critic pays to hoard",
-                     "depth_blinds_60_89": None if m80 is None else m80["depth_blinds"],
-                     "reads": None if m80 is None else ("pays to hoard" if m80["depth_blinds"] > 0.1 else "no")}
+    comb_blinds = (None if m80 is None
+                   else round(m80["depth_blinds"] + (m80["win_points"] / 100.0) / (BLIND * max(beta, 1e-6)), 3))
+    res["s_line"] = {
+        "rule": "$20 off about $80 costs > 0.1 blind in combined PPO value (V_win/beta + V_depth) -> critic pays to hoard",
+        "beta": beta,
+        "depth_blinds_60_89": None if m80 is None else m80["depth_blinds"],
+        "win_points_60_89": None if m80 is None else m80["win_points"],
+        "combined_blinds_60_89": comb_blinds,
+        "reads": None if comb_blinds is None else ("pays to hoard" if comb_blinds > 0.1 else "no"),
+    }
     tp.write_json(Path(a.out), res)
     print(f"S's line: {res['s_line']}; written to {a.out}")
     return 0
