@@ -183,6 +183,17 @@ def _extract_eval(row: dict) -> dict:
     }
 
 
+def _tail_log(path: Path, n: int = 8) -> list[str]:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 8192))
+            lines = f.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [ln.rstrip() for ln in lines if ln.strip()][-n:]
+
+
 def _running_python_cmdlines() -> list[list[str]]:
     """Read active python process cmdlines from /proc (Linux/WSL); empty on platforms without /proc."""
     proc = Path("/proc")
@@ -310,6 +321,7 @@ class PolicyRuns:
                     "latest": latest,
                     "series": series,
                     "evals": evals,
+                    "log": _tail_log(ROOT / ".sync" / "logs" / f"{d.name}.log", 8),
                 })
                 run_order[d.name] = (0 if active else 1, -updated, d.name)
 
