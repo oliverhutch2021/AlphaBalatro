@@ -576,12 +576,14 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
         def log_message(self, fmt, *args):  # keep the terminal quiet
             pass
 
-        def send(self, body, ctype="application/json", code=200):
+        def send(self, body, ctype="application/json", code=200, cors: bool = False):
             data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(code)
             text = ctype.startswith(("text/", "application/json"))
             self.send_header("Content-Type", ctype + ("; charset=utf-8" if text else ""))
             self.send_header("Cache-Control", "no-store")
+            if cors and self.client_address[0] in LOOPBACK:
+                self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -591,11 +593,11 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
             if art is None or self.client_address[0] not in LOOPBACK:
                 self.send({"error": "no game art here"}, code=404)
             elif path == "/art/manifest.json":
-                self.send(art.manifest())
+                self.send(art.manifest(), cors=True)
             elif path == "/art/font.ttf" and art.font():  # (no-store: the browser keeps no copy on disk)
-                self.send(art.font(), "font/ttf")
+                self.send(art.font(), "font/ttf", cors=True)
             elif path.startswith("/art/sheet/") and path.endswith(".png") and art.sheet(path[11:-4]):
-                self.send(art.sheet(path[11:-4]), "image/png")
+                self.send(art.sheet(path[11:-4]), "image/png", cors=True)
             else:
                 self.send({"error": "not found"}, code=404)
 
@@ -605,6 +607,12 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
             try:
                 if url.path in ("/", "/index.html"):
                     self.send(PAGE.read_bytes(), "text/html")
+                elif url.path in ("/project", "/project/", "/docs", "/docs/"):
+                    docs_page = ROOT / "docs" / "index.html"
+                    if docs_page.is_file():
+                        self.send(docs_page.read_bytes(), "text/html")
+                    else:
+                        self.send({"error": "docs/index.html not found"}, code=404)
                 elif url.path.startswith("/art/"):
                     self.send_art(url.path)
                 elif url.path == "/api/state":
