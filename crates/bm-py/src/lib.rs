@@ -8,8 +8,8 @@ use bm_core::blinds::{BlindSlot, SlotState};
 use bm_core::card::{Edition, Enhancement, Seal};
 use bm_core::content::BOOSTERS;
 use bm_core::env::{
-    apply, legal_kinds, policy_layout, random_move, Env, MoveKind, XorShift, N_MOVE_KINDS,
-    POLICY_OBS_LEN,
+    apply, learner_kinds_for, legal_kinds, next_auto_move, observe_run, policy_layout, position,
+    random_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
 };
 use bm_core::observe::{encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
 use bm_core::packs::PackCard;
@@ -495,6 +495,59 @@ impl VecEnv {
         )
     }
 
+    /// The teacher's move for every run NOT in a round (shop, pack, blind select): mirror of `round_moves_into`
+    /// for full 4-way Round-vs-Shop bottleneck decomposition.
+    fn shop_moves_into(
+        &mut self,
+        py: Python<'_>,
+        kinds: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyAny>,
+        in_shop: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let n = self.envs.len();
+        let (envs, pool) = (&self.envs, &self.pool);
+        let moves: Vec<Option<(MoveKind, u64)>> = py.detach(|| {
+            pool.install(|| {
+                envs.par_iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        (e.run.phase != Phase::Round
+                            && e.run.phase != Phase::GameOver
+                            && !e.run.won)
+                            .then(|| {
+                                bm_core::teacher::new_run();
+                                bm_core::teacher::teacher_move(
+                                    &e.run,
+                                    (i as u64) << 20 ^ e.log.len() as u64,
+                                )
+                            })
+                    })
+                    .collect()
+            })
+        });
+        buffer::<i64>(kinds, n, "kinds")?.copy_from_slice(
+            py,
+            &moves
+                .iter()
+                .map(|m| m.map_or(0, |m| m.0 as i64))
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<u64>(args, n, "args")?.copy_from_slice(
+            py,
+            &moves
+                .iter()
+                .map(|m| m.map_or(0, |m| m.1))
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<u8>(in_shop, n, "in_shop")?.copy_from_slice(
+            py,
+            &moves
+                .iter()
+                .map(|m| u8::from(m.is_some()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     fn random_moves_into(
         &mut self,
         py: Python<'_>,
@@ -728,6 +781,54 @@ impl Game {
             run: self.run.clone(),
             moves: self.moves.clone(),
         }
+    }
+
+    /// A 100% fair-play copy with all hidden state (undrawn deck order, face-down cards/jokers, future RNG streams,
+    /// unseen shop vouchers) resampled from `salt`. Use this for any lookahead or search.
+    #[pyo3(signature = (salt = 0))]
+    fn fair_copy(&self, salt: u64) -> Game {
+        Game {
+            run: bm_core::observe::fair_copy(&self.run, salt),
+            moves: self.moves.clone(),
+        }
+    }
+
+    /// Current blind-progress index (`bm_core::env::position`, 0..=24).
+    #[getter]
+    fn position(&self) -> i32 {
+        position(&self.run)
+    }
+
+    /// Full policy-network observation (`POLICY_OBS_LEN` floats) directly from this game state.
+    #[pyo3(signature = (high = 0, discards = true))]
+    fn policy_obs(&self, high: i32, discards: bool) -> Vec<f32> {
+        let mut out = Vec::with_capacity(POLICY_OBS_LEN);
+        observe_run(&self.run, high.max(position(&self.run)), discards, &mut out);
+        out
+    }
+
+    /// The policy network's legal move kinds mask (`N_MOVE_KINDS` bools).
+    #[pyo3(signature = (auto = true, skips = true))]
+    fn learner_kinds(&self, auto: bool, skips: bool) -> Vec<bool> {
+        learner_kinds_for(&self.run, auto, skips).to_vec()
+    }
+
+    /// Advance zero-decision moves (cash-out, between-round joker ordering, forced single-choice phases),
+    /// matching `VecEnv(..., auto=True)`. Returns the number of moves applied.
+    #[pyo3(signature = (skips = true))]
+    fn auto_step(&mut self, skips: bool) -> usize {
+        let mut made = 0;
+        while made < 32 {
+            let Some((kind, arg)) = next_auto_move(&self.run, skips) else {
+                break;
+            };
+            if apply(&mut self.run, kind, arg).is_err() {
+                break;
+            }
+            self.moves.push((kind as i64, arg));
+            made += 1;
+        }
+        made
     }
 
     /// Which move kinds the game allows now (`MOVE_KINDS` order; arguments still have to be valid).

@@ -12,11 +12,23 @@ cd "$(dirname "$0")/../.."
 say() { printf '\n== %s\n' "$*"; }
 
 say "The GPU"
-nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || {
+GPU_INFO=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader) || {
   echo "No NVIDIA GPU visible: pick a GPU machine (or a CUDA image) and try again." >&2
   exit 1
 }
-echo "CPU threads: $(nproc)"
+echo "$GPU_INFO"
+VRAM_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n 1 | tr -d '[:space:]')
+if [ "${VRAM_MIB:-0}" -ge 36000 ]; then
+  REC_MICRO=2048
+  REC_TARGET="cloud-w384"
+elif [ "${VRAM_MIB:-0}" -ge 20000 ]; then
+  REC_MICRO=1024
+  REC_TARGET="cloud-w256"
+else
+  REC_MICRO=512
+  REC_TARGET="smoke-learner-6"
+fi
+echo "CPU threads: $(nproc) | Detected VRAM: ${VRAM_MIB:-?} MiB | Recommended: --micro ${REC_MICRO} (${REC_TARGET})"
 
 say "sudo, git, tmux (root-only images have no sudo)"
 if ! command -v sudo >/dev/null; then
@@ -34,10 +46,10 @@ say "The engine"
 make --no-print-directory build
 
 say "Preflight at training's own size (about 30 to 60 minutes; rented gate 15,000 moves/s)"
-if ~/.venvs/balatro-meta/bin/python scripts/preflight.py --min-speed 15000; then
+if ~/.venvs/balatro-meta/bin/python scripts/preflight.py --min-speed 15000 --micro "${REC_MICRO}"; then
   echo
   echo "Ready. Set a spending cap on your GPU provider first, then start in tmux, e.g.:"
-  echo "  tmux new -s run 'make smoke-learner-6'"
+  echo "  tmux new -s run 'make ${REC_TARGET} MICRO=${REC_MICRO}'"
 else
   echo
   echo "Preflight failed: see results/preflight.json before spending GPU hours." >&2

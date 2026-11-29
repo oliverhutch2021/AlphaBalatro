@@ -1631,6 +1631,21 @@ def rate_share_stop(history: list, window: int, line: float) -> float | None:
     return m if m < line else None
 
 
+def scheduled_snapshot_prob(start: float, end: float | None, update: int, total_updates: int | None) -> float:
+    """Linear curriculum annealing for Ante 3-7 snapshot restarts.
+
+    Returns `start` when annealing is off (`end is None` or `total_updates` unset/<=1); otherwise interpolates
+    linearly from `start` at update 0 to `end` at `total_updates - 1`, clamped to [0, 1]."""
+    if start <= 0.0 and (end is None or end <= 0.0):
+        return 0.0
+    s = max(0.0, min(1.0, float(start)))
+    if end is None or total_updates is None or total_updates <= 1:
+        return s
+    e = max(0.0, min(1.0, float(end)))
+    frac = max(0.0, min(1.0, float(update) / float(total_updates - 1)))
+    return s + (e - s) * frac
+
+
 def cap_gpu_memory(torch, device, fraction: float) -> int:
     """The cap on the GPU's memory (B, lab #38) for `device`, which may name no index ("cuda": the current GPU;
     `set_per_process_memory_fraction` takes only an index). Returns the index capped."""
@@ -1760,9 +1775,13 @@ def ppo(a) -> dict:
     # The learner's engine (lab #38): the engine makes the moves with no decision in them and refuses a null move.
     env = VecEnv(N, seed=a.seed * 1_000_003 + state["updates"], threads=a.threads, auto=True, skips=a.skips)
     env.discard_candidates(model.discards)  # smoke-4 hides them: the engine skips the work
-    if a.snapshot_prob > 0:
-        env.set_snapshots(a.snapshot_prob, a.snapshot_min_ante, a.snapshot_max_ante)
-        print(f"Snapshot restarts: prob={a.snapshot_prob:.2f}, antes {a.snapshot_min_ante}-{a.snapshot_max_ante} "
+    snap_active = a.snapshot_prob > 0 or (a.snapshot_prob_end is not None and a.snapshot_prob_end > 0)
+    cur_snap_prob = scheduled_snapshot_prob(a.snapshot_prob, a.snapshot_prob_end, state["updates"], a.max_updates)
+    if snap_active:
+        env.set_snapshots(cur_snap_prob, a.snapshot_min_ante, a.snapshot_max_ante)
+        anneal = "" if a.snapshot_prob_end is None else f" -> {a.snapshot_prob_end:.2f}"
+        print(f"Snapshot restarts: prob={a.snapshot_prob:.2f}{anneal} (now {cur_snap_prob:.2f}), "
+              f"antes {a.snapshot_min_ante}-{a.snapshot_max_ante} "
               "(hidden state fair-copied; excluded from fresh stats).", flush=True)
     # Training never plays a seed the evaluator or the exam plays (B, lab #38): the engine passes over them.
     held_out = eval_seeds(e, EVAL_BASE, max(a.eval_runs, EVAL_RUNS)) + eval_seeds(e, EXAM_BASE, EVAL_RUNS)
@@ -1858,6 +1877,11 @@ def ppo(a) -> dict:
             break
         if a.max_updates is not None and state["updates"] >= a.max_updates:
             break
+        if snap_active:
+            next_prob = scheduled_snapshot_prob(a.snapshot_prob, a.snapshot_prob_end, state["updates"], a.max_updates)
+            if abs(next_prob - cur_snap_prob) > 1e-6:
+                cur_snap_prob = next_prob
+                env.set_snapshots(cur_snap_prob, a.snapshot_min_ante, a.snapshot_max_ante)
         model.eval()
         t_play = time.time()
         for t in range(T):
@@ -1871,7 +1895,7 @@ def ppo(a) -> dict:
             kind_np = kind.cpu().numpy()
             slot_np, to_np, cards_np = slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy()
             args = to_moves(kind_np, slot_np, to_np, cards_np)
-            was_snap = env.is_snapshot() if a.snapshot_prob > 0 else np.zeros(N, dtype=bool)
+            was_snap = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
             _, done, won, refused, ante = env.step(kind_np, args)
             cleared = env.cleared
             moves += 1
@@ -1895,7 +1919,7 @@ def ppo(a) -> dict:
                 r_win[idx] += g[idx] * v_cut[:, WIN]
                 r_depth[idx] += g[idx] * v_cut[:, DEPTH]
             ended = done | cut
-            if ended.any() and a.snapshot_prob > 0:
+            if ended.any() and snap_active:
                 now_snap = env.is_snapshot()
                 pos_now = env.positions_now().astype(np.int64)
                 reset_high = np.where(now_snap, pos_now, 0)
@@ -1936,7 +1960,7 @@ def ppo(a) -> dict:
                     finish(int(i), bool(won[i]), int(ante[i]))
                 moves[i], blinds[i] = 0, 0
             if ended.any() and watch.dir and len(rec) < 4:
-                now_snap_rec = env.is_snapshot() if a.snapshot_prob > 0 else np.zeros(N, dtype=bool)
+                now_snap_rec = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
                 fresh = [int(i) for i in np.flatnonzero(ended) if not now_snap_rec[i] and rng.random() < 0.02]
                 if fresh:
                     seeds = env.seeds()
@@ -2168,6 +2192,7 @@ def ppo(a) -> dict:
                **free_pick_shares(fk, fs),
                "first_kl_full": None if first_kl_full is None else round(first_kl_full, 7),
                "lr": round(opt.param_groups[0]["lr"], 8), "beta": state["beta"],
+               "snapshot_prob": round(cur_snap_prob, 4) if snap_active else 0.0,
                "spreads": [round(x, 5) for x in spread.sigma()], **last_losses,
                "recent_win_rate": round(sum(w for w, _ in recent[-2000:]) / max(len(recent[-2000:]), 1), 5),
                "recent_mean_ante": round(sum(an for _, an in recent[-2000:]) / max(len(recent[-2000:]), 1), 4)}
@@ -2382,6 +2407,8 @@ def main() -> None:
                    help="disable fixed item-effect feature projections for jokers, consumables and vouchers")
     p.add_argument("--snapshot-prob", type=float, default=0.0,
                    help="share of finished runs restarted from fair-copied ante-start snapshots (0: off)")
+    p.add_argument("--snapshot-prob-end", type=float, default=None,
+                   help="optional final snapshot probability linearly annealed across --max-updates (None: constant)")
     p.add_argument("--snapshot-min-ante", type=int, default=3, help="lowest ante captured for snapshot restarts")
     p.add_argument("--snapshot-max-ante", type=int, default=7, help="highest ante captured for snapshot restarts")
     p.add_argument("--brake", choices=("rate", "stop"), default="rate",

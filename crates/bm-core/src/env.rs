@@ -531,17 +531,7 @@ impl Env {
     /// The kinds the learner may choose here: the game's legal kinds less `LEARNER_NEVER`; with `auto`, less joker
     /// moves (the engine orders the jokers); without `skips`, less a blind skip.
     pub fn learner_kinds(&self) -> [bool; N_MOVE_KINDS] {
-        let mut k = legal_kinds(&self.run);
-        if self.auto {
-            for m in LEARNER_NEVER {
-                k[m as usize] = false;
-            }
-            k[MoveKind::MoveJoker as usize] = false;
-        }
-        if !self.skips {
-            k[MoveKind::SkipBlind as usize] = false;
-        }
-        k
+        learner_kinds_for(&self.run, self.auto, self.skips)
     }
 
     /// With `auto`: make the moves that hold no decision, in a row, until the learner has one: cash-out; the jokers
@@ -708,33 +698,87 @@ impl Env {
 
     /// The learner's input: the screen (`observe::encode`), then its own block (`LEARNER_FEATURES`).
     pub fn observe(&self, out: &mut Vec<f32>) {
-        let from = out.len();
-        encode(&screen(&self.run), out);
-        let salt = crate::learner::screen_salt(&out[from..]);
-        let start = out.len();
-        out.resize(start + LEARNER_FEATURES, 0.0);
-        out[start] = (self.high - position(&self.run)).max(0) as f32 / 3.0;
-        let cap = crate::learner::fast_capacity(&self.run, salt, crate::learner::DEALS);
-        crate::learner::write_capacity(
-            &mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS],
-            cap.as_ref(),
-        );
-        let at = out.len();
-        out.resize(
-            at + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES,
-            0.0,
-        );
-        let cands = crate::learner::play_candidates(&self.run, salt);
-        crate::learner::write_candidates(&mut out[at..], &self.run, &cands);
-        let at = out.len();
-        out.resize(
-            at + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES,
-            0.0,
-        );
-        if self.discards {
-            let throws = crate::learner::discard_candidates(&self.run, salt);
-            crate::learner::write_discards(&mut out[at..], &self.run, &throws);
+        observe_run(&self.run, self.high, self.discards, out);
+    }
+}
+
+/// The kinds the learner may choose on `run` directly, without constructing an `Env`.
+pub fn learner_kinds_for(run: &Run, auto: bool, skips: bool) -> [bool; N_MOVE_KINDS] {
+    let mut k = legal_kinds(run);
+    if auto {
+        for m in LEARNER_NEVER {
+            k[m as usize] = false;
         }
+        k[MoveKind::MoveJoker as usize] = false;
+    }
+    if !skips {
+        k[MoveKind::SkipBlind as usize] = false;
+    }
+    k
+}
+
+/// The next zero-decision automatic move on `run` (cash-out, joker reorder between rounds, or a single forced move).
+pub fn next_auto_move(run: &Run, skips: bool) -> Option<(MoveKind, u64)> {
+    if run.phase == Phase::GameOver || run.won {
+        return None;
+    }
+    if run.phase == Phase::RoundEval {
+        return Some((MoveKind::CashOut, 0));
+    }
+    if let Some(m) = (run.phase != Phase::Round)
+        .then(|| crate::teacher::reorder(run))
+        .flatten()
+        .filter(|m| m.0 == MoveKind::MoveJoker)
+    {
+        return Some(m);
+    }
+    let k = learner_kinds_for(run, true, skips);
+    let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();
+    match open.as_slice() {
+        [i] if matches!(
+            MoveKind::from_index(*i as i64),
+            Some(
+                MoveKind::SelectBlind
+                    | MoveKind::LeaveShop
+                    | MoveKind::PackSkip
+                    | MoveKind::CashOut
+            )
+        ) =>
+        {
+            MoveKind::from_index(*i as i64).map(|m| (m, 0))
+        }
+        _ => None,
+    }
+}
+
+/// Encode the learner's full policy observation for `run` directly into `out`.
+pub fn observe_run(run: &Run, high: i32, discards: bool, out: &mut Vec<f32>) {
+    let from = out.len();
+    encode(&screen(run), out);
+    let salt = crate::learner::screen_salt(&out[from..]);
+    let start = out.len();
+    out.resize(start + LEARNER_FEATURES, 0.0);
+    out[start] = (high - position(run)).max(0) as f32 / 3.0;
+    let cap = crate::learner::fast_capacity(run, salt, crate::learner::DEALS);
+    crate::learner::write_capacity(
+        &mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS],
+        cap.as_ref(),
+    );
+    let at = out.len();
+    out.resize(
+        at + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES,
+        0.0,
+    );
+    let cands = crate::learner::play_candidates(run, salt);
+    crate::learner::write_candidates(&mut out[at..], run, &cands);
+    let at = out.len();
+    out.resize(
+        at + crate::learner::DISCARD_SLOTS * crate::learner::DCAND_FEATURES,
+        0.0,
+    );
+    if discards {
+        let throws = crate::learner::discard_candidates(run, salt);
+        crate::learner::write_discards(&mut out[at..], run, &throws);
     }
 }
 

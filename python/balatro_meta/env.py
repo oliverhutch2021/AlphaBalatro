@@ -112,6 +112,14 @@ class VecEnv:
         self._env.round_moves_into(kinds, args, mask)
         return kinds, args, mask.astype(bool)
 
+    def shop_moves(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The teacher's move for each run NOT in a round (shop/pack/blinds): (kinds, args, in_shop)."""
+        kinds = np.zeros(self.n, np.int64)
+        args = np.zeros(self.n, np.uint64)
+        mask = np.zeros(self.n, np.uint8)
+        self._env.shop_moves_into(kinds, args, mask)
+        return kinds, args, mask.astype(bool)
+
     def run_moves(self, i: int) -> list[tuple[int, int]]:
         """Run i's moves so far, the engine's own among them: it replays from its seed."""
         return self._env.run_moves(i)
