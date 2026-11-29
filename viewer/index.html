@@ -123,20 +123,51 @@ header .spacer { flex: 1; }
 .ppo-leg { display: flex; flex-wrap: wrap; gap: 4px 11px; font-size: 11.5px; color: var(--muted); }
 .ppo-leg span { display: inline-flex; align-items: center; gap: 5px; }
 .ppo-leg i { width: 11px; height: 3px; border-radius: 2px; display: inline-block; }
-.jlist { display: grid; gap: 5px; }
-.jrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 8px;
-  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--chips); font-size: 12.5px; }
+.jlist { display: grid; gap: 7px; }
+.jrow { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px;
+  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--chips); font-size: 13px; }
 .jrow.r2 { border-left-color: var(--good); } .jrow.r3 { border-left-color: var(--mult); } .jrow.r4 { border-left-color: var(--purple); }
-.jrow .jn { font-weight: 600; }
-.jrow .jv { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-.jrow .jv .c { color: var(--chips); } .jrow .jv .m { color: var(--mult); } .jrow .jv .x { color: #ff6b5e; font-weight: 700; }
-.chipsrow { display: flex; flex-wrap: wrap; gap: 5px; }
-.chipbadge { font-size: 11.5px; padding: 3px 8px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink); }
-.suitgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.suitbox { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 4px; text-align: center; }
-.suitbox b { display: block; font-family: var(--mono); font-size: 15px; }
-.suitbox span { font-size: 11px; color: var(--muted); }
-.suitbox.S b { color: #c9c4ff; } .suitbox.H b { color: #ff7a8a; } .suitbox.C b { color: #7fd6c8; } .suitbox.D b { color: #ffb36b; }
+.jrow .jinfo { flex: 1; min-width: 0; }
+.jrow .jn { font-weight: 700; display: block; line-height: 1.2; }
+.jrow .jmeta { font-size: 11px; color: var(--muted); }
+.jrow .jv { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: nowrap; text-align: right; }
+.jrow .jv .c { color: var(--chips); font-weight: 700; } .jrow .jv .m { color: var(--mult); font-weight: 700; } .jrow .jv .x { color: #ff6b5e; font-weight: 700; }
+.spr-j { width: 38px; height: 51px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.spr-v { width: 42px; height: 56px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.spr-t { width: 34px; height: 34px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.spr-m { width: 30px; height: 40px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
+.spr-p { width: 24px; height: 32px; flex: none; image-rendering: pixelated; vertical-align: middle; margin-right: 7px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+.spr-s { width: 26px; height: 35px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
+.vgrid { display: flex; flex-wrap: wrap; gap: 8px; }
+.vcard { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line); min-width: 72px; text-align: center; }
+.vcard span.vn { font-size: 11px; color: var(--ink); font-weight: 600; line-height: 1.15; max-width: 76px; }
+.modgrid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
+.modpill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px 5px 6px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.modpill b { font-family: var(--mono); color: var(--money); font-size: 13px; }
+.suitgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.suitbox { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 6px;
+  display: flex; align-items: center; justify-content: center; gap: 7px; }
+.suitbox b { font-family: var(--mono); font-size: 20px; font-weight: 700; line-height: 1; }
+.suitbox .sym { font-size: 20px; line-height: 1; }
+.suitbox.S b, .suitbox.S .sym { color: #c9c4ff; } .suitbox.H b, .suitbox.H .sym { color: #ff7a8a; }
+.suitbox.C b, .suitbox.C .sym { color: #7fd6c8; } .suitbox.D b, .suitbox.D .sym { color: #ffb36b; }
+/* plain-English health rows in Training tab */
+.hlist { display: grid; gap: 7px; }
+.hrow { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; display: grid; gap: 4px; }
+.hrow-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; }
+.hrow-top .hlbl { font-weight: 700; color: var(--ink); }
+.hrow-top .hval { font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.hbadge { font-family: var(--body); font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; }
+.hbadge.ok { background: rgba(66,199,125,.18); color: var(--good); }
+.hbadge.warn { background: rgba(242,188,66,.2); color: var(--money); }
+.hbadge.bad { background: rgba(230,89,76,.22); color: var(--bad); }
+.hrow-mid { display: flex; align-items: center; gap: 8px; }
+.hrow-mid svg { flex: 1; height: 22px; display: block; background: rgba(0,0,0,.18); border-radius: 4px; }
+.hrow-desc { font-size: 11px; color: var(--muted); line-height: 1.3; }
+details.rawbox { font-size: 11.5px; color: var(--muted); }
+details.rawbox summary { cursor: pointer; font-weight: 600; padding: 3px 0; }
 .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--btn); }
 .seg button { padding: 3px 9px; font-size: 11px; background: transparent; color: var(--muted); }
 .seg button.on { background: var(--btn-on); color: var(--btn-on-ink); }
@@ -1145,27 +1176,51 @@ function renderTraining() {
     if (lastEv.bull_bootstraps_win_share != null) bits.push(`Bull/BS <b>${pct(lastEv.bull_bootstraps_win_share, 1)}</b>`);
     h += `<div class="sec-h">Strategy health <small>u${lastEv.updates}</small></div><div class="sub">${bits.join(' &middot; ')}</div>`;
   }
-  // Live sparklines + detailed diagnostics
+  // Plain-English Training Health cards (replaces cryptic RL jargon)
   if (ser.length >= 2) {
-    const specs = [
-      ['KL div', p => p.kl, x => x.toFixed(4), '#f2bc42'],
-      ['Ent round', p => p.ent_r, x => x.toFixed(2), '#a87bf0'],
-      ['Ent shop', p => p.ent_s, x => x.toFixed(2), '#4697f5'],
-      ['Free play', p => p.free_p, x => pct(x, 1), '#42c77d'],
-      ['Outliers', p => p.out, x => String(Math.round(x)), '#f05d52'],
-    ];
-    const rows = specs.map(([nm, fn, fm, col]) => {
+    const spark = (fn, col) => {
       const ys = ser.map(fn).filter(v => v !== null && v !== undefined);
       if (ys.length < 2) return '';
       const lo = Math.min(...ys), hi = Math.max(...ys), sp = hi - lo || 1;
-      const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 118 + 1).toFixed(1)},${(20 - (y - lo) / sp * 18).toFixed(1)}`).join(' ');
-      return `<div class="trow"><span class="nm">${nm}</span><svg viewBox="0 0 120 22" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg><span class="v">${fm(ys[ys.length - 1])}</span></div>`;
-    }).join('');
-    h += `<div class="sec-h">${esc(cur.name)} diagnostics <small>u${ser[0].u}–u${ser[ser.length - 1].u}</small></div><div class="tlines">${rows}</div>`;
+      const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 158 + 1).toFixed(1)},${(20 - (y - lo) / sp * 18).toFixed(1)}`).join(' ');
+      return `<svg viewBox="0 0 160 22" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+    };
+    const klNow = l.kl ?? 0;
+    const klBadge = klNow <= 0.02 ? ['ok', 'Steady'] : klNow <= 0.03 ? ['warn', 'Fast'] : ['bad', 'Spiking'];
+    const brk = l.breaches || 0, outNow = l.outliers_total || 0;
+    const outBadge = outNow === 0 && brk === 0 ? ['ok', 'Clean'] : outNow < 5 ? ['warn', 'Minor'] : ['bad', 'Noisy'];
+    const freeNow = l.free_play_share ?? 0;
+    const candShare = Math.max(0, 1 - freeNow);
+    const candBadge = freeNow <= 0.05 ? ['ok', 'Disciplined'] : freeNow <= 0.15 ? ['warn', 'Mixed'] : ['bad', 'High free'];
+    const entR = l.entropy_round ?? 0, entS = l.entropy_shop ?? 0;
+    const entBadge = entR >= 0.4 && entR <= 3.5 ? ['ok', 'Healthy'] : entR < 0.4 ? ['warn', 'Locked in'] : ['warn', 'Random'];
+
+    const cards = [
+      { title: 'Update Stability', badge: klBadge, val: `KL ${klNow.toFixed(4)}`,
+        svg: spark(p => p.kl, '#f2bc42'),
+        desc: 'How much the bot\'s habits shift per update. Under 0.02 is smooth; above 0.03 triggers the safety brake.' },
+      { title: 'Spike & Brake Guard', badge: outBadge, val: `${outNow} spikes · ${brk} brk`,
+        svg: spark(p => p.out, '#f05d52'),
+        desc: 'Extreme PPO ratio swings that destabilized earlier runs. Zero means clean, steady learning.' },
+      { title: 'Candidate Usage', badge: candBadge, val: `${pct(candShare, 1)} cand`,
+        svg: spark(p => p.free_p, '#42c77d'),
+        desc: `Uses ranked hand candidates ${pct(candShare, 1)} of plays (${pct(freeNow, 1)} free-picked), avoiding noisy 24-card combos.` },
+      { title: 'Move Variety (Exploration)', badge: entBadge, val: `rnd ${entR.toFixed(2)} · shop ${entS.toFixed(2)}`,
+        svg: spark(p => p.ent_r, '#a87bf0'),
+        desc: 'Higher = trying more varied plays/shops; naturally trends down as the bot learns stronger habits.' },
+    ];
+    h += `<div class="sec-h">Training health <small>u${ser[0].u}–u${ser[ser.length - 1].u}</small></div><div class="hlist">` +
+      cards.map(c => `<div class="hrow"><div class="hrow-top"><span class="hlbl">${c.title}</span>` +
+        `<span class="hval"><span class="hbadge ${c.badge[0]}">${c.badge[1]}</span>${c.val}</span></div>` +
+        `<div class="hrow-mid">${c.svg}</div><div class="hrow-desc">${c.desc}</div></div>`).join('') + `</div>`;
   }
   if (l.lr != null) {
-    h += `<div class="kv"><b>LR / Beta</b><span>${l.lr.toExponential(1)} · β ${l.beta != null ? l.beta.toFixed(2) : '-'} · clip ${l.clip != null ? pct(l.clip, 1) : '-'}</span>` +
-      `<b>Explained V</b><span>win ${l.explained_win != null ? l.explained_win.toFixed(2) : '-'} · depth ${l.explained_depth != null ? l.explained_depth.toFixed(2) : '-'}</span></div>`;
+    const expW = l.explained_win != null ? pct(l.explained_win, 0) : 'not winning yet';
+    const expD = l.explained_depth != null ? pct(l.explained_depth, 0) : '-';
+    h += `<details class="rawbox"><summary>Advanced PPO details (LR, value accuracy, clip)</summary>` +
+      `<div class="kv" style="margin-top:6px"><b>Learning rate</b><span>${l.lr.toExponential(1)} (clipped ${l.clip != null ? pct(l.clip, 1) : '-'})</span>` +
+      `<b>Value head β</b><span>${l.beta != null ? l.beta.toFixed(2) : '-'} (win vs depth balance)</span>` +
+      `<b>Value accuracy</b><span>Depth ${expD} · Win ${expW}</span></div></details>`;
   }
   // Live log tail for this PPO run
   const log = cur.log || [];
@@ -1392,42 +1447,77 @@ function renderChecks(c) {
 function renderLevels() {
   const v = inPlay() ? (S.play && S.play.view) || {} : (S.sel === null ? (S.run && S.run.view) : S.selView) || {};
   const lv = v.hand_levels || [];
-  setHTML($('levels'), lv.length ? `<table class="levels">${lv.map(h => `<tr><td>${esc(h.name)}</td><td class="l">lvl ${h.level}</td><td class="c">${num(h.chips)}</td><td class="m">&times; ${num(h.mult)}</td><td class="l">${h.played}×</td></tr>`).join('')}</table>`
-    : '<div class="empty">No hand played yet.</div>');
-  // Rich active build breakdown in Details tab
+  setHTML($('levels'), lv.length ? `<table class="levels">${lv.map(h => {
+    const pst = ART && h.planet && layers([cell(h.planet, true), cell(h.planet)]);
+    const pIcon = pst ? `<span class="art spr-p" style="${pst}"></span>` : '';
+    return `<tr><td>${pIcon}${esc(h.name)}</td><td class="l">lvl ${h.level}</td><td class="c">${num(h.chips)}</td><td class="m">&times; ${num(h.mult)}</td><td class="l">${h.played}×</td></tr>`;
+  }).join('')}</table>` : '<div class="empty">No hand played yet.</div>');
+
+  // Rich in-game sprite build inspector in Details tab (uses local Balatro.exe ART in memory)
   let bd = '';
   const jokers = v.jokers || [];
   const sellTot = jokers.reduce((a, j) => a + (j.sell || 0), 0);
   bd += `<div class="sec-h">Active jokers <small>${jokers.length}/${v.joker_slots ?? 5} · sells $${sellTot}</small></div>`;
   if (jokers.length) {
     bd += `<div class="jlist">` + jokers.map(j => {
+      const stickers = ART ? [j.eternal && cell('sticker_eternal'), j.perishable != null && cell('sticker_perishable'), j.rental && cell('sticker_rental')] : [];
+      const jst = ART && (j.face_down ? layers([cell('b_red')]) : layers([cell(j.key, true), ...stickers, cell(j.key)]));
+      const jIcon = jst ? `<span class="art spr-j${j.edition ? ' ed-' + j.edition : ''}${j.debuff ? ' debuff' : ''}" style="${jst}"></span>` : '';
       const vals = [j.chips && `<span class="c">+${num(j.chips)}</span>`, j.mult && `<span class="m">+${num(j.mult)}</span>`,
-        j.x_mult && j.x_mult !== 1 && `<span class="x">X${+j.x_mult.toFixed(2)}</span>`].filter(Boolean).join(' ');
-      const tags = [j.edition && cap(j.edition.toLowerCase()), j.eternal && 'Eternal', j.rental && 'Rental', j.debuff && 'Debuffed'].filter(Boolean).join(' · ');
-      return `<div class="jrow r${j.rarity || 1}"><span class="jn">${esc(j.face_down ? 'Face down' : j.name)}${tags ? ` <small style="color:var(--muted)">(${esc(tags)})</small>` : ''}</span>` +
-        `<span class="jv">${vals || (j.sell != null ? '$' + j.sell : '')}</span></div>`;
+        j.x_mult && j.x_mult !== 1 && `<span class="x">X${+j.x_mult.toFixed(2)}</span>`].filter(Boolean).join('<br>');
+      const meta = [j.edition && cap(j.edition.toLowerCase()), j.hand, j.eternal && 'Eternal', j.rental && 'Rental', j.debuff && 'Debuffed', j.sell != null && `sells $${j.sell}`].filter(Boolean).join(' · ');
+      return `<div class="jrow r${j.rarity || 1}">${jIcon}<div class="jinfo"><span class="jn">${esc(j.face_down ? 'Face down' : j.name)}</span>` +
+        `${meta ? `<span class="jmeta">${esc(meta)}</span>` : ''}</div><span class="jv">${vals || ''}</span></div>`;
     }).join('') + `</div>`;
   } else bd += `<div class="empty">No jokers held yet.</div>`;
-  const vou = v.vouchers || [], tags = v.tags || [];
+
+  const vou = v.vouchers || [], vkeys = v.voucher_keys || [], tags = v.tags || [];
   if (vou.length || tags.length) {
-    bd += `<div class="sec-h">Vouchers &amp; Tags <small>${vou.length} vouchers</small></div><div class="chipsrow">` +
-      vou.map(x => `<span class="chipbadge">${esc(x)}</span>`).join('') +
-      tags.map(x => `<span class="chipbadge" style="border-color:var(--money)">Tag: ${esc(x)}</span>`).join('') + `</div>`;
+    bd += `<div class="sec-h">Vouchers &amp; Tags <small>${vou.length} vouchers${tags.length ? ' · ' + tags.length + ' tags' : ''}</small></div><div class="vgrid">` +
+      vou.map((x, i) => {
+        const vst = ART && vkeys[i] && layers([cell(vkeys[i])]);
+        return `<div class="vcard" title="${esc(x)}">${vst ? `<span class="art spr-v" style="${vst}"></span>` : ''}<span class="vn">${esc(x)}</span></div>`;
+      }).join('') +
+      tags.map(x => {
+        const tst = ART && layers([cell(blindKey(x))]);
+        return `<div class="vcard" style="border-color:var(--money)" title="Tag: ${esc(x)}">${tst ? `<span class="art spr-t" style="${tst}"></span>` : ''}<span class="vn">${esc(x)}</span></div>`;
+      }).join('') + `</div>`;
   }
+
   const dc = v.deck_cards || [];
   if (dc.length) {
-    const sc = { S: 0, H: 0, C: 0, D: 0 }, mods = {};
+    const sc = { S: 0, H: 0, C: 0, D: 0 };
+    const mods = []; // list of {field, name, n}
+    const mc = { enhancement: {}, seal: {}, edition: {} };
     for (const c of dc) {
       const s = (c.key || '')[0];
       if (sc[s] !== undefined && c.enhancement !== 'STONE') sc[s]++;
-      for (const f of ['enhancement', 'edition', 'seal']) if (c[f]) mods[c[f]] = (mods[c[f]] || 0) + 1;
+      for (const f of ['enhancement', 'seal', 'edition']) if (c[f]) mc[f][c[f]] = (mc[f][c[f]] || 0) + 1;
     }
-    const modBadges = Object.entries(mods).sort((a, b) => b[1] - a[1]).map(([k, n]) =>
-      `<span class="chipbadge">${esc(cap(k.toLowerCase()))} &times;${n}</span>`).join('');
-    bd += `<div class="sec-h">Deck breakdown <small>${v.deck_left ?? '-'}/${v.deck_total ?? dc.length} left</small></div>` +
-      `<div class="suitgrid">${[['S','♠'],['H','♥'],['C','♣'],['D','♦']].map(([k, sym]) =>
-        `<div class="suitbox ${k}"><b>${sc[k]}</b><span>${sym}</span></div>`).join('')}</div>` +
-      (modBadges ? `<div class="chipsrow" style="margin-top:4px">${modBadges}</div>` : '');
+    for (const f of ['enhancement', 'seal', 'edition']) {
+      for (const [name, n] of Object.entries(mc[f])) mods.push({ f, name, n });
+    }
+    mods.sort((a, b) => b.n - a.n);
+    const suitBoxes = [['S','♠','S_A'],['H','♥','H_A'],['C','♣','C_A'],['D','♦','D_A']].map(([k, sym, aceKey]) => {
+      const ast = ART && layers([cell(aceKey), cell('c_base')]);
+      const icon = ast ? `<span class="art spr-s" style="${ast}"></span>` : `<span class="sym">${sym}</span>`;
+      return `<div class="suitbox ${k}">${icon}<b>${sc[k]}</b></div>`;
+    }).join('');
+    const modHTMLs = mods.map(({ f, name, n }) => {
+      const low = name.toLowerCase();
+      const label = f === 'seal' ? `${cap(low)} Seal` : cap(low);
+      let mst = null, cls = '';
+      if (ART) {
+        if (f === 'enhancement') mst = layers([cell(ENH_KEY[name])]);
+        else if (f === 'seal') mst = layers([cell('seal_' + cap(low)), cell('c_base')]);
+        else { mst = layers([cell('c_base')]); cls = ' ed-' + name; }
+      }
+      const icon = mst ? `<span class="art spr-m${cls}" style="${mst}"></span>` : '';
+      return `<span class="modpill" title="${esc(label)}: ${n} cards">${icon}<span>${esc(label)}</span><b>&times;${n}</b></span>`;
+    }).join('');
+    bd += `<div class="sec-h">Deck breakdown <small>${v.deck_left ?? '-'}/${v.deck_total ?? dc.length} cards left</small></div>` +
+      `<div class="suitgrid">${suitBoxes}</div>` +
+      (modHTMLs ? `<div class="modgrid">${modHTMLs}</div>` : '<div class="empty" style="margin-top:4px">No card modifiers yet.</div>');
   }
   setHTML($('builddetails'), bd);
 }
