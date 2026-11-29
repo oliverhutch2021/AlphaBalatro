@@ -96,8 +96,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bm_core::blinds::BlindKind;
 use bm_core::bots::greedy_move;
 use bm_core::env::{
-    apply, learner_kinds_for, legal_kinds, next_auto_move, observe_run, position, run_seed,
-    MoveKind, POLICY_OBS_LEN,
+    apply, learner_kinds_for, legal_kinds, observe_run, position, run_seed, MoveKind,
+    POLICY_OBS_LEN,
 };
 use bm_core::forks::{fork, Fork};
 use bm_core::joker_data::{JokerKind, N_JOKERS};
@@ -537,9 +537,10 @@ fn play(
             if let Some(r) = s.recorded.as_mut() {
                 r.moves.push([k as i64, a as i64, legal]);
             }
-        } else if policy_moves && at_win.is_none() && next_auto_move(&run, false).is_none() {
+        } else if policy_moves && at_win.is_none() {
             let lk = learner_kinds_for(&run, true, false);
-            if lk[k as usize] {
+            let n_legal = lk.iter().filter(|&&ok| ok).count();
+            if lk[k as usize] && n_legal > 1 {
                 if let Some(r) = s.recorded.as_mut() {
                     input.clear();
                     observe_run(&run, high, true, &mut input);
