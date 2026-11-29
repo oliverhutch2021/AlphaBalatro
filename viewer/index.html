@@ -167,19 +167,21 @@ header .spacer { flex: 1; }
 .tprog.live { border-color: rgba(66,199,125,.45); }
 .tprog-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .tprog-top b { font-family: var(--display); font-size: 15px; letter-spacing: .03em; color: var(--ink); }
-.tprog-top span { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--money); }
+.tprog-top span { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--good); }
 .tbar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
-.tbar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--chips), var(--good)); transition: width 220ms ease; }
-.tbar i.gold { background: linear-gradient(90deg, #d89b26, #f5c953); }
+.tbar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2ca865, #56df93); transition: width 220ms ease; }
+.tbar i.done { background: linear-gradient(90deg, #d89b26, #f5c953); }
 .tticks { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); opacity: .75; }
 .tticks span.hit { color: var(--good); opacity: 1; font-weight: 700; }
 .tprog-foot { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
 .kpi2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .kcard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; display: grid; gap: 2px; }
+.kcard.k-win { border-top: 2.5px solid var(--money); }
+.kcard.k-ante { border-top: 2.5px solid var(--chips); }
 .kcard .kl { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
 .kcard .kv-big { font-family: var(--display); font-weight: 700; font-size: 28px; line-height: 1.08; font-variant-numeric: tabular-nums; color: var(--ink); }
 .kcard .kv-big.gold { color: var(--money); }
-.kcard .kv-big.chips { color: #79b8ff; }
+.kcard .kv-big.chips { color: #6eb3ff; }
 .kcard .kv-big.good { color: var(--good); }
 .kcard .kd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .kcard .kd.up { color: var(--good); font-weight: 600; }
@@ -188,7 +190,16 @@ header .spacer { flex: 1; }
 .chartcard-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .chartcard-h b { font-family: var(--display); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
 .chartcard-h small { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
-.chartcard svg.pchart { display: block; width: 100%; height: 186px; }
+.chartwrap { position: relative; width: 100%; }
+.chartwrap svg.pchart { display: block; width: 100%; height: 186px; cursor: crosshair; }
+.ctip { position: absolute; z-index: 12; pointer-events: none; background: rgba(13,18,27,.95); color: var(--ink);
+  border: 1px solid rgba(255,255,255,.18); border-radius: 8px; padding: 6px 9px; font-family: var(--mono);
+  font-size: 11px; line-height: 1.45; white-space: nowrap; box-shadow: 0 8px 20px rgba(0,0,0,.55); display: none; }
+.ctip .ct-u { color: var(--muted); font-weight: 700; margin-bottom: 2px; display: block; }
+.ctip .ct-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ctip .ct-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+.ctip .ct-d { margin-top: 2px; padding-top: 2px; border-top: 1px solid rgba(255,255,255,.1); font-weight: 700; }
+.ctip .ct-d.up { color: var(--good); } .ctip .ct-d.dn { color: #ff7e75; }
 .diag-details { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12px; color: var(--muted); }
 .diag-details summary { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; list-style: none; font-weight: 600; color: var(--ink); }
 .diag-details summary::-webkit-details-marker { display: none; }
@@ -1175,11 +1186,11 @@ function renderTraining() {
   const ticks = targetU === 300 ? [0, 100, 200, 300] : [0, 100, 200, 300, 400, 500, 600];
   h += `<div class="tprog${cur.active ? ' live' : ''}">` +
     `<div class="tprog-top"><b>${esc(cur.name)} · u${curU} / ${targetU}</b><span>${progPct.toFixed(curU < targetU ? 1 : 0)}%</span></div>` +
-    `<div class="tbar"><i class="${cur.active ? '' : 'gold'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
+    `<div class="tbar"><i class="${cur.active ? '' : 'done'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
     `<div class="tticks">${ticks.map(t => `<span class="${curU >= t ? 'hit' : ''}">u${t}</span>`).join('')}</div>` +
     `<div class="tprog-foot"><span>${footLeft}</span><span>${footRight}</span></div></div>`;
 
-  // 3. Two big primary KPIs: Win Rate + Mean Final Ante (with clear delta vs reference run)
+  // 3. Two big primary KPIs: Win Rate (GOLD) + Mean Final Ante (BLUE) — strict semantic color match with charts below
   const refAtU = refRun ? refRun.series.filter(p => (p.u || 0) <= curU).slice(-1)[0] : null;
   const liveWin = l.recent_win_rate != null ? l.recent_win_rate : (ser.length ? ser[ser.length - 1].win : null);
   const showWin = (!cur.active && lastEv) ? lastEv.win_rate : liveWin;
@@ -1202,14 +1213,17 @@ function renderTraining() {
     anteCls = da >= 0 ? ' up' : ' dn';
   }
   h += `<div class="kpi2">` +
-    `<div class="kcard"><span class="kl">${winLabel}</span>` +
-    `<span class="kv-big ${!cur.active && lastEv ? 'gold' : 'good'}">${showWin != null ? pct(showWin, showWin < 0.1 ? 2 : 1) : '—'}</span>` +
+    `<div class="kcard k-win"><span class="kl">${winLabel}</span>` +
+    `<span class="kv-big gold">${showWin != null ? pct(showWin, showWin < 0.1 ? 2 : 1) : '—'}</span>` +
     `<span class="kd${winCls}">${winSub}</span></div>` +
-    `<div class="kcard"><span class="kl">Mean final ante</span>` +
+    `<div class="kcard k-ante"><span class="kl">Mean final ante</span>` +
     `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
     `<span class="kd${anteCls}">${anteSub}</span></div></div>`;
 
-  // 4. FULL-WIDTH Chart 1: Mean Final Ante Progression (Ante 1 -> Win)
+  // Store chart hover metadata on S._tcharts so pointermove snaps smoothly with crosshair + tooltip
+  const tcharts = {};
+
+  // 4. FULL-WIDTH Chart 1: Mean Final Ante Progression (BLUE, matching Mean Final Ante KPI)
   if (ser.length >= 2) {
     const curPts = ser.filter(p => p.ante != null);
     const maxU = Math.max(10, curPts[curPts.length - 1].u || curPts.length);
@@ -1220,7 +1234,7 @@ function renderTraining() {
     const X = u => L + (W - L - R) * (u / maxU);
     const Y = a => T + (H - T - B) * (1 - Math.max(0, Math.min(1, (a - 1) / (hiA - 1))));
     let ag = `<defs><linearGradient id="agFill" x1="0" y1="0" x2="0" y2="1">` +
-      `<stop offset="0%" stop-color="#42c77d" stop-opacity="0.28"/><stop offset="100%" stop-color="#42c77d" stop-opacity="0.02"/></linearGradient></defs>`;
+      `<stop offset="0%" stop-color="#5aa8ff" stop-opacity="0.30"/><stop offset="100%" stop-color="#5aa8ff" stop-opacity="0.02"/></linearGradient></defs>`;
     for (let a = 1; a <= hiA; a += (hiA > 6 ? 2 : 1)) {
       ag += `<line x1="${L}" x2="${W - R}" y1="${Y(a).toFixed(1)}" y2="${Y(a).toFixed(1)}" stroke="var(--chart-grid)"/>` +
         `<text x="${L - 6}" y="${(Y(a) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${a === 9 ? 'Win' : 'A' + a}</text>`;
@@ -1229,23 +1243,27 @@ function renderTraining() {
       ag += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
     if (refPts.length >= 2) {
-      ag += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.8"/>`;
+      ag += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.82"/>`;
     }
     const linePts = curPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ');
     const areaPts = `${X(curPts[0].u).toFixed(1)},${Y(1).toFixed(1)} ${linePts} ${X(curPts[curPts.length - 1].u).toFixed(1)},${Y(1).toFixed(1)}`;
     ag += `<polygon points="${areaPts}" fill="url(#agFill)"/>`;
-    ag += `<polyline points="${linePts}" fill="none" stroke="var(--good)" stroke-width="3" stroke-linejoin="round"/>`;
+    ag += `<polyline points="${linePts}" fill="none" stroke="#5aa8ff" stroke-width="3" stroke-linejoin="round"/>`;
     const lastP = curPts[curPts.length - 1];
-    ag += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.ante).toFixed(1)}" r="4.5" fill="var(--good)" stroke="var(--panel)" stroke-width="1.8"/>`;
+    ag += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.ante).toFixed(1)}" r="4.5" fill="#5aa8ff" stroke="var(--panel)" stroke-width="1.8"/>`;
+    ag += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/>` +
+      `<circle class="ch-ref" r="4" fill="#8a9ab5" stroke="var(--panel)" stroke-width="1.5" style="display:none"/>` +
+      `<circle class="ch-cur" r="5" fill="#5aa8ff" stroke="#fff" stroke-width="1.8"/></g>`;
     const refLast = refPts.length ? refPts[refPts.length - 1] : null;
+    tcharts.ante = { kind: 'ante', W, H, L, R, T, B, maxU, hiA, curName: cur.name, refName: refRun ? refRun.name : null, curPts, refPts, col: '#5aa8ff' };
     h += `<div class="chartcard"><div class="chartcard-h"><b>Ante progression</b><small>u1–u${maxU}</small></div>` +
-      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${ag}</svg>` +
-      `<div class="ppo-leg"><span><i style="background:var(--good)"></i>${esc(cur.name)}: A${lastP.ante.toFixed(2)}</span>` +
+      `<div class="chartwrap" data-tchart="ante"><svg class="pchart" viewBox="0 0 ${W} ${H}">${ag}</svg><div class="ctip"></div></div>` +
+      `<div class="ppo-leg"><span><i style="background:#5aa8ff"></i>${esc(cur.name)}: A${lastP.ante.toFixed(2)}</span>` +
       (refLast ? `<span><i style="background:#8a9ab5"></i>${esc(refRun.name)} @ u${refLast.u}: A${refLast.ante.toFixed(2)}</span>` : '') +
       `</div></div>`;
   }
 
-  // 5. FULL-WIDTH Chart 2: Win Rate Progression (Live training curve OR 10k Eval across runs)
+  // 5. FULL-WIDTH Chart 2: Win Rate Progression (GOLD, matching Win Rate KPI)
   const withEvals = runs.filter(r => (r.evals || []).length > 0);
   const winMode = S.ppoWinMode || (cur.active && !evals.length ? 'live' : 'eval');
   const winToggle = `<div class="seg"><button data-ppowin="live" class="${winMode === 'live' ? 'on' : ''}">Live</button>` +
@@ -1271,7 +1289,7 @@ function renderTraining() {
       wg += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
     if (refPts.length >= 2) {
-      wg += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.win || 0).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.8"/>`;
+      wg += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.win || 0).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.82"/>`;
     }
     if (curPts.length >= 2) {
       const linePts = curPts.map(p => `${X(p.u).toFixed(1)},${Y(p.win || 0).toFixed(1)}`).join(' ');
@@ -1281,10 +1299,14 @@ function renderTraining() {
       const lastP = curPts[curPts.length - 1];
       wg += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.win || 0).toFixed(1)}" r="4.5" fill="var(--money)" stroke="var(--panel)" stroke-width="1.8"/>`;
     }
+    wg += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/>` +
+      `<circle class="ch-ref" r="4" fill="#8a9ab5" stroke="var(--panel)" stroke-width="1.5" style="display:none"/>` +
+      `<circle class="ch-cur" r="5" fill="#f2bc42" stroke="#fff" stroke-width="1.8"/></g>`;
     const lastW = curPts.length ? curPts[curPts.length - 1] : null;
     const refW = refPts.length ? refPts[refPts.length - 1] : null;
+    tcharts.win = { kind: 'win', W, H, L, R, T, B, maxU, topW, curName: cur.name, refName: refRun ? refRun.name : null, curPts, refPts, col: '#f2bc42' };
     h += `<div class="chartcard"><div class="chartcard-h"><b>Win rate</b>${winToggle}</div>` +
-      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${wg}</svg>` +
+      `<div class="chartwrap" data-tchart="win"><svg class="pchart" viewBox="0 0 ${W} ${H}">${wg}</svg><div class="ctip"></div></div>` +
       `<div class="ppo-leg">` +
       (lastW ? `<span><i style="background:var(--money)"></i>${esc(cur.name)}: ${pct(lastW.win, 2)}</span>` : '') +
       (refW ? `<span><i style="background:#8a9ab5"></i>${esc(refRun.name)} @ u${refW.u}: ${pct(refW.win, 2)}</span>` : '') +
@@ -1306,21 +1328,26 @@ function renderTraining() {
     [0, Math.round(maxU / 2), maxU].forEach(u => {
       g += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
-    const leg = [];
+    const leg = [], evalSeries = [];
     withEvals.slice(0, 6).forEach((r, idx) => {
-      const col = PPO_COLORS[idx % PPO_COLORS.length], hi = r.name === cur.name || (cur.active && r.name === 'smoke-5');
+      const col = r.name === cur.name || (cur.active && r.name === 'smoke-5') ? '#f2bc42' : PPO_COLORS[(idx + 1) % PPO_COLORS.length];
+      const hi = r.name === cur.name || (cur.active && r.name === 'smoke-5');
       const pts = r.evals.map(e => `${X(e.updates).toFixed(1)},${Y(e.win_rate || 0).toFixed(1)}`).join(' ');
       g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 3 : 1.8}" opacity="${hi ? 1 : 0.72}" stroke-linejoin="round"/>`;
       r.evals.forEach(e => {
-        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}">` +
-          `<title>${esc(r.name)} u${e.updates}: ${pct(e.win_rate, 2)} won · ante ${(e.mean_ante || 0).toFixed(2)}</title></circle>`;
+        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}"/>`;
       });
       const last = r.evals[r.evals.length - 1];
       leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 1)}</span>`);
+      evalSeries.push({ name: r.name, col, evals: r.evals });
     });
+    g += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/></g>`;
+    tcharts.eval = { kind: 'eval', W, H, L, R, T, B, maxU, topW, evalSeries };
     h += `<div class="chartcard"><div class="chartcard-h"><b>Win rate (10k eval)</b>${winToggle}</div>` +
-      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ppo-leg">${leg.join('')}</div></div>`;
+      `<div class="chartwrap" data-tchart="eval"><svg class="pchart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ctip"></div></div>` +
+      `<div class="ppo-leg">${leg.join('')}</div></div>`;
   }
+  S._tcharts = tcharts;
 
   // 6. Collapsible Diagnostics & Live Log (superfluous RL internals hidden unless opened)
   const klNow = l.kl ?? 0;
@@ -1852,6 +1879,83 @@ $('lpane-train').addEventListener('click', e => {
   if (wb) { S.ppoWinMode = wb.dataset.ppowin; renderTraining(); return; }
   const sum = e.target.closest('.diag-details > summary');
   if (sum) { S.diagOpen = !sum.parentElement.open; }
+});
+$('lpane-train').addEventListener('pointermove', e => {
+  const wrap = e.target.closest('.chartwrap[data-tchart]');
+  if (!wrap || !S._tcharts) return;
+  const cfg = S._tcharts[wrap.dataset.tchart];
+  const svg = wrap.querySelector('svg.pchart'), tip = wrap.querySelector('.ctip'), ov = wrap.querySelector('.ch-ov');
+  if (!cfg || !svg || !tip || !ov) return;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width) return;
+  const sx = ((e.clientX - rect.left) / rect.width) * cfg.W;
+  const frac = Math.max(0, Math.min(1, (sx - cfg.L) / (cfg.W - cfg.L - cfg.R)));
+  const targetU = frac * cfg.maxU;
+  const X = u => cfg.L + (cfg.W - cfg.L - cfg.R) * (u / cfg.maxU);
+  const nearest = (arr, key) => {
+    let best = null, bd = Infinity;
+    for (const p of arr) { const d = Math.abs((p[key] || 0) - targetU); if (d < bd) { bd = d; best = p; } }
+    return best;
+  };
+  let html = '', snapX = sx, snapY = cfg.H * 0.35;
+  if (cfg.kind === 'ante' || cfg.kind === 'win') {
+    const p = nearest(cfg.curPts, 'u');
+    if (!p) return;
+    const rp = cfg.refPts && cfg.refPts.length ? nearest(cfg.refPts, 'u') : null;
+    const isAnte = cfg.kind === 'ante';
+    const val = isAnte ? p.ante : (p.win || 0);
+    const rval = rp ? (isAnte ? rp.ante : (rp.win || 0)) : null;
+    const Y = isAnte
+      ? (a => cfg.T + (cfg.H - cfg.T - cfg.B) * (1 - Math.max(0, Math.min(1, (a - 1) / (cfg.hiA - 1)))))
+      : (v => cfg.T + (cfg.H - cfg.T - cfg.B) * (1 - Math.max(0, Math.min(1, v / cfg.topW))));
+    snapX = X(p.u); snapY = Y(val);
+    ov.style.display = '';
+    const ln = ov.querySelector('.ch-line'), cc = ov.querySelector('.ch-cur'), rc = ov.querySelector('.ch-ref');
+    ln.setAttribute('x1', snapX.toFixed(1)); ln.setAttribute('x2', snapX.toFixed(1));
+    cc.setAttribute('cx', snapX.toFixed(1)); cc.setAttribute('cy', snapY.toFixed(1));
+    if (rp && rval != null) {
+      rc.style.display = ''; rc.setAttribute('cx', X(rp.u).toFixed(1)); rc.setAttribute('cy', Y(rval).toFixed(1));
+    } else { rc.style.display = 'none'; }
+    const fmtV = v => isAnte ? `Ante ${v.toFixed(2)}` : pct(v, 2);
+    html = `<span class="ct-u">Update u${p.u}</span>` +
+      `<div class="ct-row"><span><i class="ct-dot" style="background:${cfg.col}"></i>${esc(cfg.curName)}</span><b>${fmtV(val)}</b></div>`;
+    if (rp && rval != null) {
+      const diff = isAnte ? (val - rval) : (val - rval) * 100;
+      const dStr = isAnte ? `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} ante` : `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} pts`;
+      html += `<div class="ct-row"><span><i class="ct-dot" style="background:#8a9ab5"></i>${esc(cfg.refName)} @ u${rp.u}</span><span>${fmtV(rval)}</span></div>` +
+        `<div class="ct-d ${diff >= 0 ? 'up' : 'dn'}">${dStr} vs ${esc(cfg.refName)}</div>`;
+    }
+  } else if (cfg.kind === 'eval') {
+    const allU = [...new Set(cfg.evalSeries.flatMap(s => s.evals.map(ev => ev.updates)))].sort((a, b) => a - b);
+    if (!allU.length) return;
+    let bestU = allU[0], bd = Infinity;
+    for (const u of allU) { const d = Math.abs(u - targetU); if (d < bd) { bd = d; bestU = u; } }
+    snapX = X(bestU);
+    ov.style.display = '';
+    const ln = ov.querySelector('.ch-line');
+    ln.setAttribute('x1', snapX.toFixed(1)); ln.setAttribute('x2', snapX.toFixed(1));
+    html = `<span class="ct-u">Eval checkpoint u${bestU}</span>` + cfg.evalSeries.map(s => {
+      const ev = s.evals.find(x => x.updates === bestU);
+      if (!ev) return '';
+      return `<div class="ct-row"><span><i class="ct-dot" style="background:${s.col}"></i>${esc(s.name)}</span><b>${pct(ev.win_rate, 2)} · A${(ev.mean_ante || 0).toFixed(2)}</b></div>`;
+    }).join('');
+  }
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  const px = (snapX / cfg.W) * rect.width;
+  const py = (snapY / cfg.H) * rect.height;
+  const tw = tip.offsetWidth || 150, th = tip.offsetHeight || 54;
+  const left = Math.max(4, Math.min(rect.width - tw - 4, px > rect.width * 0.56 ? px - tw - 10 : px + 10));
+  const top = Math.max(4, Math.min(rect.height - th - 4, py - th * 0.5));
+  tip.style.left = left.toFixed(0) + 'px';
+  tip.style.top = top.toFixed(0) + 'px';
+});
+$('lpane-train').addEventListener('pointerout', e => {
+  const wrap = e.target.closest('.chartwrap[data-tchart]');
+  if (!wrap || (e.relatedTarget && wrap.contains(e.relatedTarget))) return;
+  const tip = wrap.querySelector('.ctip'), ov = wrap.querySelector('.ch-ov');
+  if (tip) tip.style.display = 'none';
+  if (ov) ov.style.display = 'none';
 });
 $('lpane-miles').addEventListener('click', e => { const b = e.target.closest('[data-mm]'); if (b) { S.milesMode = b.dataset.mm; renderMilestones(); } });
 $('lpane-miles').addEventListener('change', e => { if (e.target.id === 'mstake') { S.milesStake = +e.target.value; renderMilestones(); } });
