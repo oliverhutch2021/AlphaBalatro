@@ -982,6 +982,17 @@ def imitate(a) -> dict:
     history = []
     best = (math.inf, None)
     step = 0
+    total_steps = a.epochs * per_epoch
+    im_dir = Path(a.out).with_suffix("")
+    im_log = im_dir / "imitate_log.jsonl"
+    im_dir.mkdir(parents=True, exist_ok=True)
+    with open(im_log, "w") as fh:
+        fh.write(json.dumps({
+            "event": "meta", "total_steps": total_steps, "total_epochs": a.epochs,
+            "weights": sum(p.numel() for p in model.parameters()),
+            "train_moves": len(train_rows), "judge_moves": len(judge_rows),
+            "batch": a.batch, "micro": micro, "win_weight": win_weight,
+        }) + "\n")
     for epoch in range(a.epochs):
         t_ep = time.time()
         perm = tr[torch.randperm(len(tr), generator=gen).to(store_dev)]
@@ -1023,12 +1034,21 @@ def imitate(a) -> dict:
             seen += bn
             if step % a.report_every == 0:
                 rate = seen / max(time.time() - t_ep, 1e-6)
-                print(f"  ep {epoch + 1} step {step}/{a.epochs * per_epoch}: loss {run_loss / seen:.4f} "
+                avg_l = run_loss / seen
+                print(f"  ep {epoch + 1} step {step}/{total_steps}: loss {avg_l:.4f} "
                       f"({rate:,.0f} moves/s)", flush=True)
+                with open(im_log, "a") as fh:
+                    fh.write(json.dumps({
+                        "event": "step", "epoch": epoch + 1, "step": step, "total_steps": total_steps,
+                        "loss": round(avg_l, 5), "moves_per_s": round(rate, 1),
+                    }) + "\n")
         jl, acc, kacc, pm, dm = judge()
-        history.append({"epoch": epoch + 1, "train_loss": round(run_loss / max(seen, 1), 5),
-                        "judge_nll": round(jl, 5), "same_move": round(acc, 4), "same_kind": round(kacc, 4),
-                        "play_cand_match": round(pm, 4), "discard_cand_match": round(dm, 4)})
+        ep_row = {"epoch": epoch + 1, "train_loss": round(run_loss / max(seen, 1), 5),
+                  "judge_nll": round(jl, 5), "same_move": round(acc, 4), "same_kind": round(kacc, 4),
+                  "play_cand_match": round(pm, 4), "discard_cand_match": round(dm, 4)}
+        history.append(ep_row)
+        with open(im_log, "a") as fh:
+            fh.write(json.dumps({"event": "epoch", **ep_row, "seconds": round(time.time() - t_ep, 1)}) + "\n")
         print(f"epoch {epoch + 1}: judged -log p {jl:.4f}, same move {acc:.1%} (kind {kacc:.1%}), "
               f"cand match play={pm:.1%}/disc={dm:.1%} ({time.time() - t_ep:.0f}s)", flush=True)
         if jl < best[0]:

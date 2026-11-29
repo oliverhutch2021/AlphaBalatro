@@ -1158,20 +1158,116 @@ function renderTraining() {
   }
   const cur = runs.find(r => r.name === S.ppoRun) || runs[0];
   S.ppoRun = cur.name;
-  const l = cur.latest || {};
-  const ser = cur.series || [];
-  const evals = cur.evals || [];
-  const lastEv = evals.length ? evals[evals.length - 1] : null;
-  const refRun = runs.find(r => r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
-  const targetU = (cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300 : 600;
-  const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
-  const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
-  const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
 
   // 1. Run selector pills
   let h = `<div class="run-pills">` + runs.map(r =>
     `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
     `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}</button>`).join('') + `</div>`;
+
+  // Imitation warm-start view (when an imitation run is selected)
+  if (cur.kind === 'imitate') {
+    const l = cur.latest || {};
+    const ser = cur.series || [];
+    const eps = cur.epochs || [];
+    const curStep = l.step || 0;
+    const totSteps = Math.max(curStep, l.total_steps || 1);
+    const curEp = l.epoch || 1;
+    const totEp = l.total_epochs || Math.max(4, eps.length);
+    const progPct = Math.min(100, Math.max(0, (curStep / totSteps) * 100));
+    const mps = l.moves_per_s || 0;
+    const batch = l.batch || 1024;
+    const remMin = (cur.active && mps > 0 && curStep < totSteps)
+      ? (((totSteps - curStep) * batch) / mps) / 60 : null;
+    const footLeft = cur.active
+      ? `${mps ? num(Math.round(mps)) + ' moves/s' : 'warming up'}${l.weights ? ' · ' + (l.weights / 1e6).toFixed(1) + 'M w' : ''}`
+      : `Finished ${eps.length} epoch${eps.length === 1 ? '' : 's'}`;
+    const footRight = cur.active
+      ? (remMin != null ? `~${remMin.toFixed(0)} min left · Ep ${curEp}/${totEp}` : `Ep ${curEp}/${totEp}`)
+      : (l.train_moves ? `${(l.train_moves / 1e6).toFixed(2)}M moves` : 'Completed');
+    const ticks = Array.from({ length: totEp + 1 }, (_, i) => i);
+    h += `<div class="tprog${cur.active ? ' live' : ''}">` +
+      `<div class="tprog-top"><b>${esc(cur.name)} · Ep ${curEp}/${totEp} (${num(curStep)} / ${num(totSteps)})</b><span>${progPct.toFixed(curStep < totSteps ? 1 : 0)}%</span></div>` +
+      `<div class="tbar"><i class="${cur.active ? '' : 'done'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
+      `<div class="tticks">${ticks.map(i => `<span class="${curStep >= Math.round((totSteps * i) / totEp) ? 'hit' : ''}">${i === 0 ? 'Start' : 'Ep ' + i}</span>`).join('')}</div>` +
+      `<div class="tprog-foot"><span>${footLeft}</span><span>${footRight}</span></div></div>`;
+
+    const moveMatch = l.same_move;
+    const kindMatch = l.same_kind;
+    const nll = l.judge_nll;
+    const curLoss = l.loss;
+    h += `<div class="kpi2">` +
+      `<div class="kcard k-win"><span class="kl">Held-out move match</span>` +
+      `<span class="kv-big gold">${moveMatch != null ? pct(moveMatch, 1) : '—'}</span>` +
+      `<span class="kd">${kindMatch != null ? `Action kind ${pct(kindMatch, 1)} exact` : 'waiting for Ep 1 eval'}</span></div>` +
+      `<div class="kcard k-ante"><span class="kl">${nll != null ? 'Held-out NLL' : 'Live train loss'}</span>` +
+      `<span class="kv-big chips">${nll != null ? nll.toFixed(3) : (curLoss != null ? curLoss.toFixed(3) : '—')}</span>` +
+      `<span class="kd">${curLoss != null ? `live train loss ${curLoss.toFixed(3)}` : 'lower is better'}</span></div></div>`;
+
+    const tcharts = {};
+    if (ser.length >= 2) {
+      const pts = ser.filter(p => p.loss != null);
+      const maxS = Math.max(totSteps, pts[pts.length - 1].step || 1);
+      const ys = pts.map(p => p.loss);
+      const loY = Math.max(0, Math.floor((Math.min(...ys) - 0.1) * 10) / 10);
+      const hiY = Math.ceil((Math.max(...ys) + 0.1) * 10) / 10;
+      const W = 400, H = 186, L = 36, R = 14, T = 14, B = 24;
+      const X = s => L + (W - L - R) * (s / maxS);
+      const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, (v - loY) / Math.max(hiY - loY, 0.1))));
+      let lg = `<defs><linearGradient id="imFill" x1="0" y1="0" x2="0" y2="1">` +
+        `<stop offset="0%" stop-color="#5aa8ff" stop-opacity="0.30"/><stop offset="100%" stop-color="#5aa8ff" stop-opacity="0.02"/></linearGradient></defs>`;
+      for (let i = 0; i <= 4; i++) {
+        const v = loY + (hiY - loY) * (i / 4);
+        lg += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
+          `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${v.toFixed(1)}</text>`;
+      }
+      for (let e = 1; e <= totEp; e++) {
+        const sx = (totSteps * e) / totEp;
+        lg += `<line x1="${X(sx).toFixed(1)}" x2="${X(sx).toFixed(1)}" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.08)" stroke-dasharray="3 3"/>` +
+          `<text x="${X(sx).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">Ep${e}</text>`;
+      }
+      const lpts = pts.map(p => `${X(p.step).toFixed(1)},${Y(p.loss).toFixed(1)}`).join(' ');
+      const apts = `${X(pts[0].step).toFixed(1)},${Y(loY).toFixed(1)} ${lpts} ${X(pts[pts.length - 1].step).toFixed(1)},${Y(loY).toFixed(1)}`;
+      lg += `<polygon points="${apts}" fill="url(#imFill)"/>`;
+      lg += `<polyline points="${lpts}" fill="none" stroke="#5aa8ff" stroke-width="3" stroke-linejoin="round"/>`;
+      const lp = pts[pts.length - 1];
+      lg += `<circle cx="${X(lp.step).toFixed(1)}" cy="${Y(lp.loss).toFixed(1)}" r="4.5" fill="#5aa8ff" stroke="var(--panel)" stroke-width="1.8"/>`;
+      lg += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/>` +
+        `<circle class="ch-cur" r="5" fill="#5aa8ff" stroke="#fff" stroke-width="1.8"/></g>`;
+      tcharts.imloss = { kind: 'imloss', W, H, L, R, T, B, maxS, loY, hiY, curName: cur.name, pts, col: '#5aa8ff' };
+      h += `<div class="chartcard"><div class="chartcard-h"><b>Training loss</b><small>${num(lp.step)} / ${num(totSteps)} steps</small></div>` +
+        `<div class="chartwrap" data-tchart="imloss"><svg class="pchart" viewBox="0 0 ${W} ${H}">${lg}</svg><div class="ctip"></div></div>` +
+        `<div class="ppo-leg"><span><i style="background:#5aa8ff"></i>Loss: ${lp.loss.toFixed(3)}</span>` +
+        (mps ? `<span><i style="background:#38c18b"></i>${num(Math.round(mps))} moves/s</span>` : '') +
+        `</div></div>`;
+    }
+
+    if (eps.length) {
+      h += `<div class="chartcard"><div class="chartcard-h"><b>Held-out champion accuracy</b><small>${l.judge_moves ? num(l.judge_moves) + ' moves' : ''}</small></div>` +
+        `<div class="kv">` + eps.map(ep =>
+          `<b>Epoch ${ep.epoch}</b><span>NLL ${ep.judge_nll != null ? ep.judge_nll.toFixed(4) : '—'} · Move ${ep.same_move != null ? pct(ep.same_move, 1) : '—'} · Kind ${ep.same_kind != null ? pct(ep.same_kind, 1) : '—'}</span>`
+        ).join('') + `</div></div>`;
+    }
+
+    S._tcharts = tcharts;
+    const log = cur.log || [];
+    if (log.length) {
+      h += `<details class="diag-details"${S.diagOpen ? ' open' : ''}><summary><span>Raw log</span><span class="hbadge ok">${cur.active ? 'Live' : 'Done'}</span></summary><div class="diag-body"><pre class="log">${esc(log.join('\n'))}</pre></div></details>`;
+    }
+    setHTML(el, h);
+    return;
+  }
+
+  const l = cur.latest || {};
+  const ser = cur.series || [];
+  const evals = cur.evals || [];
+  const lastEv = evals.length ? evals[evals.length - 1] : null;
+  const refRun = runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6') && (r.series || []).length >= 2)
+    || runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
+  const targetU = (cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
+    : (cur.name.startsWith('ppo-') ? 1000 : (cur.name.startsWith('cloud-') ? 3000 : 600));
+  const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
+  const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
+  const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
 
   // 2. Clear Progress Bar card
   const elapsedH = l.seconds != null ? (l.seconds / 3600) : null;
@@ -1183,7 +1279,9 @@ function renderTraining() {
   const footRight = cur.active
     ? (etaH != null ? `~${etaH.toFixed(1)}h left · next eval u${nextEvalU}` : `next eval u${nextEvalU}`)
     : `${evals.length} eval checkpoint${evals.length === 1 ? '' : 's'}`;
-  const ticks = targetU === 300 ? [0, 100, 200, 300] : [0, 100, 200, 300, 400, 500, 600];
+  const ticks = targetU === 300 ? [0, 100, 200, 300]
+    : (targetU === 1000 ? [0, 200, 400, 600, 800, 1000]
+    : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000] : [0, 100, 200, 300, 400, 500, 600]));
   h += `<div class="tprog${cur.active ? ' live' : ''}">` +
     `<div class="tprog-top"><b>${esc(cur.name)} · u${curU} / ${targetU}</b><span>${progPct.toFixed(curU < targetU ? 1 : 0)}%</span></div>` +
     `<div class="tbar"><i class="${cur.active ? '' : 'done'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
@@ -1925,6 +2023,22 @@ $('lpane-train').addEventListener('pointermove', e => {
       html += `<div class="ct-row"><span><i class="ct-dot" style="background:#8a9ab5"></i>${esc(cfg.refName)} @ u${rp.u}</span><span>${fmtV(rval)}</span></div>` +
         `<div class="ct-d ${diff >= 0 ? 'up' : 'dn'}">${dStr} vs ${esc(cfg.refName)}</div>`;
     }
+  } else if (cfg.kind === 'imloss') {
+    const pts = cfg.pts;
+    if (!pts || !pts.length) return;
+    const tStep = Math.max(0, Math.min(cfg.maxS, frac * cfg.maxS));
+    let p = pts[0], bd = Infinity;
+    for (const q of pts) { const d = Math.abs(q.step - tStep); if (d < bd) { bd = d; p = q; } }
+    const Xs = s => cfg.L + (cfg.W - cfg.L - cfg.R) * (s / cfg.maxS);
+    const Ys = v => cfg.T + (cfg.H - cfg.T - cfg.B) * (1 - Math.max(0, Math.min(1, (v - cfg.loY) / Math.max(cfg.hiY - cfg.loY, 0.1))));
+    snapX = Xs(p.step); snapY = Ys(p.loss);
+    ov.style.display = '';
+    const ln = ov.querySelector('.ch-line'), cc = ov.querySelector('.ch-cur');
+    ln.setAttribute('x1', snapX.toFixed(1)); ln.setAttribute('x2', snapX.toFixed(1));
+    cc.setAttribute('cx', snapX.toFixed(1)); cc.setAttribute('cy', snapY.toFixed(1));
+    html = `<span class="ct-u">Epoch ${p.epoch} · step ${num(p.step)}</span>` +
+      `<div class="ct-row"><span><i class="ct-dot" style="background:${cfg.col}"></i>Loss</span><b>${p.loss.toFixed(4)}</b></div>` +
+      (p.moves_per_s ? `<div class="ct-row"><span>Speed</span><span>${num(Math.round(p.moves_per_s))} moves/s</span></div>` : '');
   } else if (cfg.kind === 'eval') {
     const allU = [...new Set(cfg.evalSeries.flatMap(s => s.evals.map(ev => ev.updates)))].sort((a, b) => a - b);
     if (!allU.length) return;

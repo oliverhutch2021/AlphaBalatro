@@ -238,11 +238,74 @@ def _process_references_dir(cmdlines: list[list[str]], run_dir: Path) -> bool:
             norm = arg.rstrip("/").replace("\\", "/")
             if not norm:
                 continue
-            if norm == resolved or norm.endswith(suffix):
+            if norm == resolved or norm.endswith((suffix, f"{suffix}.pt")):
                 return True
             if norm == name and i > 0 and argv[i - 1] in ("--dir", "-d"):
                 return True
     return False
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_imitate(rows: list[dict]) -> dict | None:
+    if not rows:
+        return None
+    meta: dict[str, Any] = {}
+    steps: list[dict] = []
+    epochs: list[dict] = []
+    for r in rows:
+        ev = r.get("event")
+        if ev == "meta":
+            meta.update(r)
+        elif ev == "step":
+            steps.append({
+                "step": int(r.get("step", 0)),
+                "epoch": int(r.get("epoch", 1)),
+                "loss": _opt_float(r.get("loss")),
+                "moves_per_s": _opt_float(r.get("moves_per_s")),
+            })
+        elif ev == "epoch":
+            epochs.append({
+                "epoch": int(r.get("epoch", 0)),
+                "judge_nll": _opt_float(r.get("judge_nll")),
+                "same_move": _opt_float(r.get("same_move")),
+                "same_kind": _opt_float(r.get("same_kind")),
+                "play_cand_match": _opt_float(r.get("play_cand_match")),
+                "discard_cand_match": _opt_float(r.get("discard_cand_match")),
+                "seconds": _opt_float(r.get("seconds")),
+            })
+    last_s = steps[-1] if steps else {}
+    last_e = epochs[-1] if epochs else {}
+    total_steps = int(meta.get("total_steps") or last_s.get("total_steps") or 0)
+    total_epochs = int(meta.get("total_epochs") or 0)
+    cur_step = int(last_s.get("step") or 0)
+    cur_epoch = int(last_s.get("epoch") or last_e.get("epoch") or 1)
+    if last_e and last_e.get("epoch", 0) >= cur_epoch and total_epochs and last_e["epoch"] == total_epochs:
+        cur_step = max(cur_step, total_steps)
+    latest = {
+        "step": cur_step,
+        "total_steps": total_steps,
+        "epoch": cur_epoch,
+        "total_epochs": total_epochs,
+        "loss": last_s.get("loss"),
+        "moves_per_s": last_s.get("moves_per_s"),
+        "judge_nll": last_e.get("judge_nll"),
+        "same_move": last_e.get("same_move"),
+        "same_kind": last_e.get("same_kind"),
+        "weights": meta.get("weights"),
+        "train_moves": meta.get("train_moves"),
+        "judge_moves": meta.get("judge_moves"),
+        "batch": meta.get("batch"),
+        "micro": meta.get("micro"),
+    }
+    return {"latest": latest, "series": steps, "epochs": epochs}
 
 
 class PolicyRuns:
@@ -268,6 +331,8 @@ class PolicyRuns:
         rows = _read_jsonl(path)
         if kind == "train":
             parsed = (_extract_latest(rows), _extract_series(rows))
+        elif kind == "imitate":
+            parsed = _extract_imitate(rows)
         else:
             parsed = [_extract_eval(r) for r in rows]
         self._file_cache[path] = (sig[0], sig[1], parsed)
@@ -296,14 +361,35 @@ class PolicyRuns:
             for d in subdirs:
                 tl = d / "train_log.jsonl"
                 ev = d / "evals.jsonl"
+                im = d / "imitate_log.jsonl"
                 tl_mtime, tl_parsed = self._read_cached_jsonl(tl, "train")
                 ev_mtime, ev_parsed = self._read_cached_jsonl(ev, "eval")
+                im_mtime, im_parsed = self._read_cached_jsonl(im, "imitate")
                 evals = ev_parsed if isinstance(ev_parsed, list) else []
                 win_map: dict[int, float] = {}
                 for e in evals:
                     if e.get("updates") is not None and e.get("win_rate") is not None:
                         win_map[int(e["updates"])] = float(e["win_rate"])
                 eval_wins[d.name] = win_map
+
+                if tl_mtime is None and ev_mtime is None and im_mtime is not None and im_parsed is not None:
+                    active = bool(
+                        (now - im_mtime) <= ACTIVE_WINDOW_S
+                        or _process_references_dir(cmdlines, d)
+                    )
+                    runs.append({
+                        "name": d.name,
+                        "kind": "imitate",
+                        "active": active,
+                        "updated": round(im_mtime, 3),
+                        "latest": im_parsed["latest"],
+                        "series": im_parsed["series"],
+                        "epochs": im_parsed["epochs"],
+                        "evals": [],
+                        "log": _tail_log(d / "imitate.log", 8),
+                    })
+                    run_order[d.name] = (0 if active else 1, -im_mtime, d.name)
+                    continue
 
                 if tl_mtime is None and ev_mtime is None:
                     continue
@@ -316,6 +402,7 @@ class PolicyRuns:
                 )
                 runs.append({
                     "name": d.name,
+                    "kind": "ppo",
                     "active": active,
                     "updated": round(updated, 3),
                     "latest": latest,
