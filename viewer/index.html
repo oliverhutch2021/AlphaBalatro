@@ -123,19 +123,20 @@ header .spacer { flex: 1; }
 .ppo-leg { display: flex; flex-wrap: wrap; gap: 4px 11px; font-size: 11.5px; color: var(--muted); }
 .ppo-leg span { display: inline-flex; align-items: center; gap: 5px; }
 .ppo-leg i { width: 11px; height: 3px; border-radius: 2px; display: inline-block; }
-.jlist { display: grid; gap: 7px; }
-.jrow { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px;
-  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--chips); font-size: 13px; }
-.jrow.r2 { border-left-color: var(--good); } .jrow.r3 { border-left-color: var(--mult); } .jrow.r4 { border-left-color: var(--purple); }
-.jrow .jinfo { flex: 1; min-width: 0; }
-.jrow .jn { font-weight: 700; display: block; line-height: 1.2; }
-.jrow .jmeta { font-size: 11px; color: var(--muted); }
-.jrow .jv { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: nowrap; text-align: right; }
-.jrow .jv .c { color: var(--chips); font-weight: 700; } .jrow .jv .m { color: var(--mult); font-weight: 700; } .jrow .jv .x { color: #ff6b5e; font-weight: 700; }
-.spr-j { width: 48px; height: 64px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
-.spr-c { width: 44px; height: 59px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
-.spr-v { width: 50px; height: 67px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
-.spr-t { width: 40px; height: 40px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+.jlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(106px, 1fr)); gap: 8px; }
+.jrow { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding: 8px 6px 7px;
+  border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); border-top: 3px solid var(--chips); font-size: 12px; }
+.jrow.r2 { border-top-color: var(--good); } .jrow.r3 { border-top-color: var(--mult); } .jrow.r4 { border-top-color: var(--purple); }
+.jrow .jinfo { width: 100%; min-width: 0; }
+.jrow .jn { font-weight: 700; font-size: 12px; display: block; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jrow .jmeta { font-size: 10.5px; color: var(--muted); display: block; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jrow .jv { font-family: var(--mono); font-size: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 1px; }
+.jrow .jv span { padding: 1px 6px; border-radius: 999px; background: rgba(0,0,0,.32); font-weight: 700; }
+.jrow .jv .c { color: var(--chips); } .jrow .jv .m { color: var(--mult); } .jrow .jv .x { color: #ff6b5e; }
+.spr-j { width: 74px; height: 99px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 3px 5px rgba(0,0,0,.55)); }
+.spr-c { width: 58px; height: 78px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 3px 5px rgba(0,0,0,.5)); }
+.spr-v { width: 62px; height: 83px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 3px 5px rgba(0,0,0,.5)); }
+.spr-t { width: 46px; height: 46px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
 .spr-m { width: 36px; height: 48px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
 .spr-p { width: 28px; height: 38px; flex: none; image-rendering: pixelated; vertical-align: middle; margin-right: 8px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
 .spr-s { width: 34px; height: 46px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
@@ -1498,11 +1499,11 @@ function renderLevels() {
       const jst = ART && (j.face_down ? layers([cell('b_red')]) : layers([cell(j.key, true), ...stickers, cell(j.key)]));
       const jIcon = jst ? `<span class="art spr-j${j.edition ? ' ed-' + j.edition : ''}${j.debuff ? ' debuff' : ''}" style="${jst}"></span>` : '';
       const vals = [j.chips && `<span class="c">+${num(j.chips)}</span>`, j.mult && `<span class="m">+${num(j.mult)}</span>`,
-        j.x_mult && j.x_mult !== 1 && `<span class="x">X${+j.x_mult.toFixed(2)}</span>`].filter(Boolean).join('<br>');
-      const meta = [j.edition && cap(j.edition.toLowerCase()), j.hand, j.eternal && 'Eternal', j.rental && 'Rental', j.debuff && 'Debuffed', j.sell != null && `sells $${j.sell}`].filter(Boolean).join(' · ');
+        j.x_mult && j.x_mult !== 1 && `<span class="x">X${+j.x_mult.toFixed(2)}</span>`].filter(Boolean).join('');
+      const meta = [j.edition && cap(j.edition.toLowerCase()), j.eternal && 'Eternal', j.rental && 'Rental', j.debuff && 'Debuffed', j.sell != null && `$${j.sell}`].filter(Boolean).join(' · ');
       const pop = regPop(jokerPop(j));
       return `<div class="jrow r${j.rarity || 1}"${pop}>${jIcon}<div class="jinfo"><span class="jn">${esc(j.face_down ? 'Face down' : j.name)}</span>` +
-        `${meta ? `<span class="jmeta">${esc(meta)}</span>` : ''}</div><span class="jv">${vals || ''}</span></div>`;
+        `${meta ? `<span class="jmeta">${esc(meta)}</span>` : ''}</div>${vals ? `<div class="jv">${vals}</div>` : ''}</div>`;
     }).join('') + `</div>`;
   } else bd += `<div class="empty">No jokers held yet.</div>`;
 
