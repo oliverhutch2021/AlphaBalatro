@@ -343,8 +343,9 @@ def load_policy_metrics() -> dict[str, Any]:
                 "ante8_win_pts": round(float(d20["by_ante"]["8"]["win_points"]), 2),
             }
 
-    # Smoke-5 total runs & eval speed
-    s5_summary = {
+    # Best neural run summary (automatically promotes smoke-6 over smoke-5 when it leads)
+    best_id = best_run["id"] if best_run else "smoke-5"
+    best_summary = {
         "updates": best_pt["u"],
         "win_rate": best_pt["won"],
         "win_ci": best_pt.get("ci", [28.64, 30.43]),
@@ -353,7 +354,7 @@ def load_policy_metrics() -> dict[str, Any]:
         "explained_win": best_pt.get("ev", [0.551, 0.915])[0],
         "explained_depth": best_pt.get("ev", [0.551, 0.915])[1],
         "eval_seconds": best_pt.get("eval_s", 131.5),
-        "best_run_id": best_run["id"] if best_run else "smoke-5",
+        "best_run_id": best_id,
         "training_runs": 2896938,
         "training_steps": 314572800,
         "training_hours": 15.8,
@@ -361,23 +362,23 @@ def load_policy_metrics() -> dict[str, Any]:
         "free_play_pct": 1.29,
         "free_discard_pct": 0.30,
     }
-    s5_rep = RESULTS_POLICY / "smoke-5.json"
-    if s5_rep.is_file():
-        d5 = json.loads(s5_rep.read_text(encoding="utf-8"))
-        s5_summary["training_runs"] = int(d5.get("runs", s5_summary["training_runs"]))
-        s5_summary["training_steps"] = int(d5.get("steps", s5_summary["training_steps"]))
-        s5_summary["training_hours"] = round(float(d5.get("seconds", 56838.7)) / 3600.0, 1)
-    if runs_by_id.get("smoke-5", {}).get("log"):
-        lg = runs_by_id["smoke-5"]["log"]
-        s5_summary["braked_updates"] = lg["braked_updates"]
+    best_rep = RESULTS_POLICY / f"{best_id}.json"
+    if best_rep.is_file():
+        db = json.loads(best_rep.read_text(encoding="utf-8"))
+        best_summary["training_runs"] = int(db.get("runs", best_summary["training_runs"]))
+        best_summary["training_steps"] = int(db.get("steps", best_summary["training_steps"]))
+        best_summary["training_hours"] = round(float(db.get("seconds", 56838.7)) / 3600.0, 1)
+    if runs_by_id.get(best_id, {}).get("log"):
+        lg = runs_by_id[best_id]["log"]
+        best_summary["braked_updates"] = lg["braked_updates"]
         if lg.get("free_play_pct") is not None:
-            s5_summary["free_play_pct"] = lg["free_play_pct"]
+            best_summary["free_play_pct"] = lg["free_play_pct"]
         if lg.get("free_discard_pct") is not None:
-            s5_summary["free_discard_pct"] = lg["free_discard_pct"]
+            best_summary["free_discard_pct"] = lg["free_discard_pct"]
 
     return {
         "runs": policy_runs,
-        "best": s5_summary,
+        "best": best_summary,
         "active": active,
         "smoke6_status": s6_status,
         "spend_tests": spend_tests,
