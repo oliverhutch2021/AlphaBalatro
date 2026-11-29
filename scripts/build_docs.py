@@ -197,8 +197,10 @@ def load_policy_metrics() -> dict[str, Any]:
             }
             runs_by_id[run_id] = entry
 
-        # Attach log summary if available
-        log_path = RESULTS_POLICY / f"{run_id}-log.jsonl"
+        # Attach log summary + downsampled training progression curve if available
+        log_path = MODELS_POLICY / run_id / "train_log.jsonl"
+        if not log_path.is_file():
+            log_path = RESULTS_POLICY / f"{run_id}-log.jsonl"
         log_rows = read_jsonl(log_path)
         if log_rows:
             if run_id not in runs_by_id:
@@ -215,6 +217,21 @@ def load_policy_metrics() -> dict[str, Any]:
             mean_rs = sum(float(r.get("rate_share", 1.0)) for r in log_rows) / len(log_rows)
             fp = [float(r["free_play_share"]) for r in log_rows if r.get("free_play_share") is not None]
             fd = [float(r["free_discard_share"]) for r in log_rows if r.get("free_discard_share") is not None]
+            # Downsample training curve to <= 65 points [update, mean_ante, win_pct]
+            step_n = max(1, len(log_rows) // 60)
+            idxs = list(range(0, len(log_rows), step_n))
+            if idxs[-1] != len(log_rows) - 1:
+                idxs.append(len(log_rows) - 1)
+            curve = []
+            for j in idxs:
+                lr = log_rows[j]
+                u_v = int(lr.get("update", j + 1))
+                ma_v = lr.get("recent_mean_ante")
+                wr_v = lr.get("recent_win_rate")
+                if ma_v is not None and wr_v is not None:
+                    curve.append([u_v, round(float(ma_v), 2), round(100.0 * float(wr_v), 2)])
+            runs_by_id[run_id]["curve"] = curve
+            best_tr_win = max((100.0 * float(r.get("recent_win_rate") or 0.0) for r in log_rows), default=0.0)
             runs_by_id[run_id]["log"] = {
                 "updates": int(last.get("update", len(log_rows))),
                 "steps": int(last.get("steps", 0)),
@@ -223,6 +240,9 @@ def load_policy_metrics() -> dict[str, Any]:
                 "mean_rate_share": round(mean_rs, 4),
                 "free_play_pct": round(100.0 * sum(fp) / len(fp), 2) if fp else None,
                 "free_discard_pct": round(100.0 * sum(fd) / len(fd), 2) if fd else None,
+                "recent_mean_ante": round(float(last.get("recent_mean_ante") or 0.0), 2),
+                "recent_win_pct": round(100.0 * float(last.get("recent_win_rate") or 0.0), 2),
+                "best_recent_win_pct": round(best_tr_win, 2),
             }
 
     ordered_ids = [k for k in ("smoke", "smoke-2", "smoke-3", "smoke-4", "smoke-5", "smoke-6") if k in runs_by_id]
@@ -238,12 +258,38 @@ def load_policy_metrics() -> dict[str, Any]:
                 best_run = r
                 best_pt = top
 
-    # Smoke-6 live status
+    # Smoke-6 live status + structured active progress block
     s6 = runs_by_id.get("smoke-6")
+    active: dict[str, Any] = {
+        "id": "smoke-6",
+        "update": 0,
+        "target": 600,
+        "pct": 0.0,
+        "mean_ante": 1.0,
+        "win_pct": 0.0,
+        "best_win_pct": 0.0,
+        "next_eval_u": 100,
+        "hours": 0.0,
+    }
+    if s6 and s6.get("log"):
+        lg6 = s6["log"]
+        u6 = int(lg6["updates"])
+        active = {
+            "id": "smoke-6",
+            "update": u6,
+            "target": 600,
+            "pct": round(min(100.0, 100.0 * u6 / 600.0), 1),
+            "mean_ante": lg6.get("recent_mean_ante", 1.0),
+            "win_pct": lg6.get("recent_win_pct", 0.0),
+            "best_win_pct": lg6.get("best_recent_win_pct", 0.0),
+            "next_eval_u": min(600, ((u6 // 100) + 1) * 100),
+            "hours": lg6.get("hours", 0.0),
+        }
     if s6 and s6.get("points"):
-        s6_status = f"Evaluated through update {s6['points'][-1]['u']} ({s6['points'][-1]['won']:.2f}% won)"
+        s6_status = f"Evaluated through u{s6['points'][-1]['u']} ({s6['points'][-1]['won']:.2f}% won, ante {s6['points'][-1]['ante']:.2f})"
     elif s6 and s6.get("log"):
-        s6_status = f"Training on PC (update {s6['log']['updates']}/600, 0 brake breaches)"
+        s6_status = (f"Training on PC · u{active['update']}/600 ({active['pct']:.0f}%) · "
+                     f"live ante {active['mean_ante']:.2f} · win {active['win_pct']:.2f}%")
     else:
         s6_status = "Training on PC (600-update validation of audit + Phase B upgrades)"
 
@@ -332,6 +378,7 @@ def load_policy_metrics() -> dict[str, Any]:
     return {
         "runs": policy_runs,
         "best": s5_summary,
+        "active": active,
         "smoke6_status": s6_status,
         "spend_tests": spend_tests,
         "value_probe": value_probe,
