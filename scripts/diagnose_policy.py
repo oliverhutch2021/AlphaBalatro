@@ -97,9 +97,12 @@ def _extract_health(stats: dict, book: tp.RunBook) -> dict:
 
 
 def _teacher_shop_intervene(env, kind_np, args, legal_np, slot_run):
-    """Replace non-round (shop/pack/blind) moves with the teacher's moves."""
+    """Replace non-round (shop/pack/blind) moves with the teacher's moves, respecting Guard's shop cap."""
     tk, ta, in_shop = env.shop_moves()
-    return np.where(in_shop, tk, kind_np), np.where(in_shop, ta, args).astype(np.uint64)
+    # Respect Guard's shop_cap mask: if Guard forced LeaveShop, don't let the teacher override it.
+    forced_leave = legal_np[:, tp.LEAVE_SHOP] & (legal_np.sum(axis=1) == 1)
+    use_teacher = in_shop & ~forced_leave
+    return np.where(use_teacher, tk, kind_np), np.where(use_teacher, ta, args).astype(np.uint64)
 
 
 def run_eval(torch, model_path: Path, device, e, seeds: list[str], n_envs: int, threads: int,
