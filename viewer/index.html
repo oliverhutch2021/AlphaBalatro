@@ -161,13 +161,44 @@ header .spacer { flex: 1; }
 .suitbox .sym { font-size: 20px; line-height: 1; }
 .suitbox.S b, .suitbox.S .sym { color: #c9c4ff; } .suitbox.H b, .suitbox.H .sym { color: #ff7a8a; }
 .suitbox.C b, .suitbox.C .sym { color: #7fd6c8; } .suitbox.D b, .suitbox.D .sym { color: #ffb36b; }
-/* plain-English health rows in Training tab */
+/* clean Training tab: progress card, 2 big KPIs, full-width non-shrinking charts, collapsed diagnostics */
+.pane > * { flex: none; }
+.tprog { background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; display: grid; gap: 7px; }
+.tprog.live { border-color: rgba(66,199,125,.45); }
+.tprog-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.tprog-top b { font-family: var(--display); font-size: 15px; letter-spacing: .03em; color: var(--ink); }
+.tprog-top span { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--money); }
+.tbar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+.tbar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--chips), var(--good)); transition: width 220ms ease; }
+.tbar i.gold { background: linear-gradient(90deg, #d89b26, #f5c953); }
+.tticks { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); opacity: .75; }
+.tticks span.hit { color: var(--good); opacity: 1; font-weight: 700; }
+.tprog-foot { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.kpi2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kcard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; display: grid; gap: 2px; }
+.kcard .kl { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.kcard .kv-big { font-family: var(--display); font-weight: 700; font-size: 28px; line-height: 1.08; font-variant-numeric: tabular-nums; color: var(--ink); }
+.kcard .kv-big.gold { color: var(--money); }
+.kcard .kv-big.chips { color: #79b8ff; }
+.kcard .kv-big.good { color: var(--good); }
+.kcard .kd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.kcard .kd.up { color: var(--good); font-weight: 600; }
+.kcard .kd.dn { color: #ff7e75; font-weight: 600; }
+.chartcard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px 9px; display: grid; gap: 7px; }
+.chartcard-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.chartcard-h b { font-family: var(--display); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+.chartcard-h small { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.chartcard svg.pchart { display: block; width: 100%; height: 186px; }
+.diag-details { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12px; color: var(--muted); }
+.diag-details summary { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; list-style: none; font-weight: 600; color: var(--ink); }
+.diag-details summary::-webkit-details-marker { display: none; }
+.diag-body { display: grid; gap: 9px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
 .hlist { display: grid; gap: 7px; }
-.hrow { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; display: grid; gap: 4px; }
-.hrow-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; }
+.hrow { background: rgba(0,0,0,.18); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; display: grid; gap: 4px; }
+.hrow-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
 .hrow-top .hlbl { font-weight: 700; color: var(--ink); }
-.hrow-top .hval { font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
-.hbadge { font-family: var(--body); font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; }
+.hrow-top .hval { font-family: var(--mono); font-size: 11.5px; display: inline-flex; align-items: center; gap: 6px; }
+.hbadge { font-family: var(--body); font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; }
 .hbadge.ok { background: rgba(66,199,125,.18); color: var(--good); }
 .hbadge.warn { background: rgba(242,188,66,.2); color: var(--money); }
 .hbadge.bad { background: rgba(230,89,76,.22); color: var(--bad); }
@@ -1116,57 +1147,150 @@ function renderTraining() {
   }
   const cur = runs.find(r => r.name === S.ppoRun) || runs[0];
   S.ppoRun = cur.name;
+  const l = cur.latest || {};
+  const ser = cur.series || [];
+  const evals = cur.evals || [];
+  const lastEv = evals.length ? evals[evals.length - 1] : null;
+  const refRun = runs.find(r => r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
+  const targetU = (cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300 : 600;
+  const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
+  const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
+  const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
+
+  // 1. Run selector pills
   let h = `<div class="run-pills">` + runs.map(r =>
     `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
     `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}</button>`).join('') + `</div>`;
-  const l = cur.latest || {};
-  if (l.update != null) {
-    const vram = l.gpu_reserved_gb != null ? l.gpu_reserved_gb : l.gpu_peak_gb;
-    h += `<div class="statgrid">` +
-      `<div class="sg"><b>u${l.update}</b><span>${cur.active ? 'Live update' : 'Last update'}</span></div>` +
-      `<div class="sg"><b>${l.moves_per_s ? num(l.moves_per_s) : '-'}</b><span>Moves / s</span></div>` +
-      `<div class="sg"><b>${vram != null ? vram.toFixed(1) + 'G' : '-'}</b><span>VRAM (${l.micro || '-'})</span></div>` +
-      `<div class="sg"><b>${l.recent_mean_ante != null ? l.recent_mean_ante.toFixed(2) : '-'}</b><span>Mean ante</span></div>` +
-      `<div class="sg"><b>${l.kl != null ? l.kl.toFixed(4) : '-'}</b><span>KL · ${l.breaches || 0} brk</span></div>` +
-      `<div class="sg"><b>${l.free_play_share != null ? pct(l.free_play_share, 1) : '-'}</b><span>Free · ${l.outliers_total || 0} out</span></div>` +
-      `</div>`;
+
+  // 2. Clear Progress Bar card
+  const elapsedH = l.seconds != null ? (l.seconds / 3600) : null;
+  const etaH = (cur.active && elapsedH != null && curU > 0 && curU < targetU)
+    ? elapsedH * ((targetU - curU) / curU) : null;
+  const footLeft = cur.active
+    ? `${l.moves_per_s ? num(l.moves_per_s) + ' moves/s' : 'running'}`
+    : (elapsedH != null ? `Finished in ${elapsedH.toFixed(1)}h` : 'Completed');
+  const footRight = cur.active
+    ? (etaH != null ? `~${etaH.toFixed(1)}h left · next eval u${nextEvalU}` : `next eval u${nextEvalU}`)
+    : `${evals.length} eval checkpoint${evals.length === 1 ? '' : 's'}`;
+  const ticks = targetU === 300 ? [0, 100, 200, 300] : [0, 100, 200, 300, 400, 500, 600];
+  h += `<div class="tprog${cur.active ? ' live' : ''}">` +
+    `<div class="tprog-top"><b>${esc(cur.name)} · u${curU} / ${targetU}</b><span>${progPct.toFixed(curU < targetU ? 1 : 0)}%</span></div>` +
+    `<div class="tbar"><i class="${cur.active ? '' : 'gold'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
+    `<div class="tticks">${ticks.map(t => `<span class="${curU >= t ? 'hit' : ''}">u${t}</span>`).join('')}</div>` +
+    `<div class="tprog-foot"><span>${footLeft}</span><span>${footRight}</span></div></div>`;
+
+  // 3. Two big primary KPIs: Win Rate + Mean Final Ante (with clear delta vs reference run)
+  const refAtU = refRun ? refRun.series.filter(p => (p.u || 0) <= curU).slice(-1)[0] : null;
+  const liveWin = l.recent_win_rate != null ? l.recent_win_rate : (ser.length ? ser[ser.length - 1].win : null);
+  const showWin = (!cur.active && lastEv) ? lastEv.win_rate : liveWin;
+  const winLabel = (!cur.active && lastEv) ? `Eval win rate (u${lastEv.updates})` : 'Live win rate';
+  let winSub = (!cur.active && lastEv) ? '10,000 unseen seeds' : 'rolling last 2,000 runs';
+  let winCls = '';
+  if (cur.active && liveWin != null && refAtU && refAtU.win != null) {
+    const dw = (liveWin - refAtU.win) * 100;
+    winSub = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs ${esc(refRun.name)} @ u${refAtU.u}`;
+    winCls = dw >= 0 ? ' up' : ' dn';
   }
-  // Live head-to-head Mean Ante chart: compare selected run against smoke-5 over the same update window!
-  const ser = cur.series || [];
-  const refRun = runs.find(r => r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
+  const showAnte = (!cur.active && lastEv && lastEv.mean_ante != null)
+    ? lastEv.mean_ante
+    : (l.recent_mean_ante != null ? l.recent_mean_ante : (ser.length ? ser[ser.length - 1].ante : null));
+  let anteSub = 'out of 9 (win)';
+  let anteCls = '';
+  if (showAnte != null && refAtU && refAtU.ante != null) {
+    const da = showAnte - refAtU.ante;
+    anteSub = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs ${esc(refRun.name)} @ u${refAtU.u}`;
+    anteCls = da >= 0 ? ' up' : ' dn';
+  }
+  h += `<div class="kpi2">` +
+    `<div class="kcard"><span class="kl">${winLabel}</span>` +
+    `<span class="kv-big ${!cur.active && lastEv ? 'gold' : 'good'}">${showWin != null ? pct(showWin, showWin < 0.1 ? 2 : 1) : '—'}</span>` +
+    `<span class="kd${winCls}">${winSub}</span></div>` +
+    `<div class="kcard"><span class="kl">Mean final ante</span>` +
+    `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
+    `<span class="kd${anteCls}">${anteSub}</span></div></div>`;
+
+  // 4. FULL-WIDTH Chart 1: Mean Final Ante Progression (Ante 1 -> Win)
   if (ser.length >= 2) {
-    const maxU = Math.max(10, ser[ser.length - 1].u || ser.length);
-    const refPts = refRun ? refRun.series.filter(p => (p.u || 0) <= maxU && p.ante != null) : [];
     const curPts = ser.filter(p => p.ante != null);
+    const maxU = Math.max(10, curPts[curPts.length - 1].u || curPts.length);
+    const refPts = refRun ? refRun.series.filter(p => (p.u || 0) <= maxU && p.ante != null) : [];
     const allA = [...curPts.map(p => p.ante), ...refPts.map(p => p.ante)];
-    const hiA = Math.min(9, Math.max(3, Math.ceil(Math.max(...allA) + 0.5)));
-    const W = 360, H = 148, L = 30, R = 12, T = 10, B = 20;
+    const hiA = Math.min(9, Math.max(4, Math.ceil(Math.max(...allA) + 0.6)));
+    const W = 400, H = 186, L = 34, R = 14, T = 14, B = 24;
     const X = u => L + (W - L - R) * (u / maxU);
     const Y = a => T + (H - T - B) * (1 - Math.max(0, Math.min(1, (a - 1) / (hiA - 1))));
-    let ag = '';
+    let ag = `<defs><linearGradient id="agFill" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="#42c77d" stop-opacity="0.28"/><stop offset="100%" stop-color="#42c77d" stop-opacity="0.02"/></linearGradient></defs>`;
     for (let a = 1; a <= hiA; a += (hiA > 6 ? 2 : 1)) {
       ag += `<line x1="${L}" x2="${W - R}" y1="${Y(a).toFixed(1)}" y2="${Y(a).toFixed(1)}" stroke="var(--chart-grid)"/>` +
-        `<text x="${L - 5}" y="${(Y(a) + 3.5).toFixed(1)}" font-size="10" text-anchor="end" fill="var(--chart-txt)">a${a}</text>`;
+        `<text x="${L - 6}" y="${(Y(a) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${a === 9 ? 'Win' : 'A' + a}</text>`;
     }
     [0, Math.round(maxU / 2), maxU].forEach(u => {
-      ag += `<text x="${X(u).toFixed(1)}" y="${H - 4}" font-size="10" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
+      ag += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
     if (refPts.length >= 2) {
-      ag += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--chart-txt)" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.75"/>`;
+      ag += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.8"/>`;
     }
-    ag += `<polyline points="${curPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--good)" stroke-width="2.6" stroke-linejoin="round"/>`;
+    const linePts = curPts.map(p => `${X(p.u).toFixed(1)},${Y(p.ante).toFixed(1)}`).join(' ');
+    const areaPts = `${X(curPts[0].u).toFixed(1)},${Y(1).toFixed(1)} ${linePts} ${X(curPts[curPts.length - 1].u).toFixed(1)},${Y(1).toFixed(1)}`;
+    ag += `<polygon points="${areaPts}" fill="url(#agFill)"/>`;
+    ag += `<polyline points="${linePts}" fill="none" stroke="var(--good)" stroke-width="3" stroke-linejoin="round"/>`;
     const lastP = curPts[curPts.length - 1];
-    ag += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.ante).toFixed(1)}" r="4" fill="var(--good)" stroke="var(--panel)" stroke-width="1.5"/>`;
+    ag += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.ante).toFixed(1)}" r="4.5" fill="var(--good)" stroke="var(--panel)" stroke-width="1.8"/>`;
     const refLast = refPts.length ? refPts[refPts.length - 1] : null;
-    h += `<div class="sec-h">Live mean ante (u1–u${maxU}) <small>${refLast ? `vs ${esc(refRun.name)}` : 'training'}</small></div>` +
-      `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${ag}</svg>` +
-      `<div class="ppo-leg"><span><i style="background:var(--good)"></i>${esc(cur.name)}: ${lastP.ante.toFixed(2)}</span>` +
-      (refLast ? `<span><i style="background:var(--chart-txt)"></i>${esc(refRun.name)} @ u${refLast.u}: ${refLast.ante.toFixed(2)}</span>` : '') + `</div>`;
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Ante progression</b><small>u1–u${maxU}</small></div>` +
+      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${ag}</svg>` +
+      `<div class="ppo-leg"><span><i style="background:var(--good)"></i>${esc(cur.name)}: A${lastP.ante.toFixed(2)}</span>` +
+      (refLast ? `<span><i style="background:#8a9ab5"></i>${esc(refRun.name)} @ u${refLast.u}: A${refLast.ante.toFixed(2)}</span>` : '') +
+      `</div></div>`;
   }
-  // Multi-run eval win-rate comparison SVG (larger, clearer)
+
+  // 5. FULL-WIDTH Chart 2: Win Rate Progression (Live training curve OR 10k Eval across runs)
   const withEvals = runs.filter(r => (r.evals || []).length > 0);
-  if (withEvals.length) {
-    const W = 360, H = 165, L = 36, R = 12, T = 12, B = 22;
+  const winMode = S.ppoWinMode || (cur.active && !evals.length ? 'live' : 'eval');
+  const winToggle = `<div class="seg"><button data-ppowin="live" class="${winMode === 'live' ? 'on' : ''}">Live</button>` +
+    `<button data-ppowin="eval" class="${winMode === 'eval' ? 'on' : ''}">10k Eval</button></div>`;
+  if (winMode === 'live' && ser.length >= 2) {
+    const curPts = ser.filter(p => p.win != null);
+    const maxU = Math.max(10, curPts.length ? curPts[curPts.length - 1].u : 10);
+    const refPts = refRun ? refRun.series.filter(p => (p.u || 0) <= maxU && p.win != null) : [];
+    const maxW = Math.max(0.03, ...curPts.map(p => (p.win || 0) * 1.25), ...refPts.map(p => (p.win || 0) * 1.25));
+    const topW = Math.min(1, maxW <= 0.1 ? Math.ceil(maxW * 100) / 100 : Math.ceil(maxW * 20) / 20);
+    const W = 400, H = 186, L = 38, R = 14, T = 14, B = 24;
+    const X = u => L + (W - L - R) * (u / maxU);
+    const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / topW)));
+    let wg = `<defs><linearGradient id="wgFill" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="#f2bc42" stop-opacity="0.30"/><stop offset="100%" stop-color="#f2bc42" stop-opacity="0.02"/></linearGradient></defs>`;
+    for (let i = 0; i <= 4; i++) {
+      const v = topW * i / 4;
+      const lbl = topW < 0.08 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
+      wg += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
+        `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${lbl}</text>`;
+    }
+    [0, Math.round(maxU / 2), maxU].forEach(u => {
+      wg += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
+    });
+    if (refPts.length >= 2) {
+      wg += `<polyline points="${refPts.map(p => `${X(p.u).toFixed(1)},${Y(p.win || 0).toFixed(1)}`).join(' ')}" fill="none" stroke="#8a9ab5" stroke-width="2" stroke-dasharray="5 4" opacity="0.8"/>`;
+    }
+    if (curPts.length >= 2) {
+      const linePts = curPts.map(p => `${X(p.u).toFixed(1)},${Y(p.win || 0).toFixed(1)}`).join(' ');
+      const areaPts = `${X(curPts[0].u).toFixed(1)},${Y(0).toFixed(1)} ${linePts} ${X(curPts[curPts.length - 1].u).toFixed(1)},${Y(0).toFixed(1)}`;
+      wg += `<polygon points="${areaPts}" fill="url(#wgFill)"/>`;
+      wg += `<polyline points="${linePts}" fill="none" stroke="var(--money)" stroke-width="3" stroke-linejoin="round"/>`;
+      const lastP = curPts[curPts.length - 1];
+      wg += `<circle cx="${X(lastP.u).toFixed(1)}" cy="${Y(lastP.win || 0).toFixed(1)}" r="4.5" fill="var(--money)" stroke="var(--panel)" stroke-width="1.8"/>`;
+    }
+    const lastW = curPts.length ? curPts[curPts.length - 1] : null;
+    const refW = refPts.length ? refPts[refPts.length - 1] : null;
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Win rate</b>${winToggle}</div>` +
+      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${wg}</svg>` +
+      `<div class="ppo-leg">` +
+      (lastW ? `<span><i style="background:var(--money)"></i>${esc(cur.name)}: ${pct(lastW.win, 2)}</span>` : '') +
+      (refW ? `<span><i style="background:#8a9ab5"></i>${esc(refRun.name)} @ u${refW.u}: ${pct(refW.win, 2)}</span>` : '') +
+      `</div></div>`;
+  } else if (withEvals.length) {
+    const W = 400, H = 186, L = 38, R = 14, T = 14, B = 24;
     const allEv = withEvals.flatMap(r => r.evals);
     const maxU = Math.max(100, ...allEv.map(e => e.updates || 0));
     const maxW = Math.max(0.32, ...allEv.map(e => (e.win_rate || 0) * 1.15));
@@ -1177,86 +1301,49 @@ function renderTraining() {
     for (let i = 0; i <= 4; i++) {
       const v = topW * i / 4;
       g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
-        `<text x="${L - 5}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="10" text-anchor="end" fill="var(--chart-txt)">${Math.round(v * 100)}%</text>`;
+        `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${Math.round(v * 100)}%</text>`;
     }
     [0, Math.round(maxU / 2), maxU].forEach(u => {
-      g += `<text x="${X(u).toFixed(1)}" y="${H - 4}" font-size="10" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
+      g += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
     const leg = [];
     withEvals.slice(0, 6).forEach((r, idx) => {
-      const col = PPO_COLORS[idx % PPO_COLORS.length], hi = r.name === cur.name;
+      const col = PPO_COLORS[idx % PPO_COLORS.length], hi = r.name === cur.name || (cur.active && r.name === 'smoke-5');
       const pts = r.evals.map(e => `${X(e.updates).toFixed(1)},${Y(e.win_rate || 0).toFixed(1)}`).join(' ');
-      g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 2.8 : 1.7}" opacity="${hi ? 1 : 0.7}" stroke-linejoin="round"/>`;
+      g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 3 : 1.8}" opacity="${hi ? 1 : 0.72}" stroke-linejoin="round"/>`;
       r.evals.forEach(e => {
-        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 3.8 : 2.6}" fill="${col}" opacity="${hi ? 1 : 0.75}">` +
+        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}">` +
           `<title>${esc(r.name)} u${e.updates}: ${pct(e.win_rate, 2)} won · ante ${(e.mean_ante || 0).toFixed(2)}</title></circle>`;
       });
       const last = r.evals[r.evals.length - 1];
       leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 1)}</span>`);
     });
-    h += `<div class="sec-h">Eval win rate (10k seeds) <small>smoke runs</small></div>` +
-      `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg><div class="ppo-leg">${leg.join('')}</div>`;
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Win rate (10k eval)</b>${winToggle}</div>` +
+      `<svg class="pchart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ppo-leg">${leg.join('')}</div></div>`;
   }
-  // Strategy health
-  const lastEv = (cur.evals || []).slice(-1)[0];
-  if (lastEv && (lastEv.vouchers_per_run != null || lastEv.bull_bootstraps_win_share != null)) {
-    const bits = [];
-    if (lastEv.vouchers_per_run != null) bits.push(`Vouchers <b>${lastEv.vouchers_per_run.toFixed(2)}</b>`);
-    if (lastEv.packs_per_run != null) bits.push(`Packs <b>${lastEv.packs_per_run.toFixed(2)}</b>`);
-    if (lastEv.rerolls_per_run != null) bits.push(`Rerolls <b>${lastEv.rerolls_per_run.toFixed(2)}</b>`);
-    if (lastEv.bull_bootstraps_win_share != null) bits.push(`Bull/BS <b>${pct(lastEv.bull_bootstraps_win_share, 1)}</b>`);
-    h += `<div class="sec-h">Strategy health <small>u${lastEv.updates}</small></div><div class="sub">${bits.join(' &middot; ')}</div>`;
-  }
-  // Plain-English Training Health cards (replaces cryptic RL jargon)
-  if (ser.length >= 2) {
-    const spark = (fn, col) => {
-      const ys = ser.map(fn).filter(v => v !== null && v !== undefined);
-      if (ys.length < 2) return '';
-      const lo = Math.min(...ys), hi = Math.max(...ys), sp = hi - lo || 1;
-      const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 158 + 1).toFixed(1)},${(20 - (y - lo) / sp * 18).toFixed(1)}`).join(' ');
-      return `<svg viewBox="0 0 160 22" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
-    };
-    const klNow = l.kl ?? 0;
-    const klBadge = klNow <= 0.02 ? ['ok', 'Steady'] : klNow <= 0.03 ? ['warn', 'Fast'] : ['bad', 'Spiking'];
-    const brk = l.breaches || 0, outNow = l.outliers_total || 0;
-    const outBadge = outNow === 0 && brk === 0 ? ['ok', 'Clean'] : outNow < 5 ? ['warn', 'Minor'] : ['bad', 'Noisy'];
-    const freeNow = l.free_play_share ?? 0;
-    const candShare = Math.max(0, 1 - freeNow);
-    const candBadge = freeNow <= 0.05 ? ['ok', 'Disciplined'] : freeNow <= 0.15 ? ['warn', 'Mixed'] : ['bad', 'High free'];
-    const entR = l.entropy_round ?? 0, entS = l.entropy_shop ?? 0;
-    const entBadge = entR >= 0.4 && entR <= 3.5 ? ['ok', 'Healthy'] : entR < 0.4 ? ['warn', 'Locked in'] : ['warn', 'Random'];
 
-    const cards = [
-      { title: 'Update Stability', badge: klBadge, val: `KL ${klNow.toFixed(4)}`,
-        svg: spark(p => p.kl, '#f2bc42'),
-        desc: 'How much the bot\'s habits shift per update. Under 0.02 is smooth; above 0.03 triggers the safety brake.' },
-      { title: 'Spike & Brake Guard', badge: outBadge, val: `${outNow} spikes · ${brk} brk`,
-        svg: spark(p => p.out, '#f05d52'),
-        desc: 'Extreme PPO ratio swings that destabilized earlier runs. Zero means clean, steady learning.' },
-      { title: 'Candidate Usage', badge: candBadge, val: `${pct(candShare, 1)} cand`,
-        svg: spark(p => p.free_p, '#42c77d'),
-        desc: `Uses ranked hand candidates ${pct(candShare, 1)} of plays (${pct(freeNow, 1)} free-picked), avoiding noisy 24-card combos.` },
-      { title: 'Move Variety (Exploration)', badge: entBadge, val: `rnd ${entR.toFixed(2)} · shop ${entS.toFixed(2)}`,
-        svg: spark(p => p.ent_r, '#a87bf0'),
-        desc: 'Higher = trying more varied plays/shops; naturally trends down as the bot learns stronger habits.' },
-    ];
-    h += `<div class="sec-h">Training health <small>u${ser[0].u}–u${ser[ser.length - 1].u}</small></div><div class="hlist">` +
-      cards.map(c => `<div class="hrow"><div class="hrow-top"><span class="hlbl">${c.title}</span>` +
-        `<span class="hval"><span class="hbadge ${c.badge[0]}">${c.badge[1]}</span>${c.val}</span></div>` +
-        `<div class="hrow-mid">${c.svg}</div><div class="hrow-desc">${c.desc}</div></div>`).join('') + `</div>`;
+  // 6. Collapsible Diagnostics & Live Log (superfluous RL internals hidden unless opened)
+  const klNow = l.kl ?? 0;
+  const brk = l.breaches || 0;
+  const vram = l.gpu_reserved_gb != null ? l.gpu_reserved_gb : l.gpu_peak_gb;
+  const healthy = klNow <= 0.02 && brk === 0;
+  const diagBadge = healthy ? `<span class="hbadge ok">Healthy</span>` : `<span class="hbadge warn">Check</span>`;
+  let diagInner = '';
+  if (l.update != null) {
+    diagInner += `<div class="kv">` +
+      `<b>KL / Brakes</b><span>${klNow.toFixed(4)} · ${brk} brake${brk === 1 ? '' : 's'} · ${l.outliers_total || 0} spikes</span>` +
+      `<b>VRAM / Micro</b><span>${vram != null ? vram.toFixed(1) + ' GB' : '—'} (micro ${l.micro || '—'})</span>` +
+      `<b>Free-pick</b><span>${l.free_play_share != null ? pct(l.free_play_share, 1) : '—'} plays</span>` +
+      (l.lr != null ? `<b>LR / Clip</b><span>${l.lr.toExponential(1)} · clip ${l.clip != null ? pct(l.clip, 1) : '—'}</span>` : '') +
+      (l.explained_depth != null ? `<b>Value EV</b><span>Depth ${pct(l.explained_depth, 0)} · Win ${l.explained_win != null ? pct(l.explained_win, 0) : '—'}</span>` : '') +
+      `</div>`;
   }
-  if (l.lr != null) {
-    const expW = l.explained_win != null ? pct(l.explained_win, 0) : 'not winning yet';
-    const expD = l.explained_depth != null ? pct(l.explained_depth, 0) : '-';
-    h += `<details class="rawbox"><summary>Advanced PPO details (LR, value accuracy, clip)</summary>` +
-      `<div class="kv" style="margin-top:6px"><b>Learning rate</b><span>${l.lr.toExponential(1)} (clipped ${l.clip != null ? pct(l.clip, 1) : '-'})</span>` +
-      `<b>Value head β</b><span>${l.beta != null ? l.beta.toFixed(2) : '-'} (win vs depth balance)</span>` +
-      `<b>Value accuracy</b><span>Depth ${expD} · Win ${expW}</span></div></details>`;
-  }
-  // Live log tail for this PPO run
   const log = cur.log || [];
   if (log.length) {
-    h += `<div class="sec-h">Live log <small>${esc(cur.name)}.log</small></div><pre class="log">${esc(log.join('\n'))}</pre>`;
+    diagInner += `<pre class="log">${esc(log.join('\n'))}</pre>`;
+  }
+  if (diagInner) {
+    h += `<details class="diag-details"${S.diagOpen ? ' open' : ''}><summary><span>Diagnostics &amp; raw log</span>${diagBadge}</summary><div class="diag-body">${diagInner}</div></details>`;
   }
   setHTML(el, h);
 }
@@ -1758,7 +1845,14 @@ $('tbl').addEventListener('click', e => {
   if (map[a]) sendMove(map[a][0], map[a][1]);
 });
 
-$('lpane-train').addEventListener('click', e => { const b = e.target.closest('[data-pporun]'); if (b) { S.ppoRun = b.dataset.pporun; renderTraining(); } });
+$('lpane-train').addEventListener('click', e => {
+  const rb = e.target.closest('[data-pporun]');
+  if (rb) { S.ppoRun = rb.dataset.pporun; S.ppoWinMode = null; renderTraining(); return; }
+  const wb = e.target.closest('[data-ppowin]');
+  if (wb) { S.ppoWinMode = wb.dataset.ppowin; renderTraining(); return; }
+  const sum = e.target.closest('.diag-details > summary');
+  if (sum) { S.diagOpen = !sum.parentElement.open; }
+});
 $('lpane-miles').addEventListener('click', e => { const b = e.target.closest('[data-mm]'); if (b) { S.milesMode = b.dataset.mm; renderMilestones(); } });
 $('lpane-miles').addEventListener('change', e => { if (e.target.id === 'mstake') { S.milesStake = +e.target.value; renderMilestones(); } });
 $('lpane-job').addEventListener('click', e => { const b = e.target.closest('.tp.best'); if (b) post({ play: b.dataset.file }); });
