@@ -5,156 +5,231 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Balatro Meta Live</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
 :root {
-  --felt: #173b45; --felt-2: #0c222a; --ink: #1f1b15; --muted: #6d665a;
-  --panel: #fbf8ef; --line: #e3dccb;
-  --chips: #2b7fd6; --mult: #e0453a; --money: #e8a92a; --good: #2c8a57; --bad: #c4452f;
+  color-scheme: dark;
+  --felt: #14363e; --felt-2: #0a1b22;
+  --ink: #f0eee6; --muted: #9aa7b8; --dim: #6f7c8e;
+  --panel: #161d27; --panel-2: #1e2736; --line: #2d384a;
+  --btn: #253042; --btn-h: #314057; --btn-on: #f0eee6; --btn-on-ink: #11161f;
+  --chips: #4496f5; --mult: #f05d52; --money: #f2bc42; --good: #42c77d; --bad: #e6594c; --purple: #a87bf0;
+  --chart-grid: #273244; --chart-txt: #8d9bb0; --chart-sep: #3d4b63; --chart-cur: #f0eee6;
   --display: 'Oswald', 'Arial Narrow', 'Roboto Condensed', sans-serif;
   --body: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --table: #2f5d4f; --table-2: #1f4338;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --table: #275347; --table-2: #17352d;
+}
+body.light {
+  color-scheme: light;
+  --felt: #173b45; --felt-2: #0c222a;
+  --ink: #1f1b15; --muted: #6d665a; --dim: #8a8273;
+  --panel: #fbf8ef; --panel-2: #ffffff; --line: #e3dccb;
+  --btn: #ece6d6; --btn-h: #e0d7c1; --btn-on: #1f1b15; --btn-on-ink: #ffffff;
+  --chips: #2b7fd6; --mult: #e0453a; --money: #d49217; --good: #2c8a57; --bad: #c4452f; --purple: #7d52c2;
+  --chart-grid: #e8e1cf; --chart-txt: #7b7365; --chart-sep: #d6cdb6; --chart-cur: #1f1b15;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; min-height: 100%; background-color: var(--felt-2); }
-body { background: radial-gradient(ellipse at 50% 30%, var(--felt) 0%, var(--felt-2) 75%) fixed; color: var(--ink);
-  font-family: var(--body); font-size: 14px; }
-header { display: flex; align-items: center; gap: 14px; padding: 10px 18px; color: #e6eff0; flex-wrap: wrap; }
+body { background: radial-gradient(ellipse at 50% 25%, var(--felt) 0%, var(--felt-2) 78%) fixed; color: var(--ink);
+  font-family: var(--body); font-size: 13.5px; }
+
+/* ---------------------------------------------------------------- header */
+header { display: flex; align-items: center; gap: 12px; padding: 10px 18px; color: #eef3f5; flex-wrap: wrap; }
 header .brand { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: .07em; }
-header .brand span { color: #f2b134; }
-header .where { color: #a9c2c6; font-size: 13px; }
-.pill { display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px; border-radius: 999px; font-size: 12px;
-  font-weight: 700; letter-spacing: .05em; background: rgba(255,255,255,.1); color: #e6eff0; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: #8a958c; }
+header .brand span { color: #f2bc42; }
+header .where { color: #9ab5ba; font-size: 12.5px; }
+header .spacer { flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px; font-size: 12px;
+  font-weight: 700; letter-spacing: .04em; background: rgba(255,255,255,.1); color: #eef3f5; border: 1px solid rgba(255,255,255,.1); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #8a958c; }
 .live .dot { background: #4cd07d; animation: pulse 1.6s infinite; }
-.warn .dot { background: #f2b134; }
+.warn .dot { background: #f2bc42; }
 .bad .dot { background: #ff6b5e; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(76,208,125,.7); } 70% { box-shadow: 0 0 0 9px rgba(76,208,125,0); }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(76,208,125,.7); } 70% { box-shadow: 0 0 0 8px rgba(76,208,125,0); }
   100% { box-shadow: 0 0 0 0 rgba(76,208,125,0); } }
-.layout { display: grid; grid-template-columns: 300px minmax(0, 1fr) 350px; grid-template-areas: "left centre right";
-  gap: 16px; padding: 0 16px 10px; align-items: start; }
+.modebar { display: inline-flex; gap: 3px; padding: 3px; border-radius: 999px; background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.12); }
+.modebar button { background: transparent; color: #c7d6dc; padding: 5px 12px; font-size: 12px; border-radius: 999px; }
+.modebar button:hover { background: rgba(255,255,255,.1); color: #fff; }
+.modebar button.on { background: #f2bc42; color: #161b22; font-weight: 700; }
+.theme-btn { background: rgba(255,255,255,.1); color: #dbe6ea; border: 1px solid rgba(255,255,255,.14); padding: 5px 10px; font-size: 11.5px; }
+.theme-btn:hover { background: rgba(255,255,255,.18); }
+
+/* ---------------------------------------------------------------- layout & cards */
+.layout { display: grid; grid-template-columns: 325px minmax(0, 1fr) 355px; grid-template-areas: "left centre right";
+  gap: 14px; padding: 0 16px 14px; align-items: start; }
 .left { grid-area: left; } .centre { grid-area: centre; } .right { grid-area: right; }
 .left, .right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.centre { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; position: sticky; top: 8px; }
-@media (max-width: 1400px) {
+.centre { display: flex; flex-direction: column; align-items: center; gap: 9px; min-width: 0; position: sticky; top: 8px; }
+@media (max-width: 1440px) {
   .layout { grid-template-columns: minmax(0, 1fr) 350px; grid-template-areas: "centre right" "left right"; }
-  .left { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); align-items: start; }
+  .left { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); align-items: start; }
   .centre { position: static; }
 }
-@media (max-width: 900px) {
-  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "centre" "right" "left"; padding: 0 8px 10px; }
+@media (max-width: 920px) {
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "centre" "right" "left"; padding: 0 8px 12px; }
 }
-.card { background: var(--panel); border-radius: 12px; padding: 12px 14px; box-shadow: 0 6px 18px rgba(0,0,0,.25); min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  box-shadow: 0 8px 22px rgba(0,0,0,.32); min-width: 0; }
 .card h2 { margin: 0 0 8px; font-family: var(--display); font-weight: 700; font-size: 12.5px; letter-spacing: .09em;
-  text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
-.card h2 small { font-family: var(--body); font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 11.5px; }
-.counter { font-family: var(--display); font-weight: 700; font-size: 34px; line-height: 1; font-variant-numeric: tabular-nums; }
-.sub { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.35; }
+  text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card h2 small { font-family: var(--body); font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 11.5px; color: var(--muted); }
+.counter { font-family: var(--display); font-weight: 700; font-size: 32px; line-height: 1; font-variant-numeric: tabular-nums; }
+.sub { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.38; }
 .steps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.step { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #ece6d6; color: var(--muted); }
-.step.done { background: #d8eedf; color: #23633e; }
-.step.now { background: var(--ink); color: #fff; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12.5px; margin-top: 8px; }
-.kv b { font-weight: 600; } .kv span { color: var(--muted); }
-.big2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-.big2 div { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; }
-.big2 b { display: block; font-family: var(--display); font-size: 22px; font-variant-numeric: tabular-nums; }
+.step { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--btn); color: var(--muted); }
+.step.done { background: rgba(66,199,125,.18); color: var(--good); }
+.step.now { background: var(--chips); color: #fff; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; margin-top: 8px; }
+.kv b { font-weight: 600; color: var(--ink); } .kv span { color: var(--muted); overflow-wrap: anywhere; }
+.big2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.big2 div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 9px; }
+.big2 b { display: block; font-family: var(--display); font-size: 21px; font-variant-numeric: tabular-nums; color: var(--ink); }
 .big2 span { font-size: 11px; color: var(--muted); }
-.mini-h { margin: 12px 0 5px; font-family: var(--display); font-weight: 700; font-size: 11.5px; letter-spacing: .09em;
-  text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; }
+.statgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+.statgrid .sg { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 7px; }
+.statgrid .sg b { display: block; font-family: var(--mono); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.statgrid .sg span { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.mini-h { margin: 11px 0 5px; font-family: var(--display); font-weight: 700; font-size: 11.5px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; align-items: baseline; }
 .mini-h small { font-family: var(--body); font-weight: 400; letter-spacing: 0; text-transform: none; }
 .bars { display: grid; gap: 3px; }
-.barrow { display: grid; grid-template-columns: minmax(0, 118px) minmax(0, 1fr) 46px; gap: 6px; align-items: center; font-size: 11.5px; }
+.barrow { display: grid; grid-template-columns: minmax(0, 118px) minmax(0, 1fr) 48px; gap: 6px; align-items: center; font-size: 11.5px; }
 .barrow .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.barrow .tr { height: 8px; background: #ece6d6; border-radius: 4px; overflow: hidden; }
+.barrow .tr { height: 8px; background: var(--btn); border-radius: 4px; overflow: hidden; }
 .barrow .tr i { display: block; height: 100%; background: var(--chips); border-radius: 4px; }
-.barrow .tr i.red { background: var(--mult); } .barrow .tr i.gold { background: var(--money); }
-.barrow .pct { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.log { margin: 0; padding: 8px 10px; background: #1f1b15; color: #e9e3d3; border-radius: 8px; font: 11px/1.45 ui-monospace,
-  'Cascadia Mono', Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
+.barrow .tr i.red { background: var(--mult); } .barrow .tr i.gold { background: var(--money); } .barrow .tr i.green { background: var(--good); }
+.barrow .pct { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 11px; }
+.log { margin: 0; padding: 8px 10px; background: #0d1218; color: #dbe3ee; border: 1px solid var(--line); border-radius: 8px;
+  font: 11px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow-y: auto; }
 .empty { color: var(--muted); font-size: 12px; }
+
+/* ---------------------------------------------------------------- PPO panel */
+.run-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.rpill { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: var(--btn); color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+.rpill:hover { background: var(--btn-h); color: var(--ink); }
+.rpill.on { background: var(--btn-on); color: var(--btn-on-ink); }
+.rpill .ldot { width: 6px; height: 6px; border-radius: 50%; background: var(--good); animation: pulse 1.6s infinite; }
+.chartbox { position: relative; }
+.charttip { position: absolute; pointer-events: none; background: #0e141c; color: #f3f1ea; border: 1px solid #44536b;
+  font: 11px/1.4 var(--mono); padding: 5px 8px; border-radius: 6px; white-space: nowrap; z-index: 20;
+  transform: translate(-50%, -110%); box-shadow: 0 4px 12px rgba(0,0,0,.45); }
+.ppo-leg { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.ppo-leg span { display: inline-flex; align-items: center; gap: 4px; }
+.ppo-leg i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+
 /* ---------------------------------------------------------------- the table */
-.tablewrap { width: 100%; max-width: calc((100vh - 120px) * 16 / 10); }
+.tablewrap { width: 100%; max-width: calc((100vh - 165px) * 16 / 10); min-width: 0; }
 .tbl { container-type: inline-size; position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden;
-  background: radial-gradient(ellipse at 60% 45%, var(--table) 0%, var(--table-2) 80%); box-shadow: 0 14px 30px rgba(0,0,0,.45);
+  background: radial-gradient(ellipse at 60% 45%, var(--table) 0%, var(--table-2) 80%);
+  box-shadow: 0 16px 36px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.08);
   display: grid; grid-template-columns: 26% 1fr; color: #f3efe2; }
-.ts { background: rgba(10,22,20,.55); padding: 1.2cqw; display: flex; flex-direction: column; gap: .7cqw; min-height: 0;
+.tbl.playmode { box-shadow: 0 16px 36px rgba(0,0,0,.55), 0 0 0 2px #f2bc42; }
+.ts { background: rgba(10,22,20,.62); padding: 1.15cqw; display: flex; flex-direction: column; gap: .65cqw; min-height: 0;
   min-width: 0; overflow: hidden; }
-.ts .box { background: rgba(0,0,0,.28); border-radius: .9cqw; padding: .6cqw .9cqw; min-width: 0; }
-.ts .bname { font-family: var(--display); font-weight: 700; font-size: 1.9cqw; letter-spacing: .04em; line-height: 1.1; }
+.ts .box { background: rgba(0,0,0,.3); border-radius: .85cqw; padding: .55cqw .85cqw; min-width: 0; }
+.ts .bname { font-family: var(--display); font-weight: 700; font-size: 1.85cqw; letter-spacing: .04em; line-height: 1.1; }
 .ts .bname.boss { color: #ff8a6b; }
-.ts .lab { font-size: 1.05cqw; color: #b9c7bf; text-transform: uppercase; letter-spacing: .08em; }
+.ts .lab { font-size: 1.02cqw; color: #b9c7bf; text-transform: uppercase; letter-spacing: .08em; }
 .ts .tgt { display: flex; align-items: baseline; justify-content: space-between; gap: .6cqw; }
-.ts .target { font-family: var(--display); font-weight: 700; font-size: 2.4cqw; color: #ff8a6b; line-height: 1.05; font-variant-numeric: tabular-nums; }
-.ts .reward { font-size: 1.15cqw; color: var(--money); white-space: nowrap; }
-.ts .scorebox { display: flex; align-items: center; justify-content: space-between; gap: .8cqw; }
-.ts .score { font-family: var(--display); font-weight: 700; font-size: 2.8cqw; line-height: 1; font-variant-numeric: tabular-nums;
+.ts .target { font-family: var(--display); font-weight: 700; font-size: 2.3cqw; color: #ff8a6b; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.ts .reward { font-size: 1.1cqw; color: #f2bc42; white-space: nowrap; }
+.ts .scorebox { display: flex; flex-direction: column; gap: .35cqw; }
+.ts .scoretop { display: flex; align-items: center; justify-content: space-between; gap: .8cqw; }
+.ts .score { font-family: var(--display); font-weight: 700; font-size: 2.65cqw; line-height: 1; font-variant-numeric: tabular-nums;
   white-space: nowrap; text-align: right; }
-.ts .handline { font-family: var(--display); font-size: 1.6cqw; min-height: 2cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ts .handline small { font-family: var(--body); font-size: 1.05cqw; color: #b9c7bf; }
-.ts .trio { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: .6cqw; }
-.ts .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .6cqw; }
-.ts .trio .box, .ts .pair .box { text-align: center; padding: .4cqw .3cqw; }
+.ts .pbar { height: .55cqw; background: rgba(255,255,255,.14); border-radius: 999px; overflow: hidden; }
+.ts .pbar i { display: block; height: 100%; background: linear-gradient(90deg, #4496f5, #6cc2ff); border-radius: 999px; transition: width 180ms ease; }
+.ts .pbar i.beat { background: linear-gradient(90deg, #35b96f, #72ebb0); }
+.ts .handline { font-family: var(--display); font-size: 1.55cqw; min-height: 1.9cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ts .handline small { font-family: var(--body); font-size: 1.02cqw; color: #b9c7bf; }
+.ts .trio { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: .55cqw; }
+.ts .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .55cqw; }
+.ts .trio .box, .ts .pair .box { text-align: center; padding: .38cqw .3cqw; }
 .ts .trio .lab, .ts .pair .lab { letter-spacing: .03em; }
-.ts .trio b, .ts .pair b { display: block; font-family: var(--display); font-size: 2.3cqw; line-height: 1.1; white-space: nowrap; }
+.ts .trio b, .ts .pair b { display: block; font-family: var(--display); font-size: 2.25cqw; line-height: 1.1; white-space: nowrap; }
 .ts .hands b { color: #6cb4ff; } .ts .disc b { color: #ff7a6b; }
 .ts .money { display: grid; place-items: center; }
-.ts .trio .money b { font-size: 2.6cqw; color: #ffc94d; overflow: hidden; max-width: 100%; }
-/* the run in detail, under the counters: vouchers, the deck card by card and its upgrades, hand levels */
-.ts .ri { display: flex; flex-direction: column; gap: .75cqw; padding-top: .75cqw; border-top: .12cqw solid rgba(255,255,255,.14); }
-.ts .sec .lab { display: flex; justify-content: space-between; gap: .6cqw; margin-bottom: .35cqw; }
+.ts .trio .money b { font-size: 2.55cqw; color: #ffc94d; overflow: hidden; max-width: 100%; }
+
+/* run details in sidebar */
+.ts .ri { display: flex; flex-direction: column; gap: .7cqw; padding-top: .7cqw; border-top: .12cqw solid rgba(255,255,255,.14); }
+.ts .sec .lab { display: flex; justify-content: space-between; gap: .6cqw; margin-bottom: .3cqw; }
 .ts .sec .lab span { text-transform: none; letter-spacing: 0; color: #f3efe2; white-space: nowrap; }
-.ts .none { font-size: 1.05cqw; color: #8fa39a; }
+.ts .none { font-size: 1.02cqw; color: #8fa39a; }
 .vrow { display: flex; align-items: flex-start; }
 .vrow > * + * { margin-left: var(--ov, .25cqw); }
 .ts .art.vou, .ts .art.mc, .ts .art.pl { display: block; image-rendering: auto; filter: drop-shadow(0 .14cqw 0 rgba(0,0,0,.35)); }
 .vou { width: 2.2cqw; height: calc(2.2cqw * 1.338); }
-.dgrid { display: grid; grid-template-columns: 1.5cqw repeat(4, minmax(0, 1fr)) minmax(0, 1.4fr) repeat(8, minmax(0, 1fr)) 2.2cqw; font-size: 1.08cqw; line-height: 1.42;
-  text-align: center; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.22); border-radius: .6cqw; padding: .25cqw .3cqw; }
+.dgrid { display: grid; grid-template-columns: 1.5cqw repeat(4, minmax(0, 1fr)) minmax(0, 1.4fr) repeat(8, minmax(0, 1fr)) 2.2cqw; font-size: 1.05cqw; line-height: 1.38;
+  text-align: center; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.24); border-radius: .6cqw; padding: .22cqw .28cqw; }
 .dgrid .h { color: #8fa39a; }
 .dgrid .s { font-weight: 700; }
 .dgrid .S { color: #c9c4ff; } .dgrid .H { color: #ff7a8a; } .dgrid .C { color: #7fd6c8; } .dgrid .D { color: #ffb36b; }
 .dgrid .n0 { color: rgba(243,239,226,.2); }
 .dgrid .dup { color: #ffc94d; font-weight: 700; }
 .dgrid .t { color: #b9c7bf; }
-.mods { display: flex; flex-wrap: wrap; gap: .35cqw .65cqw; margin-top: .45cqw; }
-.mod { display: inline-flex; align-items: center; gap: .3cqw; font-size: 1.05cqw; font-weight: 700; }
+.mods { display: flex; flex-wrap: wrap; gap: .3cqw .6cqw; margin-top: .4cqw; }
+.mod { display: inline-flex; align-items: center; gap: .3cqw; font-size: 1.02cqw; font-weight: 700; }
 .mc { width: 1.65cqw; height: calc(1.65cqw * 1.338); }
-/* an edition on a plain card: the game draws them with shaders, so the page tints the card */
 .ts .mc[class*=ed-]::after { mix-blend-mode: multiply; opacity: .95; border-radius: .2cqw; }
 .ts .mc.ed-FOIL::after { background: linear-gradient(135deg, #5f8fff, #e3edff 55%, #5f8fff); }
 .ts .mc.ed-HOLO::after { background: linear-gradient(135deg, #ff5f95, #ffe3ee 55%, #ff5f95); }
 .ts .mc.ed-POLYCHROME::after { background: linear-gradient(135deg, #ff7272, #ffe072, #72ffbe, #72b2ff, #cf72ff); }
 .ts .art.mc.ed-NEGATIVE { filter: invert(.88) hue-rotate(180deg) drop-shadow(0 .14cqw 0 rgba(0,0,0,.35)); }
-.mt { font-size: .95cqw; font-weight: 600; padding: .2cqw .4cqw; border-radius: .4cqw; background: rgba(255,255,255,.12); }
+.mt { font-size: .92cqw; font-weight: 600; padding: .18cqw .38cqw; border-radius: .4cqw; background: rgba(255,255,255,.12); }
 .mt.GOLD { color: #ffd166; } .mt.RED { color: #ff8a7a; } .mt.BLUE { color: #8cc4ff; } .mt.PURPLE { color: #c9a2ff; }
-.hl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .3cqw .7cqw; }
-.hle { display: flex; align-items: center; gap: .4cqw; min-width: 0; font-size: 1.05cqw; }
+.hl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .28cqw .65cqw; }
+.hle { display: flex; align-items: center; gap: .38cqw; min-width: 0; font-size: 1.02cqw; }
 .pl { width: 1.7cqw; height: calc(1.7cqw * 1.338); }
 .hle .hn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hle .lv { font-size: 1.05cqw; color: #b9c7bf; white-space: nowrap; }
+.hle .lv { font-size: 1.02cqw; color: #b9c7bf; white-space: nowrap; }
 .hle .lv.up { color: #7cc0ff; }
-/* a crowded panel (many upgrades, many hands levelled) gives up its last rows rather than spill off the table */
-.ts.tight { gap: .5cqw; } .ts.tight .ri { gap: .5cqw; padding-top: .5cqw; } .ts.tight .dgrid { line-height: 1.25; }
+.ts.tight { gap: .45cqw; } .ts.tight .ri { gap: .45cqw; padding-top: .45cqw; } .ts.tight .dgrid { line-height: 1.22; }
 .ts.tight .hle:nth-child(n+5) { display: none; }
-.tm { display: grid; grid-template-rows: auto 1fr auto; padding: 1.2cqw 1.4cqw 1cqw; gap: .8cqw; min-height: 0; min-width: 0; }
-.tm-top { display: flex; gap: 1.2cqw; align-items: flex-start; justify-content: space-between; min-width: 0; }
+
+/* main play area */
+.tm { display: grid; grid-template-rows: auto 1fr auto; padding: 1.15cqw 1.35cqw 1cqw; gap: .75cqw; min-height: 0; min-width: 0; }
+.tm-top { display: flex; gap: 1.1cqw; align-items: flex-start; justify-content: space-between; min-width: 0; }
 .slots { display: flex; gap: .6cqw; flex-wrap: nowrap; align-items: flex-start; min-height: 9.6cqw; padding: .5cqw;
-  border-radius: .8cqw; background: rgba(0,0,0,.18); position: relative; min-width: 0; }
-.slots .slotcap { position: absolute; right: .6cqw; bottom: -1.9cqw; font-size: 1.05cqw; line-height: 1.2; color: #b9c7bf;
-  white-space: nowrap; }
-/* more cards than room: they overlap, as in the game (--ov is set by drawTable) */
+  border-radius: .8cqw; background: rgba(0,0,0,.22); position: relative; min-width: 0; }
+.slots .slotcap { position: absolute; right: .6cqw; bottom: -1.8cqw; font-size: 1.02cqw; line-height: 1.2; color: #b9c7bf; white-space: nowrap; }
 .slots > :not(.slotcap) + :not(.slotcap) { margin-left: var(--ov, 0cqw); }
 .slots > .item > .cap { max-width: min(6.6cqw, calc(7.1cqw + var(--ov, 0cqw))); }
-.tm-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1cqw; min-height: 0; text-align: center; }
-.tm-hand { display: flex; align-items: flex-end; justify-content: center; min-height: 10cqw; position: relative; }
-/* a big hand overlaps, like the jokers (--hov is set by drawTable) */
+.tm-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .85cqw; min-height: 0; text-align: center; }
+.tm-hand { display: flex; align-items: flex-end; justify-content: center; min-height: 10.6cqw; position: relative; padding-bottom: .3cqw; }
 .tm-hand > .pc + .pc { margin-left: var(--hov, .5cqw); }
-.deckinfo { position: absolute; right: 0; bottom: 0; font-size: 1.1cqw; color: #b9c7bf; text-align: right; }
-.title { font-family: var(--display); font-weight: 700; font-size: 2.4cqw; letter-spacing: .05em; }
-.subt { font-size: 1.3cqw; color: #cfd9d2; }
-.row { display: flex; gap: 1cqw; justify-content: center; align-items: flex-start; flex-wrap: wrap; }
+.deckinfo { position: absolute; right: 0; bottom: 0; font-size: 1.08cqw; color: #b9c7bf; text-align: right; }
+.title { font-family: var(--display); font-weight: 700; font-size: 2.35cqw; letter-spacing: .05em; }
+.subt { font-size: 1.28cqw; color: #cfd9d2; }
+.row { display: flex; gap: .95cqw; justify-content: center; align-items: flex-start; flex-wrap: wrap; }
+
+/* interactive cards & halos */
+.pc, .jk, .cs, .bl { transition: transform 130ms ease, box-shadow 130ms ease; }
+.clickable { cursor: pointer; }
+.clickable:hover { transform: translateY(-.55cqw); }
+.pc.sel { transform: translateY(-1.7cqw) !important; box-shadow: 0 .6cqw 1.2cqw rgba(0,0,0,.55), 0 0 0 .25cqw #ffc94d !important; z-index: 4; }
+.pc.adv, .jk.adv, .cs.adv, .bl.adv { box-shadow: 0 0 0 .28cqw #4cd07d, 0 0 1.4cqw rgba(76,208,125,.7) !important; }
+.pc.art.sel { filter: drop-shadow(0 .5cqw .6cqw rgba(255,201,77,.85)) !important; }
+.pc.art.adv, .jk.art.adv, .cs.art.adv { filter: drop-shadow(0 0 .7cqw #4cd07d) !important; }
+.item { display: flex; flex-direction: column; align-items: center; gap: .3cqw; position: relative; }
+.actmini { display: flex; gap: .25cqw; justify-content: center; margin-top: .1cqw; }
+.actmini button { padding: .22cqw .48cqw; font-size: .9cqw; border-radius: .4cqw; background: rgba(0,0,0,.65); color: #f3efe2; border: 1px solid rgba(255,255,255,.22); }
+.actmini button:hover { background: #f2bc42; color: #161b22; border-color: #f2bc42; }
+.actmini button.sell:hover { background: #e6594c; color: #fff; border-color: #e6594c; }
+.hand-actions { display: flex; flex-wrap: wrap; gap: .6cqw; justify-content: center; margin-top: .35cqw; }
+.tbtn { font: 700 1.25cqw/1 var(--display); letter-spacing: .04em; text-transform: uppercase; padding: .62cqw 1.35cqw;
+  border-radius: .6cqw; border: 0; cursor: pointer; color: #fff; box-shadow: 0 .25cqw 0 rgba(0,0,0,.45); }
+.tbtn:active { transform: translateY(.18cqw); box-shadow: none; }
+.tbtn:disabled { opacity: .4; cursor: default; transform: none; }
+.tbtn.play { background: #2d82e0; } .tbtn.play:hover:not(:disabled) { background: #4396f2; }
+.tbtn.disc { background: #d6473d; } .tbtn.disc:hover:not(:disabled) { background: #ec5b50; }
+.tbtn.gold { background: #d4961c; color: #15191f; } .tbtn.gold:hover:not(:disabled) { background: #f2bc42; }
+.tbtn.green { background: #2a9b5f; } .tbtn.green:hover:not(:disabled) { background: #3bc078; }
+.tbtn.ghost { background: rgba(0,0,0,.45); color: #e8efe9; border: 1px solid rgba(255,255,255,.22); }
+.tbtn.ghost:hover:not(:disabled) { background: rgba(255,255,255,.18); }
+
 /* playing cards */
 .pc { --w: 6.2cqw; width: var(--w); height: calc(var(--w) * 1.4); border-radius: calc(var(--w) * .1); background: #fdfbf4;
   border: 1px solid #cfc7b2; box-shadow: 0 .25cqw 0 rgba(0,0,0,.35); position: relative; color: #23201a; flex: none;
@@ -185,7 +260,8 @@ header .where { color: #a9c2c6; font-size: 13px; }
   font: 700 calc(var(--w, 6cqw) * .7)/1 var(--body); z-index: 2; }
 .down { background: repeating-linear-gradient(45deg, #6d2230 0 .5cqw, #84303f .5cqw 1cqw) !important; }
 .down > * { display: none; }
-/* the game's own pictures (read from your Balatro by the viewer; see scripts/art.py) */
+
+/* game art sprites (in-memory from user's Balatro.exe) */
 .art { background-repeat: no-repeat; image-rendering: pixelated; border: 0 !important; background-color: transparent !important;
   box-shadow: none !important; position: relative; flex: none; }
 .art > * { display: none; }
@@ -194,137 +270,168 @@ header .where { color: #a9c2c6; font-size: 13px; }
   filter: drop-shadow(0 .25cqw 0 rgba(0,0,0,.35)); }
 .cs.art.small { --w: 5.2cqw; }
 .chipart { width: 2.6cqw; height: 2.6cqw; display: inline-block; vertical-align: middle; margin-right: .5cqw; }
-.chipart.big { width: 4.6cqw; height: 4.6cqw; display: block; margin: 0 auto .4cqw; }
-.tagart { width: 2.6cqw; height: 2.6cqw; display: inline-block; vertical-align: middle; }
+.chipart.big { width: 4.5cqw; height: 4.5cqw; display: block; margin: 0 auto .35cqw; }
+.tagart { width: 2.5cqw; height: 2.5cqw; display: inline-block; vertical-align: middle; }
 .art.ed-FOIL::after, .art.ed-HOLO::after, .art.ed-POLYCHROME::after { mix-blend-mode: screen; opacity: .55; }
-.cap { font: 600 .95cqw/1.2 var(--body); color: #f3efe2; text-align: center; max-width: 6.6cqw; }
+.cap { font: 600 .92cqw/1.2 var(--body); color: #f3efe2; text-align: center; max-width: 6.6cqw; }
 .cap .m { color: #ff8a7a; } .cap .c { color: #7cc0ff; } .cap .x { color: #ff6b5e; }
 .tbl.gamefont .ts, .tbl.gamefont .title, .tbl.gamefont .bigmsg, .tbl.gamefont .played .what, .tbl.gamefont .bl,
 .tbl.gamefont .price { font-family: 'GameFont', var(--display); letter-spacing: .02em; }
+
 /* jokers, consumables and shop items */
 .jk { --w: 6.6cqw; width: var(--w); height: calc(var(--w) * 1.4); border-radius: .7cqw; background: #f8f3e3; color: #23201a;
-  border: .3cqw solid #2f8be0; padding: .45cqw .35cqw; display: flex; flex-direction: column; justify-content: space-between;
+  border: .3cqw solid #2f8be0; padding: .42cqw .32cqw; display: flex; flex-direction: column; justify-content: space-between;
   text-align: center; position: relative; flex: none; overflow: hidden; box-shadow: 0 .25cqw 0 rgba(0,0,0,.35); }
-.jk .nm { font: 700 .98cqw/1.15 var(--body); overflow-wrap: anywhere; }
-.jk .val { font: 600 .95cqw/1.2 var(--body); }
-.jk .val .m { color: var(--mult); } .jk .val .c { color: var(--chips); } .jk .val .x { color: #b3281f; }
-.jk .sell { font: .85cqw/1 var(--body); color: #7b7360; }
+.jk .nm { font: 700 .96cqw/1.12 var(--body); overflow-wrap: anywhere; }
+.jk .val { font: 600 .92cqw/1.18 var(--body); }
+.jk .val .m { color: #d64238; } .jk .val .c { color: #2272c8; } .jk .val .x { color: #b3281f; }
+.jk .sell { font: .82cqw/1 var(--body); color: #7b7360; }
 .jk.r1 { border-color: #2f8be0; } .jk.r2 { border-color: #3cae6a; } .jk.r3 { border-color: #e0453a; } .jk.r4 { border-color: #a35fd6; }
 .cs { --w: 5.4cqw; width: var(--w); height: calc(var(--w) * 1.4); border-radius: .7cqw; color: #fff; padding: .4cqw .3cqw;
-  display: flex; flex-direction: column; justify-content: center; text-align: center; font: 700 1cqw/1.15 var(--body);
+  display: flex; flex-direction: column; justify-content: center; text-align: center; font: 700 .98cqw/1.15 var(--body);
   position: relative; flex: none; overflow: hidden; box-shadow: 0 .25cqw 0 rgba(0,0,0,.35); background: #6b6b8a; }
 .cs.Tarot { background: linear-gradient(160deg, #7d5bb5, #4f3a80); } .cs.Planet { background: linear-gradient(160deg, #3b86c9, #1f4f86); }
 .cs.Spectral { background: linear-gradient(160deg, #2fa39a, #1d5d63); } .cs.voucher { background: linear-gradient(160deg, #c99a3a, #8a6420); }
 .cs.pack { background: linear-gradient(160deg, #c2533d, #7e2c22); }
-.cs small { display: block; font-weight: 500; font-size: .85cqw; opacity: .85; margin-top: .3cqw; }
-.item { display: flex; flex-direction: column; align-items: center; gap: .35cqw; }
-.price { font: 700 1.2cqw/1 var(--display); color: #ffc94d; background: rgba(0,0,0,.35); padding: .25cqw .7cqw; border-radius: 999px; }
-.shopband { background: rgba(0,0,0,.22); border-radius: 1cqw; padding: 1cqw 1.4cqw; display: flex; flex-direction: column; gap: 1cqw; align-items: center; }
-.blinds3 { display: flex; gap: 1.6cqw; justify-content: center; }
-.bl { width: 14cqw; border-radius: 1cqw; background: rgba(0,0,0,.28); padding: 1cqw; text-align: center; border: .2cqw solid transparent; }
-.bl.SELECT, .bl.CURRENT { border-color: #ffc94d; background: rgba(0,0,0,.4); }
+.cs small { display: block; font-weight: 500; font-size: .82cqw; opacity: .85; margin-top: .28cqw; }
+.price { font: 700 1.15cqw/1 var(--display); color: #ffc94d; background: rgba(0,0,0,.42); padding: .22cqw .65cqw; border-radius: 999px; }
+.shopband { background: rgba(0,0,0,.24); border-radius: 1cqw; padding: .95cqw 1.3cqw; display: flex; flex-direction: column; gap: .85cqw; align-items: center; }
+.blinds3 { display: flex; gap: 1.4cqw; justify-content: center; }
+.bl { width: 14cqw; border-radius: 1cqw; background: rgba(0,0,0,.3); padding: .9cqw; text-align: center; border: .2cqw solid transparent; }
+.bl.SELECT, .bl.CURRENT { border-color: #ffc94d; background: rgba(0,0,0,.44); }
 .bl.DEFEATED, .bl.SKIPPED { opacity: .45; }
 .bl .brr { color: #ff6b5b; font-weight: 700; } .bl .brr.off { opacity: .5; }
-.bl .bn { font: 700 1.5cqw/1.15 var(--display); }
-.bl .bt { font: 700 2cqw/1.2 var(--display); color: #ff8a6b; }
-.bl .br { font-size: 1.1cqw; color: var(--money); }
-.bl .bs { font-size: 1cqw; color: #b9c7bf; text-transform: uppercase; letter-spacing: .08em; margin-top: .4cqw; }
-.bl .bg { font-size: 1cqw; color: #cfd9d2; margin-top: .3cqw; }
-.played { display: flex; flex-direction: column; align-items: center; gap: .8cqw; animation: rise .35s ease-out; }
-.played .what { font: 700 2cqw/1 var(--display); letter-spacing: .04em; }
+.bl .bn { font: 700 1.45cqw/1.15 var(--display); }
+.bl .bt { font: 700 1.95cqw/1.2 var(--display); color: #ff8a6b; }
+.bl .br { font-size: 1.08cqw; color: #f2bc42; }
+.bl .bs { font-size: .98cqw; color: #b9c7bf; text-transform: uppercase; letter-spacing: .08em; margin-top: .35cqw; }
+.bl .bg { font-size: .98cqw; color: #cfd9d2; margin-top: .28cqw; }
+.played { display: flex; flex-direction: column; align-items: center; gap: .75cqw; animation: rise .3s ease-out; }
+.played .what { font: 700 1.95cqw/1 var(--display); letter-spacing: .04em; }
 .played .what b { color: #ffc94d; }
-.played.discard { opacity: .8; }
-@keyframes rise { from { transform: translateY(1.5cqw); opacity: 0; } to { transform: none; opacity: 1; } }
-.bigmsg { font: 700 4cqw/1.1 var(--display); letter-spacing: .05em; }
+.played.discard { opacity: .82; }
+@keyframes rise { from { transform: translateY(1.4cqw); opacity: 0; } to { transform: none; opacity: 1; } }
+.bigmsg { font: 700 3.8cqw/1.1 var(--display); letter-spacing: .05em; }
 .bigmsg.win { color: #ffc94d; } .bigmsg.lose { color: #ff8a6b; }
-/* viewing an earlier move: a note at the head of the middle of the table, above what that move shows */
-.tbl .banner { display: flex; align-items: center; gap: .8cqw; max-width: 100%; padding: .45cqw .5cqw .45cqw 1.1cqw;
-  border-radius: 999px; background: rgba(12,34,42,.92); color: #fff; font: 600 1.15cqw/1.25 var(--body);
+.tbl .banner { display: flex; align-items: center; gap: .8cqw; max-width: 100%; padding: .42cqw .5cqw .42cqw 1cqw;
+  border-radius: 999px; background: rgba(12,30,38,.94); color: #fff; font: 600 1.12cqw/1.25 var(--body);
   box-shadow: 0 0 0 .15cqw #ffc94d inset; }
 .tbl .banner span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tbl .banner button { flex: none; padding: .35cqw .8cqw; font-size: 1.1cqw; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; background: rgba(251,248,239,.95);
-  padding: 7px 10px; border-radius: 999px; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
-.toolbar .sep { width: 1px; background: var(--line); margin: 2px 4px; }
-button { font: 600 12.5px var(--body); border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer;
-  background: #ece6d6; color: var(--ink); white-space: nowrap; }
-button:hover { background: #e2dac6; }
-button.on { background: var(--ink); color: #fff; }
+.tbl .banner button { flex: none; padding: .3cqw .75cqw; font-size: 1.05cqw; }
+
+/* ---------------------------------------------------------------- toolbars, scrubber & play bar */
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; background: var(--panel);
+  border: 1px solid var(--line); padding: 7px 11px; border-radius: 12px; box-shadow: 0 6px 18px rgba(0,0,0,.3); max-width: 100%; }
+.toolbar .sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+button { font: 600 12px var(--body); border: 0; border-radius: 999px; padding: 5px 11px; cursor: pointer;
+  background: var(--btn); color: var(--ink); white-space: nowrap; }
+button:hover:not(:disabled) { background: var(--btn-h); }
+button.on { background: var(--btn-on); color: var(--btn-on-ink); }
 button.go { background: var(--bad); color: #fff; }
-button:disabled { opacity: .45; cursor: default; }
-/* outlook */
+button.go:hover:not(:disabled) { filter: brightness(1.1); }
+button.accent { background: var(--money); color: #151920; }
+button.accent:hover:not(:disabled) { filter: brightness(1.07); }
+button.blue { background: var(--chips); color: #fff; }
+button.blue:hover:not(:disabled) { filter: brightness(1.08); }
+button:disabled { opacity: .42; cursor: default; }
+select, input[type=text] { font: 12px var(--body); background: var(--panel-2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 8px; }
+input[type=text] { width: 96px; font-family: var(--mono); text-transform: uppercase; }
+
+.scrubber { display: flex; align-items: center; gap: 8px; width: 100%; max-width: calc((100vh - 165px) * 16 / 10);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; font-size: 11.5px; color: var(--muted); }
+.scrubber input[type=range] { flex: 1; accent-color: var(--chips); cursor: pointer; }
+.scrubber .ajumps { display: flex; gap: 3px; flex-wrap: wrap; }
+.scrubber .ajumps button { padding: 2px 6px; font-size: 10.5px; border-radius: 6px; }
+
+.advice-bar { width: 100%; max-width: calc((100vh - 165px) * 16 / 10); background: var(--panel); border: 1px solid var(--good);
+  border-radius: 11px; padding: 9px 13px; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+.advice-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
+.advice-head b { color: var(--good); }
+.advice-vals { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.advice-vals span { color: var(--ink); font-weight: 600; }
+.advice-top { display: grid; gap: 3px; margin-top: 6px; }
+.errbar { width: 100%; max-width: calc((100vh - 165px) * 16 / 10); background: rgba(230,89,76,.16); border: 1px solid var(--bad);
+  color: #ffb8b0; border-radius: 9px; padding: 6px 11px; font-size: 12px; }
+
+/* ---------------------------------------------------------------- hover popover */
+#popover { position: fixed; pointer-events: none; z-index: 999; max-width: 245px;
+  background: rgba(14, 19, 28, 0.96); color: #f3f1ea; border: 1.5px solid #52627c; border-radius: 10px;
+  padding: 8px 11px; font-size: 12px; line-height: 1.4; box-shadow: 0 10px 26px rgba(0,0,0,.55); }
+#popover .pt { font-family: var(--display); font-size: 15px; font-weight: 700; letter-spacing: .03em; display: flex; justify-content: space-between; gap: 8px; }
+#popover .pr { font-family: var(--body); font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; align-self: center; }
+#popover .pr.r1 { background: #265f9e; } #popover .pr.r2 { background: #297a4b; } #popover .pr.r3 { background: #ad342b; } #popover .pr.r4 { background: #753ea8; }
+#popover .pv { margin-top: 4px; font-family: var(--mono); font-size: 11.5px; }
+#popover .pv .c { color: #6cb4ff; } #popover .pv .m { color: #ff8a7a; } #popover .pv .x { color: #ff6b5e; font-weight: 700; }
+#popover .pm { margin-top: 4px; color: #a9b6c9; font-size: 11px; }
+
+/* ---------------------------------------------------------------- outlook, events, progress */
 #chart { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; touch-action: pan-y; }
 .readout { min-height: 34px; margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.4; font-variant-numeric: tabular-nums; }
 .readout b { color: var(--ink); }
-.plan { margin-top: 8px; padding: 6px 10px 7px; border-left: 3px solid var(--good); background: #f3eee0;
-  border-radius: 0 6px 6px 0; font-size: 12px; line-height: 1.45; color: var(--ink); }
+.plan { margin-top: 8px; padding: 7px 10px; border-left: 3px solid var(--good); background: var(--panel-2);
+  border-radius: 0 7px 7px 0; font-size: 12px; line-height: 1.45; color: var(--ink); }
 .plan .h { font-family: var(--display); font-weight: 700; font-size: 10.5px; letter-spacing: .09em;
   text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 .plan:empty { display: none; }
 .rewind { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-.rewind button { font-size: 12px; padding: 4px 10px; }
-.rewind .hint { font-size: 11.5px; color: var(--muted); }
-.legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: 3px; margin-right: 4px; }
+.rewind button { font-size: 11.5px; padding: 4px 10px; }
+.rewind .hint { font-size: 11px; color: var(--muted); }
+.legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.legend i { display: inline-block; width: 13px; height: 3px; border-radius: 2px; vertical-align: 3px; margin-right: 4px; }
 .tps { display: grid; gap: 4px; }
 .tp { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 1px 8px; width: 100%; text-align: left; padding: 5px 8px;
-  border-radius: 9px; border: 1px solid var(--line); background: #fff; font: 400 11.5px/1.3 var(--body); white-space: normal; }
-.tp:hover { background: #fff7dc; }
-.tp .n { grid-row: span 2; width: 22px; height: 22px; border-radius: 50%; color: #fff; display: grid; place-items: center;
-  font: 700 11px var(--body); }
-.tp .sw { font-weight: 700; } .tp .what { color: var(--muted); }
-#events { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 380px; overflow-y: auto; }
-#events li { font-size: 12.5px; line-height: 1.3; display: flex; gap: 7px; align-items: baseline; cursor: pointer;
-  border-radius: 6px; padding: 1px 3px; }
-#events li:hover { background: #f4eedf; }
-#events li.sel { background: #fff1c9; }
+  border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); font: 400 11.5px/1.3 var(--body); white-space: normal; }
+.tp:hover { border-color: var(--money); }
+.tp .n { grid-row: span 2; width: 22px; height: 22px; border-radius: 50%; color: #fff; display: grid; place-items: center; font: 700 11px var(--body); }
+.tp .sw { font-weight: 600; color: var(--ink); } .tp .what { color: var(--muted); }
+#events { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 360px; overflow-y: auto; }
+#events li { font-size: 12px; line-height: 1.32; display: flex; gap: 7px; align-items: baseline; cursor: pointer;
+  border-radius: 6px; padding: 2px 4px; }
+#events li:hover { background: var(--panel-2); }
+#events li.sel { background: rgba(242,188,66,.2); }
 #events li.sep { cursor: default; font-family: var(--display); letter-spacing: .07em; font-size: 11px; color: var(--muted);
   text-transform: uppercase; margin-top: 4px; }
 #events li.sep:hover { background: none; }
-#events .t { color: var(--muted); font-size: 11px; min-width: 30px; font-variant-numeric: tabular-nums; }
-#events .chip { width: 9px; height: 9px; border-radius: 50%; flex: none; transform: translateY(1px); }
+#events .t { color: var(--dim); font-size: 10.5px; font-family: var(--mono); min-width: 30px; font-variant-numeric: tabular-nums; }
+#events .chip { width: 8px; height: 8px; border-radius: 50%; flex: none; transform: translateY(1px); }
 .check { display: flex; gap: 10px; align-items: flex-start; }
-.check .icon { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff;
-  font-weight: 800; font-size: 16px; background: var(--good); }
+.check .icon { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+  font-weight: 800; font-size: 15px; background: var(--good); }
 .check.bad .icon { background: var(--bad); }
-.check.idle .icon { background: #9a9488; }
-.check .txt { font-size: 12.5px; line-height: 1.4; }
-.check .txt b { font-size: 13.5px; }
-.diffs { margin: 6px 0 0; padding-left: 16px; font: 11.5px/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  color: #7a2b20; word-break: break-word; }
+.check.idle .icon { background: #6b7480; }
+.check .txt { font-size: 12px; line-height: 1.4; }
+.check .txt b { font-size: 13px; }
+.diffs { margin: 6px 0 0; padding-left: 16px; font: 11px/1.4 var(--mono); color: #ff9c94; word-break: break-word; }
 table.levels { width: 100%; border-collapse: collapse; font-size: 12px; }
-table.levels td { padding: 2px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+table.levels td { padding: 3px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 table.levels td.l { color: var(--muted); }
 table.levels td.c { color: var(--chips); font-weight: 700; text-align: right; }
 table.levels td.m { color: var(--mult); font-weight: 700; }
-footer { color: #93aeb3; font-size: 11.5px; padding: 0 18px 14px; line-height: 1.5; }
-/* progress: every bot measured on this PC, and the running job live */
-#progchart { width: 100%; height: auto; display: block; }
-.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: #ece6d6; margin-bottom: 6px;
-  max-width: 100%; }
+#progchart, #ppochart { width: 100%; height: auto; display: block; }
+.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--btn); margin-bottom: 6px; max-width: 100%; }
 .seg button { padding: 4px 10px; font-size: 11.5px; background: transparent; overflow: hidden; text-overflow: ellipsis; }
-.seg button.on { background: var(--ink); color: #fff; }
+.seg button.on { background: var(--btn-on); color: var(--btn-on-ink); }
 #progview { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#progview select { font: inherit; font-size: 11.5px; padding: 4px 8px; border-radius: 999px; border: 1px solid #d8d1bf; background: #ece6d6; color: var(--ink); margin-bottom: 6px; }
+#progview select { font-size: 11.5px; padding: 4px 8px; border-radius: 999px; margin-bottom: 6px; }
 .tlines { display: grid; gap: 3px; }
-.trow { display: grid; grid-template-columns: minmax(0, 104px) minmax(0, 1fr) 52px; gap: 6px; align-items: center;
-  font-size: 11.5px; }
-.trow .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.trow svg { width: 100%; height: 18px; display: block; background: #f3eee0; border-radius: 3px; }
-.trow .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600; }
-.plist { display: grid; gap: 5px; margin-top: 6px; max-height: 360px; overflow-y: auto; overscroll-behavior: contain;
-  padding-right: 3px; align-content: start; }
+.trow { display: grid; grid-template-columns: minmax(0, 104px) minmax(0, 1fr) 54px; gap: 6px; align-items: center; font-size: 11.5px; }
+.trow .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.trow svg { width: 100%; height: 18px; display: block; background: var(--panel-2); border-radius: 3px; }
+.trow .v { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 11px; color: var(--ink); font-weight: 600; }
+.plist { display: grid; gap: 5px; margin-top: 6px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding-right: 3px; align-content: start; }
 .prow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; align-items: baseline; padding: 5px 8px;
-  border-radius: 9px; border: 1px solid var(--line); background: #fff; font-size: 12px; line-height: 1.3; }
+  border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2); font-size: 12px; line-height: 1.3; }
 .prow b { font-weight: 600; }
 .prow b small { font-weight: 400; color: var(--muted); }
 .prow .r { font-family: var(--display); font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
 .prow .d { grid-column: 1 / -1; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.prow.live { border-color: var(--good); background: #f1faf4; }
+.prow.live { border-color: var(--good); background: rgba(66,199,125,.12); }
 .prow.live .r { color: var(--good); }
 .pulse { animation: blink 1.6s ease-in-out infinite; }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
-@media (prefers-reduced-motion: reduce) { .pulse, .live .dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pulse, .live .dot, .rpill .ldot { animation: none; } }
+footer { color: #8da9ae; font-size: 11.5px; padding: 4px 18px 14px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -332,9 +439,21 @@ footer { color: #93aeb3; font-size: 11.5px; padding: 0 18px 14px; line-height: 1
   <div class="brand">BALATRO <span>META</span></div>
   <div class="pill" id="pill"><span class="dot"></span><span id="pilltext">Starting</span></div>
   <div class="where" id="where"></div>
+  <div class="spacer"></div>
+  <div class="modebar" role="group" aria-label="Viewer mode">
+    <button data-mode="replay" class="on" title="Watch saved runs from jobs">Replay</button>
+    <button data-mode="watch" title="Watch a trained policy checkpoint or the teacher play live on any seed">Watch Bot Live</button>
+    <button data-mode="human" title="Play Balatro directly on the Rust engine, or take over any bot run">Play / Take Over</button>
+  </div>
+  <button class="theme-btn" id="themebtn" title="Switch dark / light panels">Light UI</button>
 </header>
+
 <div class="layout">
   <div class="left">
+    <div class="card" id="ppocard" hidden>
+      <h2>Policy learner (PPO) <small id="pposub"></small></h2>
+      <div id="ppobody"></div>
+    </div>
     <div class="card">
       <h2>Your PC <small id="jobstate"></small></h2>
       <div id="pc"></div>
@@ -360,27 +479,54 @@ footer { color: #93aeb3; font-size: 11.5px; padding: 0 18px 14px; line-height: 1
     <div class="tablewrap">
       <div class="tbl" id="tbl"></div>
     </div>
-    <div class="toolbar">
+
+    <div class="errbar" id="playerr" hidden></div>
+
+    <div class="advice-bar" id="advicebar" hidden></div>
+
+    <div class="scrubber" id="scrubber" hidden>
+      <span id="scrublbl">M0 / 0</span>
+      <input type="range" id="scrubrange" min="0" max="0" value="0" aria-label="Move scrubber">
+      <div class="ajumps" id="ajumps"></div>
+    </div>
+
+    <div class="toolbar" id="replaybar">
       <button data-pick="best" title="Wins first, then the biggest hand; losses by how far they got">Best runs</button>
       <button data-pick="typical" title="Runs picked at random as the job plays them">Typical runs</button>
-      <button data-pick="rerolls" title="Runs in which the bot rerolled a boss (Director's Cut, Retcon)">Boss rerolls</button>
+      <button data-pick="rerolls" title="Runs in which the bot rerolled a boss">Boss rerolls</button>
       <span class="sep"></span>
       <button id="pause">&#10074;&#10074; Pause</button>
       <span class="sep"></span>
-      <button data-speed="1" title="Easy to follow">1&times;</button><button data-speed="2">2&times;</button>
-      <button data-speed="4">4&times;</button><button data-speed="max" title="As fast as the page can draw">Max</button>
+      <button data-speed="1">1&times;</button><button data-speed="2">2&times;</button>
+      <button data-speed="4">4&times;</button><button data-speed="max">Max</button>
       <span class="sep"></span>
       <button id="next" class="go">Next run</button>
+      <button id="takeover" class="accent" title="Pause replay and play interactively from this exact position">Take over here</button>
       <button id="analysis">Analysis: on</button>
+    </div>
+
+    <div class="toolbar" id="playbar" hidden>
+      <select id="botselect" title="Choose a policy checkpoint or bot"></select>
+      <select id="stakeselect" title="Stake"></select>
+      <input type="text" id="seedinput" placeholder="SEED (rnd)" maxlength="8" title="Optional 8-char seed">
+      <button id="playstart" class="blue">New run</button>
+      <span class="sep"></span>
+      <button id="botstep" class="accent">Step bot</button>
+      <button id="botauto">Auto: off</button>
+      <button id="askbot" class="blue" title="Ask the selected bot what it would do here without stepping">Ask bot</button>
+      <button id="playundo">Undo</button>
+      <button id="switchhuman" class="accent" hidden>Take over</button>
+      <span class="sep"></span>
+      <button id="playexit">Back to replay</button>
     </div>
   </div>
 
   <div class="right">
     <div class="card">
-      <h2>Now replaying <small id="source"></small></h2>
+      <h2>Now <span id="abouthdr">replaying</span> <small id="source"></small></h2>
       <div id="about"></div>
     </div>
-    <div class="card">
+    <div class="card" id="outlookcard">
       <h2>Run outlook <small>quick playouts</small></h2>
       <svg id="chart" viewBox="0 0 300 170" role="img" aria-label="Projected outcome of the run after each move"></svg>
       <div class="legend"><span><i style="background:var(--chips)"></i>projected final ante</span>
@@ -390,7 +536,7 @@ footer { color: #93aeb3; font-size: 11.5px; padding: 0 18px 14px; line-height: 1
       <div class="rewind">
         <button id="prev">&#9664; Move</button><button id="nextm">Move &#9654;</button>
         <button id="tolive" class="on">Live</button>
-        <span class="hint">Click or drag the chart to see an earlier move</span>
+        <span class="hint">Click or drag chart &middot; &larr;/&rarr; keys</span>
       </div>
       <div class="mini-h">Turning points</div>
       <div class="tps" id="tps"><div class="empty">They appear once the run has a few projected moves.</div></div>
@@ -409,15 +555,42 @@ footer { color: #93aeb3; font-size: 11.5px; padding: 0 18px 14px; line-height: 1
     </div>
   </div>
 </div>
-<footer>The search plays its runs in the engine on your PC; the middle of the page replays one of them with the same
-  engine, drawn with the art from your own copy of Balatro (read at start-up, kept in memory, never stored). A hidden
-  copy of your Balatro checks the engine against the real game. Nothing leaves your PC.</footer>
+
+<div id="popover" hidden></div>
+
+<footer>Runs play in the exact Rust engine on your PC; table art comes from your own Balatro in memory only (never stored). Interactive policy advice runs on CPU so it never competes with GPU training. Nothing leaves your PC.</footer>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const S = { state: null, run: null, moves: [], proj: {}, sel: null, selView: null, speed: '1', paused: false,
-  analysis: true, pick: 'best', runId: '', pcAt: 0, polledAt: 0 };
+const STAKE_NAMES = ['White', 'Red', 'Green', 'Black', 'Blue', 'Purple', 'Orange', 'Gold'];
+const PPO_COLORS = ['#42c77d', '#4496f5', '#f2bc42', '#f05d52', '#a87bf0', '#5fd6d0'];
+
+const S = {
+  state: null, run: null, moves: [], proj: {}, sel: null, selView: null,
+  speed: '1', paused: false, analysis: true, pick: 'best', runId: '', polledAt: 0,
+  mode: 'replay', // 'replay' | 'watch' | 'human'
+  play: null, selectedCards: new Set(), botAuto: false, botBusy: false, playErr: '',
+  ppo: null, ppoRun: null,
+  progView: null, progStake: null, searchView: null,
+};
+
+// Populate stake dropdown once
+$('stakeselect').innerHTML = STAKE_NAMES.map((n, i) => `<option value="${i + 1}">${n} Stake</option>`).join('');
+
+// Theme persistence
+try {
+  if (localStorage.getItem('bm_theme') === 'light') {
+    document.body.classList.add('light');
+    $('themebtn').textContent = 'Dark UI';
+  }
+} catch (e) {}
+$('themebtn').onclick = () => {
+  const light = document.body.classList.toggle('light');
+  $('themebtn').textContent = light ? 'Dark UI' : 'Light UI';
+  try { localStorage.setItem('bm_theme', light ? 'light' : 'dark'); } catch (e) {}
+  render();
+};
 
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function num(x) {
@@ -436,9 +609,17 @@ function ago(t) {
 function isoAgo(iso) { const t = Date.parse(iso); return Number.isNaN(t) ? '' : ago(t / 1000); }
 function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
 function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {}) });
+  return r.json();
+}
 async function post(body) {
-  try { await fetch('/api/control', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) }); }
-  catch (e) { /* the next poll shows the state */ }
+  try { await postJSON('/api/control', body); } catch (e) {}
+}
+function setErr(msg) {
+  S.playErr = msg || '';
+  $('playerr').hidden = !S.playErr;
+  $('playerr').textContent = S.playErr;
 }
 
 // ------------------------------------------------------------------ polling
@@ -463,12 +644,153 @@ async function pollState() {
   } catch (e) {
     setPill('bad', 'Viewer stopped');
   }
-  setTimeout(pollState, S.speed === 'max' ? 250 : 400);
+  setTimeout(pollState, S.speed === 'max' ? 250 : 450);
 }
 
-// ------------------------------------------------------------------ your game's pictures
-// The viewer reads them from your installed Balatro at start-up and serves them only to this browser; if it
-// can't, ART stays null and the page draws its own cards.
+async function pollPolicy() {
+  try {
+    const r = await fetch('/api/policy', { cache: 'no-store' });
+    if (r.ok) {
+      S.ppo = await r.json();
+      if (!S.ppoRun && S.ppo.runs && S.ppo.runs.length) {
+        const active = S.ppo.runs.find(x => x.active);
+        S.ppoRun = (active || S.ppo.runs[0]).name;
+      }
+      syncBotDropdown();
+      renderPPO();
+      updateHeaderPill();
+    }
+  } catch (e) {}
+  setTimeout(pollPolicy, 5000);
+}
+
+function syncBotDropdown() {
+  const sel = $('botselect');
+  const prev = sel.value;
+  const cks = (S.ppo && S.ppo.checkpoints) || [];
+  const opts = [
+    ...cks.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`),
+    `<option value="teacher">Teacher Bot (Search + Value)</option>`,
+    `<option value="greedy">Greedy Bot (Fast baseline)</option>`,
+  ];
+  const html = opts.join('');
+  if (sel._html !== html) {
+    sel._html = html;
+    sel.innerHTML = html;
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+  }
+}
+
+// ------------------------------------------------------------------ interactive play / live bot
+function inPlay() { return S.mode !== 'replay'; }
+function selMask() {
+  let m = 0;
+  S.selectedCards.forEach(i => { m |= (1 << i); });
+  return m;
+}
+function clearSel() { S.selectedCards.clear(); }
+
+async function startPlay(opts) {
+  setErr('');
+  S.botAuto = false;
+  try {
+    const res = await postJSON('/api/play/start', opts);
+    if (res.error) { setErr(res.error); return; }
+    const st = res.state || res;
+    S.play = st;
+    S.mode = st.mode || opts.mode || 'human';
+    clearSel();
+    if (st.seed) $('seedinput').value = st.seed;
+    if (st.stake) $('stakeselect').value = String(st.stake);
+    render();
+  } catch (e) { setErr('Failed to start session: ' + e.message); }
+}
+
+async function sendMove(kind, arg) {
+  if (!S.play || !S.play.active || S.botBusy) return;
+  setErr('');
+  try {
+    const res = await postJSON('/api/play/move', { kind, arg });
+    if (res.state) S.play = res.state;
+    if (!res.ok) setErr(res.error || 'Move refused by engine');
+    else clearSel();
+    render();
+  } catch (e) { setErr('Move error: ' + e.message); }
+}
+
+async function doBotStep() {
+  if (!S.play || !S.play.active || S.play.over || S.botBusy) return false;
+  S.botBusy = true;
+  setErr('');
+  renderPlayControls();
+  try {
+    const res = await postJSON('/api/play/bot_step', { bot: $('botselect').value });
+    if (res.state) S.play = res.state;
+    if (!res.ok) { setErr(res.error || 'Bot step failed'); S.botAuto = false; }
+    clearSel();
+    return !!res.ok && !(S.play && S.play.over);
+  } catch (e) {
+    setErr('Bot step error: ' + e.message);
+    S.botAuto = false;
+    return false;
+  } finally {
+    S.botBusy = false;
+    render();
+  }
+}
+
+async function doAskBot() {
+  if (!S.play || !S.play.active || S.play.over || S.botBusy) return;
+  S.botBusy = true;
+  setErr('');
+  renderPlayControls();
+  try {
+    const res = await postJSON('/api/play/advice', { bot: $('botselect').value });
+    if (res.state) S.play = res.state;
+    if (!res.ok) setErr(res.error || 'Advice failed');
+  } catch (e) { setErr('Advice error: ' + e.message); }
+  finally {
+    S.botBusy = false;
+    render();
+  }
+}
+
+async function doUndo() {
+  if (!S.play || !S.play.active || S.botBusy) return;
+  setErr('');
+  S.botAuto = false;
+  try {
+    const res = await postJSON('/api/play/undo', {});
+    if (res.state) S.play = res.state;
+    clearSel();
+    render();
+  } catch (e) { setErr('Undo failed: ' + e.message); }
+}
+
+async function exitPlay() {
+  S.botAuto = false;
+  S.mode = 'replay';
+  setErr('');
+  clearSel();
+  try { await postJSON('/api/play/stop', {}); } catch (e) {}
+  S.play = null;
+  render();
+}
+
+let autoTimer = null;
+async function tickAuto() {
+  if (!S.botAuto || !inPlay() || !S.play || S.play.over) { S.botAuto = false; renderPlayControls(); return; }
+  const cont = await doBotStep();
+  if (cont && S.botAuto) {
+    const delay = { '1': 850, '2': 420, '4': 180, 'max': 40 }[S.speed] || 420;
+    autoTimer = setTimeout(tickAuto, delay);
+  } else {
+    S.botAuto = false;
+    renderPlayControls();
+  }
+}
+
+// ------------------------------------------------------------------ game art sprites
 let ART = null;
 async function loadArt() {
   try {
@@ -480,11 +802,10 @@ async function loadArt() {
       document.fonts.add(await f.load());
       $('tbl').classList.add('gamefont');
     }
-  } catch (e) { /* the page's own cards */ }
+  } catch (e) {}
   render();
 }
 function cell(key, soul) {
-  // One sprite as background layer parts: [image, size, position].
   const s = ART && ART.sprites[key]; if (!s) return null;
   const a = ART.atlases[s[0]]; if (!a) return null;
   const x = soul ? s[3] : s[1], y = soul ? s[4] : s[2];
@@ -493,7 +814,6 @@ function cell(key, soul) {
     `${a.cols > 1 ? (x / (a.cols - 1) * 100).toFixed(4) : 0}% ${a.rows > 1 ? (y / (a.rows - 1) * 100).toFixed(4) : 0}%`];
 }
 function layers(list) {
-  // Background layers, the first on top; null when the bottom layer is missing.
   const ok = list.filter(Boolean);
   if (!ok.length || !list[list.length - 1]) return null;
   return `background-image:${ok.map(l => l[0]).join(',')};background-size:${ok.map(l => l[1]).join(',')};` +
@@ -511,38 +831,92 @@ function tagHTML(name) {
   return st ? `<span class="art tagart" style="${st}" title="${esc(name)}"></span>` : esc(name);
 }
 
-// ------------------------------------------------------------------ drawing the game
+// ------------------------------------------------------------------ rich hover popover
+let POP_MAP = {};
+let popSeq = 0;
+function regPop(info) { const id = 'p' + (++popSeq); POP_MAP[id] = info; return ` data-pop="${id}"`; }
+function showPop(id, ev) {
+  const info = POP_MAP[id];
+  const el = $('popover');
+  if (!info) { el.hidden = true; return; }
+  el.innerHTML = info;
+  el.hidden = false;
+  const pad = 12, w = el.offsetWidth, h = el.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY - h - 10;
+  if (x + w + pad > window.innerWidth) x = Math.max(pad, ev.clientX - w - 14);
+  if (y < pad) y = Math.min(window.innerHeight - h - pad, ev.clientY + 16);
+  el.style.left = x + 'px';
+  el.style.top = y + 'px';
+}
+document.addEventListener('pointermove', ev => {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-pop]') : null;
+  if (t) showPop(t.dataset.pop, ev);
+  else $('popover').hidden = true;
+});
+document.addEventListener('pointerleave', () => { $('popover').hidden = true; });
+
+// ------------------------------------------------------------------ drawing cards, jokers & table
 const SUIT = { S: ['♠', false], H: ['♥', true], D: ['♦', true], C: ['♣', false] };
 const RANK = { T: '10' };
 const ENH_TAG = { BONUS: '+30 chips', MULT: '+4 mult', GLASS: 'Glass', STEEL: 'Steel', STONE: 'Stone', GOLD: 'Gold',
   LUCKY: 'Lucky', WILD: 'Wild' };
+const RARITY_NM = { 1: 'Common', 2: 'Uncommon', 3: 'Rare', 4: 'Legendary' };
 
-function cardHTML(c, small) {
+function cardPop(c) {
+  if (c.face_down) return `<div class="pt">Face down card</div><div class="pm">Hidden until played or flipped</div>`;
+  const [s, r] = (c.key || '?_?').split('_');
+  const names = { S: 'Spades', H: 'Hearts', D: 'Diamonds', C: 'Clubs' };
+  const ranks = { T: '10', J: 'Jack', Q: 'Queen', K: 'King', A: 'Ace' };
+  const bits = [];
+  if (c.enhancement) bits.push(cap(c.enhancement.toLowerCase()));
+  if (c.edition) bits.push(cap(c.edition.toLowerCase()));
+  if (c.seal) bits.push(cap(c.seal.toLowerCase()) + ' seal');
+  if (c.perma_bonus) bits.push(`+${c.perma_bonus} extra chips`);
+  if (c.debuff) bits.push('Debuffed');
+  return `<div class="pt">${esc(ranks[r] || r)} of ${esc(names[s] || s)}</div>` +
+    (bits.length ? `<div class="pm">${esc(bits.join(' · '))}</div>` : '');
+}
+function jokerPop(j) {
+  if (j.face_down) return `<div class="pt">Face down joker</div><div class="pm">Hidden by boss blind</div>`;
+  const r = j.rarity || 1;
+  const vals = [];
+  if (j.chips) vals.push(`<span class="c">+${num(j.chips)} Chips</span>`);
+  if (j.mult) vals.push(`<span class="m">+${num(j.mult)} Mult</span>`);
+  if (j.x_mult && j.x_mult !== 1) vals.push(`<span class="x">X${+j.x_mult.toFixed(2)} Mult</span>`);
+  const meta = [];
+  if (j.edition) meta.push(cap(j.edition.toLowerCase()));
+  if (j.hand) meta.push(j.hand);
+  if (j.eternal) meta.push('Eternal');
+  if (j.perishable !== null && j.perishable !== undefined) meta.push(`Perishable (${j.perishable} left)`);
+  if (j.rental) meta.push('Rental');
+  if (j.debuff) meta.push('Debuffed');
+  if (j.sell !== undefined) meta.push(`Sells $${j.sell}`);
+  if (j.cost !== undefined) meta.push(`Cost $${j.cost}`);
+  return `<div class="pt"><span>${esc(j.name || j.key)}</span><span class="pr r${r}">${RARITY_NM[r] || 'Joker'}</span></div>` +
+    (vals.length ? `<div class="pv">${vals.join(' &middot; ')}</div>` : '') +
+    (meta.length ? `<div class="pm">${esc(meta.join(' · '))}</div>` : '');
+}
+
+function cardHTML(c, small, extraCls = '', dataAttrs = '') {
   if (!c) return '';
+  const pop = regPop(cardPop(c));
   if (ART) {
     const base = c.face_down ? 'b_red' : (ENH_KEY[c.enhancement] || 'c_base');
     const face = c.face_down || c.enhancement === 'STONE' ? null : c.key;
     const seal = c.seal && !c.face_down ? 'seal_' + cap(c.seal.toLowerCase()) : null;
     const st = layers([seal && cell(seal), face && cell(face), cell(base)]);
-    if (st) return `<div class="pc art${small ? ' sm' : ''}${c.edition && !c.face_down ? ' ed-' + c.edition : ''}${c.debuff ? ' debuff' : ''}" ` +
-      `style="${st}" title="${esc(c.face_down ? 'Face down' : cardTitle(c))}"></div>`;
+    if (st) return `<div class="pc art${small ? ' sm' : ''}${c.edition && !c.face_down ? ' ed-' + c.edition : ''}${c.debuff ? ' debuff' : ''} ${extraCls}" ` +
+      `style="${st}"${pop}${dataAttrs}></div>`;
   }
-  if (c.face_down) return `<div class="pc down${small ? ' sm' : ''}"></div>`;
+  if (c.face_down) return `<div class="pc down${small ? ' sm' : ''} ${extraCls}"${pop}${dataAttrs}></div>`;
   const [s, r] = (c.key || '?_?').split('_');
   const [sym, red] = SUIT[s] || ['?', false];
   const rank = RANK[r] || r;
   const cls = ['pc', small ? 'sm' : '', red ? 'red' : '', c.enhancement ? 'e-' + c.enhancement : '',
-    c.edition ? 'ed-' + c.edition : '', c.debuff ? 'debuff' : ''].filter(Boolean).join(' ');
+    c.edition ? 'ed-' + c.edition : '', c.debuff ? 'debuff' : '', extraCls].filter(Boolean).join(' ');
   const tag = c.enhancement ? `<div class="tag">${esc(ENH_TAG[c.enhancement] || c.enhancement)}</div>` : '';
-  return `<div class="${cls}" title="${esc(cardTitle(c))}"><div class="rk">${esc(rank)}<i>${sym}</i></div>` +
+  return `<div class="${cls}"${pop}${dataAttrs}><div class="rk">${esc(rank)}<i>${sym}</i></div>` +
     `<div class="pip">${sym}</div>${tag}${c.seal ? `<div class="seal ${c.seal}"></div>` : ''}</div>`;
-}
-function cardTitle(c) {
-  const [s, r] = (c.key || '?_?').split('_');
-  const names = { S: 'Spades', H: 'Hearts', D: 'Diamonds', C: 'Clubs' };
-  const ranks = { T: '10', J: 'Jack', Q: 'Queen', K: 'King', A: 'Ace' };
-  return `${ranks[r] || r} of ${names[s] || s}` + (c.enhancement ? `, ${c.enhancement.toLowerCase()}` : '') +
-    (c.edition ? `, ${c.edition.toLowerCase()}` : '') + (c.seal ? `, ${c.seal.toLowerCase()} seal` : '') + (c.debuff ? ', debuffed' : '');
 }
 function jokerVals(j) {
   const vals = [];
@@ -551,49 +925,85 @@ function jokerVals(j) {
   if (j.chips) vals.push(`<span class="c">+${num(j.chips)}</span>`);
   return vals.join(' ');
 }
-function jokerHTML(j) {
+function jokerHTML(j, idx = -1, nj = 0, interactive = false, advSlot = false) {
+  const pop = regPop(jokerPop(j));
+  const advCls = advSlot ? ' adv' : '';
+  let body;
   if (ART) {
     const stickers = [j.eternal && cell('sticker_eternal'), j.perishable !== null && j.perishable !== undefined && cell('sticker_perishable'),
       j.rental && cell('sticker_rental')];
     const st = j.face_down ? layers([cell('b_red')]) : layers([cell(j.key, true), ...stickers, cell(j.key)]);
     if (st) {
       const v = j.face_down ? '' : jokerVals(j);
-      return `<div class="item"><div class="jk art${j.edition ? ' ed-' + j.edition : ''}${j.debuff ? ' debuff' : ''}" style="${st}" ` +
-        `title="${esc(j.face_down ? 'Face down' : j.name)}"></div>${j.sell !== undefined || v ? `<div class="cap">${v}${v ? ' · ' : ''}${j.sell !== undefined ? '$' + j.sell : ''}</div>` : ''}</div>`;
+      body = `<div class="jk art${j.edition ? ' ed-' + j.edition : ''}${j.debuff ? ' debuff' : ''}${advCls}" style="${st}"${pop}></div>` +
+        (j.sell !== undefined || v ? `<div class="cap">${v}${v ? ' · ' : ''}${j.sell !== undefined ? '$' + j.sell : ''}</div>` : '');
     }
   }
-  if (j.face_down) return `<div class="jk down"></div>`;
-  const vals = [];
-  if (j.mult) vals.push(`<span class="m">+${num(j.mult)} Mult</span>`);
-  if (j.x_mult && j.x_mult !== 1) vals.push(`<span class="x">X${+j.x_mult.toFixed(2)}</span>`);
-  if (j.chips) vals.push(`<span class="c">+${num(j.chips)} Chips</span>`);
-  if (j.hand) vals.push(`<span>${esc(j.hand)}</span>`);
-  const cls = ['jk', 'r' + (j.rarity || 1), j.edition ? 'ed-' + j.edition : '', j.debuff ? 'debuff' : ''].filter(Boolean).join(' ');
-  const extra = [j.eternal ? 'Eternal' : '', j.perishable !== null && j.perishable !== undefined ? `Perishable ${j.perishable}` : '',
-    j.rental ? 'Rental' : ''].filter(Boolean).join(' · ');
-  return `<div class="${cls}" title="${esc(j.name)}${j.edition ? ' (' + esc(j.edition.toLowerCase()) + ')' : ''}">` +
-    `<div class="nm">${esc(j.name)}</div><div class="val">${vals.join('<br>')}${extra ? `<br><span>${esc(extra)}</span>` : ''}</div>` +
-    `<div class="sell">${j.sell !== undefined ? 'sells $' + j.sell : ''}</div></div>`;
+  if (!body) {
+    if (j.face_down) body = `<div class="jk down${advCls}"${pop}></div>`;
+    else {
+      const vals = [];
+      if (j.mult) vals.push(`<span class="m">+${num(j.mult)} Mult</span>`);
+      if (j.x_mult && j.x_mult !== 1) vals.push(`<span class="x">X${+j.x_mult.toFixed(2)}</span>`);
+      if (j.chips) vals.push(`<span class="c">+${num(j.chips)} Chips</span>`);
+      if (j.hand) vals.push(`<span>${esc(j.hand)}</span>`);
+      const cls = ['jk', 'r' + (j.rarity || 1), j.edition ? 'ed-' + j.edition : '', j.debuff ? 'debuff' : '', advCls].filter(Boolean).join(' ');
+      body = `<div class="${cls}"${pop}><div class="nm">${esc(j.name)}</div><div class="val">${vals.join('<br>')}</div>` +
+        `<div class="sell">${j.sell !== undefined ? '$' + j.sell : ''}</div></div>`;
+    }
+  }
+  let ctrl = '';
+  if (interactive && idx >= 0) {
+    const lk = (S.play && S.play.legal_kinds) || [];
+    const btns = [];
+    if (lk[9] && idx > 0) btns.push(`<button data-act="mvj" data-i="${idx}" data-to="${idx - 1}" title="Move left">&larr;</button>`);
+    if (lk[9] && idx < nj - 1) btns.push(`<button data-act="mvj" data-i="${idx}" data-to="${idx + 1}" title="Move right">&rarr;</button>`);
+    if (lk[10] && !j.eternal) btns.push(`<button class="sell" data-act="sellj" data-i="${idx}" title="Sell joker">$${j.sell ?? ''}</button>`);
+    if (btns.length) ctrl = `<div class="actmini">${btns.join('')}</div>`;
+  }
+  return `<div class="item">${body}${ctrl}</div>`;
 }
-function consHTML(c, extraCls) {
+function consHTML(c, extraCls = '', idx = -1, interactive = false, advSlot = false) {
+  const pop = regPop(`<div class="pt">${esc(c.name || c.key)}</div><div class="pm">${esc([c.set || extraCls, c.edition && cap(c.edition.toLowerCase()), c.cost !== undefined ? '$' + c.cost : ''].filter(Boolean).join(' · '))}</div>`);
+  const advCls = advSlot ? ' adv' : '';
+  let face;
   if (ART) {
     const st = layers([cell(c.key, true), cell(c.key)]);
-    if (st) return `<div class="cs art${c.edition ? ' ed-' + c.edition : ''}" style="${st}" title="${esc(c.name || c.key)}"></div>`;
+    if (st) face = `<div class="cs art${c.edition ? ' ed-' + c.edition : ''}${advCls}" style="${st}"${pop}></div>`;
   }
-  const set = c.set || (extraCls === 'voucher' ? 'voucher' : '');
-  return `<div class="cs ${esc(set)} ${extraCls || ''} ${c.edition ? 'ed-' + c.edition : ''}">${esc(c.name || c.key)}` +
-    `${c.set ? `<small>${esc(c.set)}</small>` : ''}</div>`;
+  if (!face) {
+    const set = c.set || (extraCls === 'voucher' ? 'voucher' : '');
+    face = `<div class="cs ${esc(set)} ${extraCls} ${c.edition ? 'ed-' + c.edition : ''}${advCls}"${pop}>${esc(c.name || c.key)}` +
+      `${c.set ? `<small>${esc(c.set)}</small>` : ''}</div>`;
+  }
+  if (!interactive || idx < 0) return face;
+  const lk = (S.play && S.play.legal_kinds) || [];
+  const lim = ((S.play && S.play.sel_limits && S.play.sel_limits.consumables) || [])[idx] || [0, 0];
+  const nsel = S.selectedCards.size;
+  const canUse = lk[17] && (lim[1] === 0 || (nsel >= lim[0] && nsel <= lim[1]));
+  const needTxt = lim[1] > 0 ? ` (${lim[0] === lim[1] ? lim[0] : lim[0] + '-' + lim[1]} card${lim[1] > 1 ? 's' : ''})` : '';
+  const btns = [];
+  if (lk[17]) btns.push(`<button data-act="usec" data-i="${idx}" ${canUse ? '' : 'disabled'} title="Use${needTxt}">Use</button>`);
+  if (lk[16]) btns.push(`<button class="sell" data-act="sellc" data-i="${idx}" title="Sell">Sell</button>`);
+  return `<div class="item">${face}${btns.length ? `<div class="actmini">${btns.join('')}</div>` : ''}</div>`;
 }
-function itemHTML(i, kind) {
-  // A shop or pack item: a joker, a consumable, a playing card, a voucher or a pack.
+function itemHTML(i, kind, idx = -1, interactive = false, advSlot = false) {
+  const advCls = advSlot ? ' adv' : '';
+  const clickCls = interactive ? ' clickable' : '';
+  let data = '';
+  if (interactive && idx >= 0) {
+    const act = kind === 'row' ? 'buy' : kind === 'voucher' ? 'vou' : kind === 'pack' ? 'open' : 'pchoose';
+    data = ` data-act="${act}" data-i="${idx}"`;
+  }
   let face;
   const st = ART && (kind === 'voucher' || kind === 'pack') && layers([cell(i.key)]);
-  if (st) face = `<div class="cs art" style="${st}" title="${esc(i.name || i.key)}"></div>`;
-  else if (kind === 'voucher') face = consHTML(i, 'voucher');
-  else if (kind === 'pack') face = `<div class="cs pack">${esc(i.name || i.key)}</div>`;
-  else if (i.key && /^[SHDC]_/.test(i.key)) face = cardHTML(i);
-  else if (i.set) face = consHTML(i);
-  else face = jokerHTML(i);
+  const pop = regPop(`<div class="pt">${esc(i.name || i.key)}</div><div class="pm">${esc([kind, i.cost !== undefined ? '$' + i.cost : ''].filter(Boolean).join(' · '))}</div>`);
+  if (st) face = `<div class="cs art${clickCls}${advCls}" style="${st}"${pop}${data}></div>`;
+  else if (kind === 'voucher') face = `<div class="cs voucher${clickCls}${advCls}"${pop}${data}>${esc(i.name || i.key)}</div>`;
+  else if (kind === 'pack') face = `<div class="cs pack${clickCls}${advCls}"${pop}${data}>${esc(i.name || i.key)}</div>`;
+  else if (i.key && /^[SHDC]_/.test(i.key)) face = cardHTML(i, false, clickCls + advCls, data);
+  else if (i.set) face = `<div class="${clickCls}"${data}>${consHTML(i, '', -1, false, advSlot)}</div>`;
+  else face = `<div class="${clickCls}"${data}>${jokerHTML(i, -1, 0, false, advSlot)}</div>`;
   return `<div class="item">${face}${i.cost !== undefined ? `<div class="price">$${i.cost}</div>` : ''}</div>`;
 }
 
@@ -613,35 +1023,34 @@ function sidebar(v, m) {
   const hand = m && m.kind === 6 ? `${esc(m.hand || '')} <small>${num(m.score)} chips</small>` :
     (v.last_hand ? `<small>Last hand:</small> ${esc(v.last_hand)}` : '');
   const score = num(v.chips);
+  const ratio = inBlind && v.blind_score > 0 ? Math.min(1, (v.chips || 0) / v.blind_score) : 0;
+  const pbar = inBlind && v.blind_score > 0
+    ? `<div class="pbar"><i class="${ratio >= 1 ? 'beat' : ''}" style="width:${(ratio * 100).toFixed(1)}%"></i></div>` : '';
   return `<aside class="ts">${blind}` +
-    `<div class="box scorebox"><div class="lab">Round<br>score</div>` +
-    `<div class="score"${score.length > 9 ? ' style="font-size:2.1cqw"' : ''}>${score}</div></div>` +
+    `<div class="box scorebox"><div class="scoretop"><div class="lab">Round<br>score</div>` +
+    `<div class="score"${score.length > 9 ? ' style="font-size:2.05cqw"' : ''}>${score}</div></div>${pbar}</div>` +
     `<div class="handline">${hand}</div>` +
     `<div class="trio"><div class="box hands"><div class="lab">Hands</div><b>${v.hands_left}</b></div>` +
     `<div class="box disc"><div class="lab">Discards</div><b>${v.discards_left}</b></div>` +
     `<div class="box money"><b>$${v.money}</b></div></div>` +
-    `<div class="pair"><div class="box"><div class="lab">Ante</div><b>${v.ante}<small style="font-size:1.3cqw">/8</small></b></div>` +
+    `<div class="pair"><div class="box"><div class="lab">Ante</div><b>${v.ante}<small style="font-size:1.25cqw">/8</small></b></div>` +
     `<div class="box"><div class="lab">Round</div><b>${v.round}</b></div></div>` +
     `<div class="ri">${vouchersInfo(v)}${deckInfo(v)}${levelsInfo(v)}</div></aside>`;
 }
 
-// The run in detail (the left panel, under the counters), drawn with your game's pictures when the viewer has
-// them: the vouchers bought, every card in the deck by suit and rank (the whole deck, as the shop shows it),
-// the deck's enhancements, seals and editions, and the hands levelled or played.
 const DECK_SUITS = ['S', 'H', 'C', 'D'];
 const DECK_RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
 const MOD_ORDER = { enhancement: ['BONUS', 'MULT', 'WILD', 'GLASS', 'STEEL', 'STONE', 'GOLD', 'LUCKY'],
   seal: ['GOLD', 'RED', 'BLUE', 'PURPLE'], edition: ['FOIL', 'HOLO', 'POLYCHROME', 'NEGATIVE'] };
 const SHORT_HAND = { 'Three of a Kind': '3 of a Kind', 'Four of a Kind': '4 of a Kind', 'Five of a Kind': '5 of a Kind',
   'Straight Flush': 'Str. Flush' };
-const PANEL_W = 23.6;  // the left panel's inner width, in cqw
+const PANEL_W = 23.6;
 
 function vouchersInfo(v) {
   const names = v.vouchers || [], keys = v.voucher_keys || [];
   let body = '<div class="none">None bought yet</div>';
   const icons = ART && names.length && names.map((n, i) => keys[i] && layers([cell(keys[i])]));
   if (icons && icons.every(Boolean)) {
-    // One row; a long list overlaps, like cards in a crowded hand.
     const w = 2.2, k = names.length;
     const ov = k > 1 && k * w + (k - 1) * 0.25 > PANEL_W ? (PANEL_W - k * w) / (k - 1) : 0.25;
     body = `<div class="vrow" style="--ov:${ov.toFixed(2)}cqw">` +
@@ -651,10 +1060,7 @@ function vouchersInfo(v) {
   }
   return `<div class="sec ri-vouchers"><div class="lab">Vouchers<span>${names.length || ''}</span></div>${body}</div>`;
 }
-
 function deckTally(cards) {
-  // Each card's count by key in the whole deck (Stone cards have no rank or suit and are left out), and how many
-  // cards carry each enhancement, seal and edition.
   const t = { full: {}, enhancement: {}, seal: {}, edition: {} };
   for (const c of cards) {
     for (const f of ['enhancement', 'seal', 'edition']) if (c[f]) t[f][c[f]] = (t[f][c[f]] || 0) + 1;
@@ -663,7 +1069,6 @@ function deckTally(cards) {
   }
   return t;
 }
-
 function modHTML(field, name, n) {
   const low = name.toLowerCase();
   const label = field === 'seal' ? `${cap(low)} seal` : field === 'enhancement' ? `${cap(low)} card` : cap(low);
@@ -676,11 +1081,9 @@ function modHTML(field, name, n) {
   const icon = st ? `<span class="art mc${cls}" style="${st}"></span>` : `<span class="mt ${field === 'seal' ? name : ''}">${esc(label)}</span>`;
   return `<span class="mod" title="${esc(label)}: ${n} in the deck">${icon}&times;${n}</span>`;
 }
-
 function deckInfo(v) {
   const cards = v.deck_cards;
   if (!cards) return '';
-  // Always the whole deck, even mid-blind: what the run has built, not what is left to draw this round.
   const t = deckTally(cards);
   let g = '<span></span>' + DECK_RANKS.map(r => `<span class="h">${RANK[r] || r}</span>`).join('') + '<span class="h">&Sigma;</span>';
   const byRank = {};
@@ -689,28 +1092,23 @@ function deckInfo(v) {
     let row = 0, cells = '';
     for (const r of DECK_RANKS) {
       const n = t.full[s + '_' + r] || 0;
-      row += n;
-      byRank[r] = (byRank[r] || 0) + n;
+      row += n; byRank[r] = (byRank[r] || 0) + n;
       cells += `<span class="${!n ? 'n0' : n > 1 ? 'dup' : ''}">${n || '&middot;'}</span>`;
     }
     all += row;
     g += `<span class="s ${s}">${SUIT[s][0]}</span>${cells}<span class="t ${s}">${row}</span>`;
   }
-  g += '<span class="h">&Sigma;</span>' + DECK_RANKS.map(r => `<span class="t">${byRank[r]}</span>`).join('') +
-    `<span class="t">${all}</span>`;
-  const head = `${v.deck_total ?? cards.length} cards`;
+  g += '<span class="h">&Sigma;</span>' + DECK_RANKS.map(r => `<span class="t">${byRank[r]}</span>`).join('') + `<span class="t">${all}</span>`;
   const mods = [];
   for (const f of ['enhancement', 'seal', 'edition']) {
     const names = MOD_ORDER[f].concat(Object.keys(t[f]).filter(k => !MOD_ORDER[f].includes(k)));
     for (const name of names) if (t[f][name]) mods.push(modHTML(f, name, t[f][name]));
   }
-  return `<div class="sec ri-deck"><div class="lab">Deck<span>${head}</span></div><div class="dgrid">${g}</div>` +
-    (mods.length ? `<div class="mods">${mods.join('')}</div>` : '<div class="none" style="margin-top:.4cqw">No enhancements, seals or editions</div>') +
+  return `<div class="sec ri-deck"><div class="lab">Deck<span>${v.deck_total ?? cards.length} cards</span></div><div class="dgrid">${g}</div>` +
+    (mods.length ? `<div class="mods">${mods.join('')}</div>` : '<div class="none" style="margin-top:.35cqw">No enhancements, seals or editions</div>') +
     '</div>';
 }
-
 function levelsInfo(v) {
-  // Levelled hands first, then the most played; the full table is in the Hand levels card.
   const lv = (v.hand_levels || []).slice().sort((a, b) => b.level - a.level || b.played - a.played);
   let body = '<div class="none">No hand played yet</div>';
   if (lv.length) {
@@ -724,47 +1122,6 @@ function levelsInfo(v) {
   return `<div class="sec ri-levels" data-n="${lv.length}"><div class="lab">Hand levels<span>${lv.length > 6 ? `+${lv.length - 6} more` : ''}</span></div>${body}</div>`;
 }
 
-function middle(v, m) {
-  if (v.state === 'BLIND_SELECT') {
-    const b = v.blinds || {};
-    const one = (k, x) => !x ? '' : `<div class="bl ${x.status}">${chipHTML(x.name, true)}<div class="bn">${esc(x.name)}</div>` +
-      `<div class="bs">Score at least</div><div class="bt">${num(x.score)}</div>` +
-      `<div class="br">Reward ${'$'.repeat(Math.max(0, Math.min(8, x.reward || 0)))}</div>` +
-      `<div class="bs">${esc((x.status || '').toLowerCase())}</div>` +
-      (x.tag_name && k !== 'boss' ? `<div class="bg">Skip for: ${ART ? tagHTML(x.tag_name) + ' ' : ''}${esc(x.tag_name)}</div>` : '') +
-      (k === 'boss' && x.reroll_shown ? `<div class="bg brr${x.reroll ? '' : ' off'}" title="Director's Cut once an ante, Retcon any time">` +
-        `Reroll Boss $10${x.rerolled ? ' &middot; rerolled' : ''}</div>` : '') + `</div>`;
-    return `<div class="title">Choose your next blind</div><div class="blinds3">${one('small', b.small)}${one('big', b.big)}${one('boss', b.boss)}</div>` +
-      ((v.tags || []).length ? `<div class="subt">Tags: ${ART ? v.tags.map(tagHTML).join(' ') : esc(v.tags.join(', '))}</div>` : '');
-  }
-  if (v.state === 'SHOP') {
-    const row = (v.shop || []).map(i => itemHTML(i, 'row')).join('');
-    const vou = (v.shop_vouchers || []).map(i => itemHTML(i, 'voucher')).join('');
-    const packs = (v.shop_packs || []).map(i => itemHTML(i, 'pack')).join('');
-    return `<div class="shopband"><div class="title">Shop</div><div class="row">${row || '<div class="subt">Sold out</div>'}</div>` +
-      `<div class="row">${vou}${packs}</div><div class="subt">Reroll $${v.reroll_cost}</div></div>`;
-  }
-  if (v.state === 'SMODS_BOOSTER_OPENED') {
-    const parts = (v.pack_key || '').replace(/^p_/, '').split('_');
-    const size = { jumbo: 'Jumbo ', mega: 'Mega ' }[parts[1]] || '';
-    const name = `${size}${cap(parts[0] || 'booster')} Pack`;
-    return `<div class="title">${esc(name)}</div><div class="row">${(v.pack || []).map(i => itemHTML(i, 'pack-card')).join('')}</div>` +
-      `<div class="subt">Choose ${v.pack_choices_left ?? ''}</div>`;
-  }
-  if (v.state === 'ROUND_EVAL') {
-    return `<div class="bigmsg win">Blind beaten</div><div class="subt">Cash out: <b style="color:#ffc94d">$${v.cash_out ?? '-'}</b></div>` +
-      playedHTML(m);
-  }
-  if (v.state === 'GAME_OVER') {
-    return v.won ? `<div class="bigmsg win">Run won</div>` :
-      `<div class="bigmsg lose">Run over</div><div class="subt">Lost at ante ${v.ante}${v.blind_name ? ' to ' + esc(v.blind_name) : ''}</div>` + playedHTML(m);
-  }
-  // In a blind: the hand just played (or discarded), else what's left to score.
-  const p = playedHTML(m);
-  if (p) return p;
-  const left = Math.max(0, (v.blind_score || 0) - (v.chips || 0));
-  return `<div class="subt">${num(left)} chips to go</div>`;
-}
 function playedHTML(m) {
   if (!m || !m.cards || !m.cards.length) return '';
   if (m.kind === 6) return `<div class="played"><div class="row">${m.cards.map(c => cardHTML(c)).join('')}</div>` +
@@ -773,26 +1130,122 @@ function playedHTML(m) {
     `<div class="subt">discarded</div></div>`;
 }
 
+function middle(v, m, interactive, adv) {
+  const lk = (interactive && S.play && S.play.legal_kinds) || [];
+  if (v.state === 'BLIND_SELECT') {
+    const b = v.blinds || {};
+    const one = (k, x) => {
+      if (!x) return '';
+      const isCur = x.status === 'SELECT';
+      const advSel = adv && isCur && (adv.kind === 0 || adv.kind === 1);
+      const btns = [];
+      if (interactive && isCur) {
+        if (lk[0]) btns.push(`<button class="tbtn green" data-act="selb">Select</button>`);
+        if (lk[1] && k !== 'boss') btns.push(`<button class="tbtn ghost" data-act="skipb">Skip</button>`);
+      }
+      if (interactive && k === 'boss' && lk[20]) btns.push(`<button class="tbtn gold" data-act="rrboss">Reroll $10</button>`);
+      return `<div class="bl ${x.status}${advSel ? ' adv' : ''}">${chipHTML(x.name, true)}<div class="bn">${esc(x.name)}</div>` +
+        `<div class="bs">Score at least</div><div class="bt">${num(x.score)}</div>` +
+        `<div class="br">Reward ${'$'.repeat(Math.max(0, Math.min(8, x.reward || 0)))}</div>` +
+        `<div class="bs">${esc((x.status || '').toLowerCase())}</div>` +
+        (x.tag_name && k !== 'boss' ? `<div class="bg">Skip: ${ART ? tagHTML(x.tag_name) + ' ' : ''}${esc(x.tag_name)}</div>` : '') +
+        (k === 'boss' && x.reroll_shown ? `<div class="bg brr${x.reroll ? '' : ' off'}">Reroll Boss $10${x.rerolled ? ' &middot; rerolled' : ''}</div>` : '') +
+        (btns.length ? `<div class="hand-actions">${btns.join('')}</div>` : '') + `</div>`;
+    };
+    return `<div class="title">Choose your next blind</div><div class="blinds3">${one('small', b.small)}${one('big', b.big)}${one('boss', b.boss)}</div>` +
+      ((v.tags || []).length ? `<div class="subt">Tags: ${ART ? v.tags.map(tagHTML).join(' ') : esc(v.tags.join(', '))}</div>` : '');
+  }
+  if (v.state === 'SHOP') {
+    const row = (v.shop || []).map((it, idx) => itemHTML(it, 'row', idx, interactive && lk[12], adv && adv.kind === 12 && adv.slot === idx)).join('');
+    const vou = (v.shop_vouchers || []).map((it, idx) => itemHTML(it, 'voucher', idx, interactive && lk[14], adv && adv.kind === 14 && adv.slot === idx)).join('');
+    const packs = (v.shop_packs || []).map((it, idx) => itemHTML(it, 'pack', idx, interactive && lk[15], adv && adv.kind === 15 && adv.slot === idx)).join('');
+    const ctrls = interactive
+      ? `<div class="hand-actions">` +
+        `<button class="tbtn green" data-act="reroll" ${lk[11] ? '' : 'disabled'}>Reroll $${v.reroll_cost}</button>` +
+        `<button class="tbtn disc" data-act="leave" ${lk[3] ? '' : 'disabled'}>Next Round &rarr;</button></div>`
+      : `<div class="subt">Reroll $${v.reroll_cost}</div>`;
+    return `<div class="shopband"><div class="title">Shop</div><div class="row">${row || '<div class="subt">Sold out</div>'}</div>` +
+      `<div class="row">${vou}${packs}</div>${ctrls}</div>`;
+  }
+  if (v.state === 'SMODS_BOOSTER_OPENED') {
+    const parts = (v.pack_key || '').replace(/^p_/, '').split('_');
+    const size = { jumbo: 'Jumbo ', mega: 'Mega ' }[parts[1]] || '';
+    const name = `${size}${cap(parts[0] || 'booster')} Pack`;
+    const pcards = (v.pack || []).map((it, idx) => itemHTML(it, 'pack-card', idx, interactive && lk[18], adv && adv.kind === 18 && adv.slot === idx)).join('');
+    const lims = (S.play && S.play.sel_limits && S.play.sel_limits.pack) || [];
+    const needAny = interactive && lims.some(x => x && x[1] > 0);
+    const hint = needAny ? `<div class="subt">Select target cards in hand first, then click a pack card (selected: ${S.selectedCards.size})</div>` : '';
+    const skip = interactive ? `<div class="hand-actions"><button class="tbtn ghost" data-act="pskip" ${lk[19] ? '' : 'disabled'}>Skip Pack</button></div>` : '';
+    return `<div class="title">${esc(name)}</div><div class="row">${pcards}</div>` +
+      `<div class="subt">Choose ${v.pack_choices_left ?? ''}</div>${hint}${skip}`;
+  }
+  if (v.state === 'ROUND_EVAL') {
+    const btn = interactive ? `<div class="hand-actions"><button class="tbtn gold" data-act="cashout" ${lk[2] ? '' : 'disabled'}>Cash Out $${v.cash_out ?? ''}</button></div>` : '';
+    return `<div class="bigmsg win">Blind beaten</div><div class="subt">Cash out: <b style="color:#ffc94d">$${v.cash_out ?? '-'}</b></div>${btn}` + playedHTML(m);
+  }
+  if (v.state === 'GAME_OVER') {
+    return v.won ? `<div class="bigmsg win">Run won</div>` :
+      `<div class="bigmsg lose">Run over</div><div class="subt">Lost at ante ${v.ante}${v.blind_name ? ' to ' + esc(v.blind_name) : ''}</div>` + playedHTML(m);
+  }
+  const p = playedHTML(m);
+  const left = Math.max(0, (v.blind_score || 0) - (v.chips || 0));
+  if (interactive) {
+    const nsel = S.selectedCards.size;
+    return `${p || `<div class="subt">${num(left)} chips to go</div>`}` +
+      `<div class="hand-actions">` +
+      `<button class="tbtn play" data-act="play" ${lk[6] && nsel >= 1 && nsel <= 5 ? '' : 'disabled'}>Play Hand (${nsel})</button>` +
+      `<button class="tbtn disc" data-act="disc" ${lk[7] && nsel >= 1 && nsel <= 5 ? '' : 'disabled'}>Discard (${nsel})</button>` +
+      `<button class="tbtn ghost" data-act="srank" ${lk[4] ? '' : 'disabled'}>Rank</button>` +
+      `<button class="tbtn ghost" data-act="ssuit" ${lk[5] ? '' : 'disabled'}>Suit</button>` +
+      `</div>`;
+  }
+  return p || `<div class="subt">${num(left)} chips to go</div>`;
+}
+
 function drawTable() {
-  const live = S.sel === null;
-  const v = live ? (S.run && S.run.view) : S.selView;
-  const k = live ? S.moves.length : S.sel;
-  const m = k > 0 ? S.moves[k - 1] : null;
+  POP_MAP = {};
+  popSeq = 0;
   const tbl = $('tbl');
+  const playing = inPlay();
+  tbl.classList.toggle('playmode', playing);
+  const interactive = S.mode === 'human' && S.play && S.play.active && !S.play.over;
+  let v, k, m, banner = '', adv = null;
+  if (playing) {
+    if (!S.play || !S.play.active) {
+      setHTML(tbl, `<div style="grid-column:1/3;display:grid;place-items:center;padding:24px;text-align:center">` +
+        `<div><div class="title">${S.mode === 'watch' ? 'Watch a Bot Play Live' : 'Play on the Exact Rust Engine'}</div>` +
+        `<div class="subt" style="margin-top:8px">Choose a bot/checkpoint and stake below, then click <b>New run</b> (or switch back to Replay and click <b>Take over here</b> on any run).</div></div></div>`);
+      return;
+    }
+    v = S.play.view;
+    k = S.play.n_moves || 0;
+    m = k > 0 ? S.play.moves[k - 1] : null;
+    adv = S.play.advice || null;
+  } else {
+    const live = S.sel === null;
+    v = live ? (S.run && S.run.view) : S.selView;
+    k = live ? S.moves.length : S.sel;
+    m = k > 0 ? S.moves[k - 1] : null;
+    if (!live) {
+      banner = `<div class="banner"><span>${k === 0 ? 'Start of the run' : `After move ${k}: ${esc(m ? m.what : '')}`}</span>` +
+        `<button id="backlive">Back to live</button></div>`;
+    }
+  }
   if (!v) { setHTML(tbl, `<div style="grid-column:1/3;display:grid;place-items:center" class="title">Starting…</div>`); return; }
-  const jokers = (v.jokers || []).map(jokerHTML).join('');
-  const cons = (v.consumables || []).map(c => consHTML(c)).join('');
+  const nj = (v.jokers || []).length;
+  const jokers = (v.jokers || []).map((j, idx) => jokerHTML(j, idx, nj, interactive, adv && (adv.kind === 10 || adv.kind === 9) && adv.slot === idx)).join('');
+  const cons = (v.consumables || []).map((c, idx) => consHTML(c, '', idx, interactive, adv && (adv.kind === 17 || adv.kind === 16) && adv.slot === idx)).join('');
   const showHand = v.state === 'SELECTING_HAND' || v.state === 'SMODS_BOOSTER_OPENED';
-  const hand = showHand ? (v.hand || []).map(c => cardHTML(c)).join('') : '';
-  // A big hand overlaps rather than run under the deck's count in the corner.
+  const advCards = new Set((adv && adv.cards) || []);
+  const hand = showHand ? (v.hand || []).map((c, idx) => {
+    const cls = [interactive ? 'clickable' : '', interactive && S.selectedCards.has(idx) ? 'sel' : '', advCards.has(idx) ? 'adv' : ''].filter(Boolean).join(' ');
+    return cardHTML(c, false, cls, interactive ? ` data-hcard="${idx}"` : '');
+  }).join('') : '';
   const nh = showHand ? (v.hand || []).length : 0, handRoom = 71.2 - 13;
   const hov = nh > 1 && nh * 6.2 + (nh - 1) * 0.5 > handRoom ? (handRoom - nh * 6.2) / (nh - 1) : 0.5;
-  const banner = live ? '' : `<div class="banner"><span>${k === 0 ? 'Start of the run' : `After move ${k}: ${esc(m ? m.what : '')}`}</span>` +
-    `<button id="backlive">Back to live</button></div>`;
-  // The consumable area keeps the width of its slots; the joker area takes the rest, and a crowded row overlaps.
   const consW = ART ? 6.4 : 5.4, nc = Math.max(1, v.consumable_slots ?? 2);
   const consBox = nc * consW + (nc - 1) * 0.6 + 1;
-  const nj = (v.jokers || []).length, jokW = 6.6;
+  const jokW = 6.6;
   const room = 71.2 - 1.2 - Math.max(consBox, 1 + (v.consumables || []).length * (consW + 0.6)) - 1.2;
   const need = nj * jokW + Math.max(0, nj - 1) * 0.6;
   const ov = nj > 1 && need > room ? Math.max(-jokW * 0.8, (room - need) / (nj - 1)) : 0;
@@ -801,7 +1254,7 @@ function drawTable() {
     `<span class="slotcap">${nj}/${v.joker_slots ?? 5} jokers</span></div>` +
     `<div class="slots" style="min-width:${consBox.toFixed(1)}cqw">${cons}` +
     `<span class="slotcap">${(v.consumables || []).length}/${v.consumable_slots ?? 2}</span></div></div>` +
-    `<div class="tm-mid">${banner}${middle(v, m)}</div>` +
+    `<div class="tm-mid">${banner}${middle(v, m, interactive, adv)}</div>` +
     `<div class="tm-hand" style="--hov:${hov.toFixed(2)}cqw">${hand}<div class="deckinfo">Deck ${v.deck_left ?? '-'}/${v.deck_total ?? '-'}</div></div></section>`);
   const ts = tbl.querySelector('.ts');
   if (ts && !ts.classList.contains('tight') && ts.scrollHeight > ts.clientHeight + 1) {
@@ -811,36 +1264,202 @@ function drawTable() {
   }
 }
 
-// ------------------------------------------------------------------ the panels
+// ------------------------------------------------------------------ PPO dashboard panel
+function renderPPO() {
+  const card = $('ppocard');
+  const runs = (S.ppo && S.ppo.runs) || [];
+  if (!runs.length) { card.hidden = true; return; }
+  card.hidden = false;
+  const cur = runs.find(r => r.name === S.ppoRun) || runs[0];
+  S.ppoRun = cur.name;
+  const activeRun = runs.find(r => r.active);
+  $('pposub').textContent = activeRun ? `${activeRun.name} live` : `${runs.length} runs`;
+  let h = `<div class="run-pills">` + runs.map(r =>
+    `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
+    `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}</button>`).join('') + `</div>`;
+  const l = cur.latest || {};
+  if (l.update != null) {
+    h += `<div class="statgrid">` +
+      `<div class="sg"><b>u${l.update}</b><span>${cur.active ? 'Live update' : 'Last update'}</span></div>` +
+      `<div class="sg"><b>${l.moves_per_s ? num(l.moves_per_s) : '-'}</b><span>Moves / s</span></div>` +
+      `<div class="sg"><b>${l.gpu_reserved_gb != null ? l.gpu_reserved_gb.toFixed(1) + 'G' : (l.gpu_peak_gb != null ? l.gpu_peak_gb.toFixed(1) + 'G' : '-')}</b><span>VRAM (${l.micro || '-'})</span></div>` +
+      `<div class="sg"><b>${l.recent_mean_ante != null ? l.recent_mean_ante.toFixed(2) : '-'}</b><span>Mean ante</span></div>` +
+      `<div class="sg"><b>${l.kl != null ? l.kl.toFixed(4) : '-'}</b><span>KL · ${l.breaches || 0} brk</span></div>` +
+      `<div class="sg"><b>${l.free_play_share != null ? pct(l.free_play_share, 1) : '-'}</b><span>Free · ${l.outliers_total || 0} out</span></div>` +
+      `</div>`;
+  }
+  // Multi-run eval win-rate comparison SVG
+  const withEvals = runs.filter(r => (r.evals || []).length > 0);
+  if (withEvals.length) {
+    const W = 300, H = 132, L = 32, R = 10, T = 10, B = 20;
+    const maxU = Math.max(100, ...withEvals.flatMap(r => r.evals.map(e => e.updates)));
+    const maxW = Math.max(0.35, ...withEvals.flatMap(r => r.evals.map(e => e.win_rate || 0)) * 1.15);
+    const topW = Math.min(1, Math.ceil(maxW * 10) / 10);
+    const X = u => L + (W - L - R) * (u / maxU);
+    const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / topW)));
+    let g = '';
+    for (let i = 0; i <= 4; i++) {
+      const v = topW * i / 4;
+      g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
+        `<text x="${L - 4}" y="${(Y(v) + 3).toFixed(1)}" font-size="8.5" text-anchor="end" fill="var(--chart-txt)">${Math.round(v * 100)}%</text>`;
+    }
+    [0, Math.round(maxU / 2), maxU].forEach(u => {
+      g += `<text x="${X(u).toFixed(1)}" y="${H - 4}" font-size="8.5" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
+    });
+    const leg = [];
+    withEvals.slice(0, 6).forEach((r, idx) => {
+      const col = PPO_COLORS[idx % PPO_COLORS.length];
+      const pts = r.evals.map(e => `${X(e.updates).toFixed(1)},${Y(e.win_rate || 0).toFixed(1)}`).join(' ');
+      const sw = r.name === cur.name ? 2.4 : 1.4;
+      const op = r.name === cur.name ? 1 : 0.65;
+      g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${op}" stroke-linejoin="round"/>`;
+      r.evals.forEach(e => {
+        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${r.name === cur.name ? 3 : 2.2}" fill="${col}" opacity="${op}">` +
+          `<title>${esc(r.name)} u${e.updates}: ${pct(e.win_rate, 2)} won, ante ${(e.mean_ante || 0).toFixed(2)}</title></circle>`;
+      });
+      const last = r.evals[r.evals.length - 1];
+      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 1)}</span>`);
+    });
+    h += `<div class="mini-h">Eval win rate (10k seeds) <small>smoke comparison</small></div>` +
+      `<svg id="ppochart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ppo-leg">${leg.join('')}</div>`;
+  }
+  // Strategy health from latest eval
+  const lastEv = (cur.evals || []).slice(-1)[0];
+  if (lastEv && (lastEv.vouchers_per_run != null || lastEv.bull_bootstraps_win_share != null)) {
+    const bits = [];
+    if (lastEv.vouchers_per_run != null) bits.push(`Vouchers <b>${lastEv.vouchers_per_run.toFixed(2)}</b>`);
+    if (lastEv.packs_per_run != null) bits.push(`Packs <b>${lastEv.packs_per_run.toFixed(2)}</b>`);
+    if (lastEv.rerolls_per_run != null) bits.push(`Rerolls <b>${lastEv.rerolls_per_run.toFixed(2)}</b>`);
+    if (lastEv.bull_bootstraps_win_share != null) bits.push(`Bull/BS wins <b>${pct(lastEv.bull_bootstraps_win_share, 1)}</b>`);
+    h += `<div class="mini-h">Strategy health <small>u${lastEv.updates}</small></div><div class="sub">${bits.join(' &middot; ')}</div>`;
+  }
+  // Sparklines for selected run's train_log
+  const ser = cur.series || [];
+  if (ser.length >= 2) {
+    const specs = [
+      ['Mean ante', p => p.ante, x => x.toFixed(2), '#4496f5'],
+      ['KL div', p => p.kl, x => x.toFixed(4), '#f2bc42'],
+      ['Ent round', p => p.ent_r, x => x.toFixed(2), '#a87bf0'],
+      ['Free play', p => p.free_p, x => pct(x, 1), '#42c77d'],
+      ['Outliers', p => p.out, x => String(Math.round(x)), '#f05d52'],
+    ];
+    const rows = specs.map(([nm, fn, fm, col]) => {
+      const ys = ser.map(fn).filter(v => v !== null && v !== undefined);
+      if (ys.length < 2) return '';
+      const lo = Math.min(...ys), hi = Math.max(...ys), sp = hi - lo || 1;
+      const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 118 + 1).toFixed(1)},${(17 - (y - lo) / sp * 15).toFixed(1)}`).join(' ');
+      return `<div class="trow"><span class="nm">${nm}</span>` +
+        `<svg viewBox="0 0 120 18" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` +
+        `<span class="v">${fm(ys[ys.length - 1])}</span></div>`;
+    }).join('');
+    h += `<div class="mini-h">${esc(cur.name)} curve <small>u${ser[0].u}–u${ser[ser.length - 1].u}</small></div><div class="tlines">${rows}</div>`;
+  }
+  setHTML($('ppobody'), h);
+}
+
+// ------------------------------------------------------------------ panels & controls
 function setPill(kind, text) { $('pill').className = 'pill ' + kind; $('pilltext').textContent = text; }
+function updateHeaderPill() {
+  const st = S.state;
+  const job = st && st.pc && st.pc.job;
+  const activePPO = S.ppo && S.ppo.runs && S.ppo.runs.find(r => r.active);
+  if (S.mode === 'human') { setPill('live', 'Interactive Play'); return; }
+  if (S.mode === 'watch') { setPill('live', S.botAuto ? 'Watching Bot Live' : 'Bot Watch (step)'); return; }
+  if (S.paused) { setPill('warn', 'Replay paused'); return; }
+  if (activePPO && activePPO.latest) {
+    setPill('live', `${activePPO.name} · u${activePPO.latest.update} · ${num(activePPO.latest.moves_per_s || 0)}/s`);
+    return;
+  }
+  if (job && job.state === 'running') setPill('live', `${cap(job.name)} running`);
+  else setPill('warn', job ? `${cap(job.name)} ${job.state || ''}`.trim() : 'No job running');
+}
+
+function renderPlayControls() {
+  const playing = inPlay();
+  document.querySelectorAll('.modebar button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
+  $('replaybar').hidden = playing;
+  $('playbar').hidden = !playing;
+  $('outlookcard').hidden = playing;
+  $('abouthdr').textContent = S.mode === 'human' ? 'playing' : S.mode === 'watch' ? 'watching bot' : 'replaying';
+  const active = !!(S.play && S.play.active);
+  const over = !!(S.play && S.play.over);
+  $('botstep').hidden = S.mode === 'human';
+  $('botauto').hidden = S.mode === 'human';
+  $('switchhuman').hidden = S.mode !== 'watch' || !active || over;
+  $('askbot').hidden = S.mode !== 'human';
+  $('botstep').disabled = !active || over || S.botBusy;
+  $('botauto').disabled = !active || over;
+  $('botauto').textContent = 'Auto: ' + (S.botAuto ? 'on' : 'off');
+  $('botauto').classList.toggle('on', S.botAuto);
+  $('askbot').disabled = !active || over || S.botBusy;
+  $('playundo').disabled = !active || !(S.play && S.play.n_moves > 0) || S.botBusy;
+  // Advice overlay bar
+  const adv = playing && S.play && S.play.advice;
+  const bar = $('advicebar');
+  if (adv) {
+    bar.hidden = false;
+    const vals = [];
+    if (adv.v_win !== null && adv.v_win !== undefined) vals.push(`V_win <span>${adv.v_win.toFixed(2)}</span>`);
+    if (adv.v_depth !== null && adv.v_depth !== undefined) vals.push(`V_depth <span>${adv.v_depth.toFixed(2)}</span>`);
+    const top = (adv.top_moves || []).slice(0, 5);
+    const barsHTML = top.length ? `<div class="advice-top">` + top.map(t =>
+      `<div class="barrow"><span class="nm" title="${esc(t.what)}">${esc(t.what)}</span>` +
+      `<span class="tr"><i class="green" style="width:${(100 * (t.prob || 0)).toFixed(1)}%"></i></span>` +
+      `<span class="pct">${pct(t.prob, 1)}</span></div>`).join('') + `</div>` : '';
+    setHTML(bar, `<div class="advice-head"><span>Bot (${esc(adv.bot || 'bot')}): <b>${esc(adv.what || '-')}</b></span>` +
+      `<span class="advice-vals">${vals.join(' &middot; ')}</span></div>${barsHTML}`);
+  } else {
+    bar.hidden = true;
+  }
+}
+
+function renderScrubber() {
+  const sc = $('scrubber');
+  if (inPlay() || !S.moves.length) { sc.hidden = true; return; }
+  sc.hidden = false;
+  const n = S.moves.length;
+  const k = S.sel === null ? n : S.sel;
+  const rng = $('scrubrange');
+  rng.max = String(n);
+  rng.value = String(k);
+  $('scrublbl').textContent = `M${k} / ${n}`;
+  // Ante jump buttons (first move of each ante seen)
+  const antes = {};
+  for (let i = 0; i < n; i++) {
+    const a = S.moves[i].ante;
+    if (a && antes[a] === undefined) antes[a] = i + 1;
+  }
+  const btns = Object.keys(antes).sort((a, b) => +a - +b).map(a =>
+    `<button data-jump="${antes[a]}" title="Jump to Ante ${a}">A${a}</button>`).join('');
+  setHTML($('ajumps'), btns);
+}
 
 function render() {
-  const st = S.state; if (!st) return;
-  $('where').textContent = `viewer on ${st.host}`;
-  const job = (st.pc || {}).job;
-  const running = job && job.state === 'running';
-  if (S.paused) setPill('warn', 'Replay paused');
-  else if (running) setPill('live', `${cap(job.name)} running`);
-  else setPill('warn', job ? `${cap(job.name)} ${job.state || ''}`.trim() : 'No job running');
+  const st = S.state;
+  if (st) $('where').textContent = `on ${st.host || 'PC'}`;
+  updateHeaderPill();
   document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('on', b.dataset.speed === S.speed));
   document.querySelectorAll('[data-pick]').forEach(b => b.classList.toggle('on', b.dataset.pick === S.pick));
   $('pause').innerHTML = S.paused ? '&#9654; Resume' : '&#10074;&#10074; Pause';
   $('pause').classList.toggle('on', S.paused);
   $('analysis').textContent = 'Analysis: ' + (S.analysis ? 'on' : 'off');
   $('analysis').classList.toggle('on', S.analysis);
-  renderPC(st);
-  renderProgress();
-  renderSearch(st);
+  renderPlayControls();
+  renderScrubber();
+  if (st) {
+    renderPC(st);
+    renderProgress();
+    renderSearch(st);
+    renderChecks(st.checks);
+  }
   renderAbout();
-  renderChecks(st.checks);
   drawTable();
-  renderChart();
+  if (!inPlay()) renderChart();
   renderEvents();
   renderLevels();
 }
 
 function liveRuns() {
-  // The job's run counter, moved on at its recent rate between reports.
   const p = (S.state && S.state.pc || {}).progress;
   const job = (S.state && S.state.pc || {}).job;
   if (!p) return null;
@@ -851,7 +1470,7 @@ function liveRuns() {
   }
   return Math.max(0, Math.floor(v));
 }
-setInterval(() => { const n = liveRuns(); if (n !== null && $('runcount')) $('runcount').textContent = num(n); }, 100);
+setInterval(() => { const n = liveRuns(); if (n !== null && $('runcount')) $('runcount').textContent = num(n); }, 150);
 
 function renderPC(st) {
   const pc = st.pc || {}, job = pc.job, p = pc.progress;
@@ -873,14 +1492,13 @@ function renderPC(st) {
     h += `<div class="steps">${steps.map(s => `<span class="step ${s.done ? 'done' : (s.name === job.step && job.state === 'running' ? 'now' : '')}">` +
       `${s.done ? '&#10003; ' : ''}${esc(s.name)}</span>`).join('')}</div>`;
   } else {
-    $('jobstate').textContent = 'no job running';
-    h += `<div class="sub">No job is running. In another Ubuntu window, <b>make baseline</b> plays a million runs with the ` +
-      `greedy bot on every thread; until then the middle shows demo runs.</div>`;
+    $('jobstate').textContent = 'no job';
+    h += `<div class="sub">No jobs.py job is running. Live PPO runs appear in the Policy Learner panel above.</div>`;
   }
   const rows = [];
-  if (pc.bench && pc.bench.moves_per_s) rows.push(['Engine', `${num(pc.bench.moves_per_s)} moves a second on ${pc.bench.threads} threads (random play)`]);
+  if (pc.bench && pc.bench.moves_per_s) rows.push(['Engine', `${num(pc.bench.moves_per_s)} moves/s on ${pc.bench.threads} threads`]);
   const se = st.session || {};
-  rows.push(['This viewer', `${se.runs || 0} runs replayed, ${num(se.moves || 0)} moves`]);
+  rows.push(['Viewer', `${se.runs || 0} runs replayed, ${num(se.moves || 0)} moves`]);
   h += `<div class="kv">${rows.map(r => `<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('')}</div>`;
   setHTML($('pc'), h);
   const log = pc.log || [];
@@ -898,39 +1516,34 @@ function renderSearch(st) {
   const p = (st.pc || {}).progress;
   if (!p) { $('searchsub').textContent = ''; return; }
   $('searchsub').textContent = `${p.deck || ''} · ${p.stake || ''}`;
-  // All runs, or (while the network trains) only the latest ones: how it plays now.
   const now = p.now && p.now.runs ? p.now : null;
-  const view = now && S.searchView !== 'all' ? 'now' : 'all';  // the latest runs first
+  const view = now && S.searchView !== 'all' ? 'now' : 'all';
   const q = view === 'now' ? now : p;
   const runs = q.runs || 0;
   let h = '';
   if (now) {
-    h += `<div class="seg" role="group" aria-label="Which runs the numbers cover">` +
-      `<button data-sv="all" class="${view === 'all' ? 'on' : ''}">All runs</button>` +
-      `<button data-sv="now" class="${view === 'now' ? 'on' : ''}">Now: ${esc(now.label || 'the latest runs')}</button></div>`;
-    if (view === 'now') h += `<div class="sub">The latest ${num(now.runs)} runs: ${pct(now.win_rate)} won, final ante ` +
-      `${(now.mean_ante || 0).toFixed(2)} on average.</div>`;
+    h += `<div class="seg" role="group"><button data-sv="all" class="${view === 'all' ? 'on' : ''}">All runs</button>` +
+      `<button data-sv="now" class="${view === 'now' ? 'on' : ''}">Now: ${esc(now.label || 'latest')}</button></div>`;
+    if (view === 'now') h += `<div class="sub">Latest ${num(now.runs)} runs: ${pct(now.win_rate)} won, ante ${(now.mean_ante || 0).toFixed(2)}.</div>`;
   }
   h += trainingHTML(p);
   const hist = q.ante_hist || [];
   if (hist.length) {
     const labels = ['1', '2', '3', '4', '5', '6', '7', '8', 'won'];
-    const max = Math.max(1, ...hist);
-    const w = 300 / hist.length;
+    const max = Math.max(1, ...hist), w = 300 / hist.length;
     h += `<div class="mini-h">Where runs end <small>final ante</small></div><svg viewBox="0 0 300 96" style="width:100%;height:auto">` +
-      hist.map((n, i) => { const bh = 58 * n / max; return `<rect x="${i * w + 4}" y="${76 - bh}" width="${w - 8}" height="${bh}" rx="3" fill="${i === 8 ? '#2c8a57' : '#2b7fd6'}"/>` +
-        `<text x="${i * w + w / 2}" y="90" font-size="10" text-anchor="middle" fill="#6d665a">${labels[i]}</text>` +
-        `<text x="${i * w + w / 2}" y="${72 - bh}" font-size="9" text-anchor="middle" fill="#1f1b15">${n && n / Math.max(1, runs) < 0.005 ? '<1%' : pct(n / Math.max(1, runs), 0)}</text>`; }).join('') + `</svg>`;
+      hist.map((n, i) => { const bh = 58 * n / max; return `<rect x="${i * w + 4}" y="${76 - bh}" width="${w - 8}" height="${bh}" rx="3" fill="${i === 8 ? 'var(--good)' : 'var(--chips)'}"/>` +
+        `<text x="${i * w + w / 2}" y="90" font-size="10" text-anchor="middle" fill="var(--chart-txt)">${labels[i]}</text>` +
+        `<text x="${i * w + w / 2}" y="${72 - bh}" font-size="9" text-anchor="middle" fill="var(--ink)">${n && n / Math.max(1, runs) < 0.005 ? '<1%' : pct(n / Math.max(1, runs), 0)}</text>`; }).join('') + `</svg>`;
   }
-  const best = p.best_runs || [];
-  const job = ((st.pc || {}).job || {}).name || '';
-  if (best.length) h += `<div class="mini-h">Best runs so far <small>click one to watch it</small></div><div class="tps">` +
+  const best = p.best_runs || [], job = ((st.pc || {}).job || {}).name || '';
+  if (best.length) h += `<div class="mini-h">Best runs so far <small>click to watch</small></div><div class="tps">` +
     best.slice(0, 6).map(r => `<button class="tp best" data-file="${esc(job + '/' + r[6])}"><span class="n" style="background:${r[4] ? 'var(--good)' : 'var(--chips)'}">${r[0]}</span>` +
       `<span class="sw">${esc(cap(r[2]))}</span><span class="what">seed ${esc(r[1])} &middot; best hand ${num(r[3])}</span></button>`).join('') + `</div>`;
   if ((q.lost_to || []).length) h += `<div class="mini-h">What ends the runs</div>` + bars(q.lost_to.slice(0, 6), runs - (q.wins || 0), 'red');
   if ((q.jokers_bought || []).length) h += `<div class="mini-h">Jokers it takes <small>per run</small></div>` +
     bars(q.jokers_bought.slice(0, 8).map(r => [r[0], r[1], (r[2] || 0).toFixed(3)]), runs, 'gold');
-  if ((q.jokers_in_wins || []).length) h += `<div class="mini-h">Jokers in its wins <small>share of wins</small></div>` +
+  if ((q.jokers_in_wins || []).length) h += `<div class="mini-h">Jokers in its wins <small>share</small></div>` +
     bars(q.jokers_in_wins.slice(0, 6).map(r => [r[0], r[1], pct(r[2], 0)]), q.wins || 1);
   if ((q.hands_played || []).length) {
     const tot = q.hands_played.reduce((a, r) => a + r[1], 0);
@@ -938,32 +1551,22 @@ function renderSearch(st) {
   }
   const pr = q.per_run || {};
   if (Object.keys(pr).length) h += `<div class="mini-h">An average run</div><div class="kv">` +
-    [['Moves', pr.moves], ['Refused moves', pr.refused], ['Jokers taken', pr.jokers_bought], ['Packs opened', pr.packs],
-     ['Rerolls', pr.rerolls], ['Blinds skipped', pr.skips],
-     ['Money at the end', pr.money_at_end !== undefined ? '$' + pr.money_at_end.toFixed(1) : null]]
+    [['Moves', pr.moves], ['Refused', pr.refused], ['Jokers taken', pr.jokers_bought], ['Packs', pr.packs],
+     ['Rerolls', pr.rerolls], ['Skips', pr.skips],
+     ['Money at end', pr.money_at_end !== undefined ? '$' + pr.money_at_end.toFixed(1) : null]]
       .filter(r => r[1] !== undefined && r[1] !== null).map(r => `<b>${r[0]}</b><span>${typeof r[1] === 'number' ? r[1].toFixed(1) : r[1]}</span>`).join('') + `</div>`;
-  const histo = p.history || [];
-  if (histo.length > 2 && !(p.blocks || []).length) {
-    const ys = histo.map(r => r[2]), lo = Math.min(...ys) - 0.05, hi = Math.max(...ys) + 0.05;
-    const pts = histo.map((r, i) => `${(i / (histo.length - 1) * 296 + 2).toFixed(1)},${(46 - (r[2] - lo) / (hi - lo) * 42).toFixed(1)}`).join(' ');
-    h += `<div class="mini-h">Average final ante over time <small>${lo.toFixed(2)}–${hi.toFixed(2)}</small></div>` +
-      `<svg viewBox="0 0 300 50" style="width:100%;height:auto"><polyline points="${pts}" fill="none" stroke="#2b7fd6" stroke-width="2"/></svg>`;
-  }
   setHTML($('search'), h || '<div class="empty">The job\'s numbers appear here while it runs.</div>');
 }
 
-// The network's training, block by block of runs (scripts/train_policy.py: RunBook): one small line per measure,
-// oldest block on the left, with the latest block's value; hover a line for where it started.
 const TRAIN_LINES = [
-  ['Win rate', b => b.wins / b.runs, x => pct(x), '#2c8a57'],
-  ['Final ante', b => b.ante / b.runs, x => x.toFixed(2), '#2b7fd6'],
-  ['Jokers taken', b => b.jokers / b.runs, x => x.toFixed(2), '#d79b1f'],
-  ['Packs opened', b => b.packs / b.runs, x => x.toFixed(1), '#8a5cc2'],
-  ['Rerolls', b => b.rerolls / b.runs, x => x.toFixed(1), '#8a5cc2'],
-  ['Money at the end', b => b.money / b.runs, x => '$' + x.toFixed(1), '#d79b1f'],
-  ['Moves', b => b.moves / b.runs, x => x.toFixed(0), '#6d665a'],
-  ['Refused moves', b => b.refused / b.runs, x => x.toFixed(1), '#c8332a'],
-  ['Cut short', b => b.cut / b.runs, x => pct(x), '#c8332a'],
+  ['Win rate', b => b.wins / b.runs, x => pct(x), '#42c77d'],
+  ['Final ante', b => b.ante / b.runs, x => x.toFixed(2), '#4496f5'],
+  ['Jokers taken', b => b.jokers / b.runs, x => x.toFixed(2), '#f2bc42'],
+  ['Packs opened', b => b.packs / b.runs, x => x.toFixed(1), '#a87bf0'],
+  ['Rerolls', b => b.rerolls / b.runs, x => x.toFixed(1), '#a87bf0'],
+  ['Money at end', b => b.money / b.runs, x => '$' + x.toFixed(1), '#f2bc42'],
+  ['Moves', b => b.moves / b.runs, x => x.toFixed(0), '#9aa7b8'],
+  ['Refused', b => b.refused / b.runs, x => x.toFixed(1), '#f05d52'],
 ];
 function trainingHTML(p) {
   const f = p.block_fields || [], raw = p.blocks || [];
@@ -973,68 +1576,65 @@ function trainingHTML(p) {
   const last = blocks[blocks.length - 1];
   const rows = TRAIN_LINES.map(([name, of, fmt, colour]) => {
     const ys = blocks.map(of);
-    if (name === 'Cut short' && !ys.some(y => y > 0)) return '';
     const lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
     const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 118 + 1).toFixed(1)},${(17 - (y - lo) / span * 15).toFixed(1)}`).join(' ');
     return `<div class="trow"><span class="nm">${esc(name)}</span>` +
-      `<svg viewBox="0 0 120 18" preserveAspectRatio="none" aria-label="${esc(name)} from ${fmt(ys[0])} to ${fmt(ys[ys.length - 1])}">` +
-      `<title>${esc(name)}: ${fmt(ys[0])} in the first block, ${fmt(ys[ys.length - 1])} in the latest</title>` +
-      `<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` +
+      `<svg viewBox="0 0 120 18" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` +
       `<span class="v">${fmt(ys[ys.length - 1])}</span></div>`;
   }).join('');
-  const per = p.block_runs ? `${blocks.length} blocks of ${num(p.block_runs)}` : `${blocks.length} blocks`;
-  return `<div class="mini-h">Through the training <small>${per}</small></div>` +
-    `<div class="tlines">${rows}</div><div class="sub">Oldest block on the left, latest on the right: ` +
-    `${num(last.end_runs)} runs` + (last.end_seconds ? ` in ${(last.end_seconds / 3600).toFixed(1)} h` : '') + `.</div>`;
+  return `<div class="mini-h">Through the training <small>${blocks.length} blocks</small></div><div class="tlines">${rows}</div>` +
+    `<div class="sub">${num(last.end_runs)} runs` + (last.end_seconds ? ` in ${(last.end_seconds / 3600).toFixed(1)} h` : '') + `.</div>`;
 }
 
 function renderAbout() {
+  if (inPlay()) {
+    const pl = S.play;
+    if (!pl || !pl.active) { $('source').textContent = S.mode; setHTML($('about'), '<div class="empty">Click New run below the table to start.</div>'); return; }
+    $('source').textContent = S.mode === 'watch' ? 'live bot' : 'interactive';
+    const stakeName = STAKE_NAMES[(pl.stake || 1) - 1] || 'White';
+    setHTML($('about'), `<div class="kv"><b>Seed</b><span>${esc(pl.seed)}</span><b>Table</b><span>Red Deck &middot; ${esc(stakeName)} Stake</span>` +
+      `<b>Mode</b><span>${S.mode === 'watch' ? esc(pl.bot || $('botselect').value) : 'Human (exact engine)'}</span>` +
+      `<b>Moves</b><span>${pl.n_moves || 0}${pl.over ? (pl.won ? ' · Won!' : ' · Run over') : ''}</span></div>`);
+    return;
+  }
   const run = S.run;
   if (!run) { setHTML($('about'), '<div class="empty">No run yet.</div>'); return; }
   $('source').textContent = run.source !== 'job' ? 'demo' : run.pick === 'best' ? 'best runs' :
     run.pick === 'reroll' ? 'boss rerolls' : 'typical runs';
   const title = run.pick === 'best' && run.rank ? `Best run #${run.rank} of the job so far` : cap(run.label);
-  // A best run's ending is why it was picked; a typical run's ending stays hidden until the replay gets there.
   const ending = run.expected && (run.pick === 'best' || run.result) ? run.expected : null;
+  const stakeName = STAKE_NAMES[(run.stake || 1) - 1] || 'White';
   setHTML($('about'), `<div><b>${esc(title)}</b></div>` +
-    `<div class="kv"><b>Seed</b><span>${esc(run.seed)}</span><b>Deck</b><span>Red Deck &middot; White Stake</span>` +
+    `<div class="kv"><b>Seed</b><span>${esc(run.seed)}</span><b>Table</b><span>Red Deck &middot; ${esc(stakeName)} Stake</span>` +
     `<b>Player</b><span>${esc(run.bot)}</span><b>Replay began</b><span>${ago(run.started)}</span>` +
     (ending ? `<b>How it ends</b><span>${esc(ending)}</span>` : '') +
     (run.result ? `<b>Replay</b><span>${esc(run.result)}</span>` : '') + `</div>`);
 }
 
 function renderChecks(c) {
-  if (!c) { setHTML($('checks'), '<div class="empty">The real-game checks are off (make watch CHECKS=0).</div>'); $('checksub').textContent = ''; return; }
+  if (!c) { setHTML($('checks'), '<div class="empty">Real-game checks are off (make watch CHECKS=0).</div>'); $('checksub').textContent = ''; return; }
   $('checksub').textContent = c.state === 'running' ? 'hidden game, live' : (c.state || '');
   const counts = `${num(c.runs)} runs, ${num(c.moves)} moves checked` +
-    (c.complete != null ? `, ${num(c.complete)} played to the end` : '') +
-    (c.stopped_early ? `, ${c.stopped_early} stopped early` : '') +
-    (c.refused ? `, ${c.refused} refused by the engine` : '') +
-    (c.realigned ? `, hand order set to the engine's ${num(c.realigned)} times` : '') + (c.errors ? `, ${c.errors} interrupted` : '');
+    (c.complete != null ? `, ${num(c.complete)} complete` : '') +
+    (c.stopped_early ? `, ${c.stopped_early} stopped early` : '');
   let h;
   if (c.differences) {
     const d = c.last_difference || {};
-    h = `<div class="check bad"><div class="icon">!</div><div class="txt"><b>${c.differences} difference${c.differences > 1 ? 's' : ''} found</b>` +
-      `<div class="sub">${esc(counts)}</div>` + (d.what ? `<div class="sub">Latest: run ${esc(d.seed)}, after move ${d.move} (${esc(d.what)})</div>` +
-      `<ul class="diffs">${(d.differences || []).slice(0, 4).map(x => `<li>${esc(x)}</li>`).join('')}</ul><div class="sub">Saved: ${esc(d.file)}</div>` : '') + `</div></div>`;
+    h = `<div class="check bad"><div class="icon">!</div><div class="txt"><b>${c.differences} difference${c.differences > 1 ? 's' : ''}</b>` +
+      `<div class="sub">${esc(counts)}</div>` + (d.what ? `<div class="sub">Latest: ${esc(d.seed)}, move ${d.move} (${esc(d.what)})</div>` +
+      `<ul class="diffs">${(d.differences || []).slice(0, 4).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + `</div></div>`;
   } else if (c.moves) {
-    h = `<div class="check"><div class="icon">&#10003;</div><div class="txt"><b>No differences</b><div class="sub">${esc(counts)}: ` +
-      `money, hands, cards, chips, jokers, shop and packs agree after every move.</div></div></div>`;
+    h = `<div class="check"><div class="icon">&#10003;</div><div class="txt"><b>No differences</b><div class="sub">${esc(counts)}: engine matches real game after every move.</div></div></div>`;
   } else {
     h = `<div class="check idle"><div class="icon">&#8211;</div><div class="txt"><b>${esc(c.message || 'Starting')}</b>` +
-      `<div class="sub">A hidden copy of your Balatro replays the job's runs at full speed and compares every move with the engine.</div></div></div>`;
+      `<div class="sub">A hidden copy of Balatro replays runs and checks every move.</div></div></div>`;
   }
-  if (c.current) h += `<div class="sub" style="margin-top:6px">Now checking ${esc(c.current.label)} ${esc(c.current.seed)}, move ${c.current.move}</div>`;
-  else if (c.last) h += `<div class="sub" style="margin-top:6px">Last: ${esc(c.last.seed)}, ${esc(c.last.result)}</div>`;
-  const game = [c.up_since ? `up ${ago(c.up_since).replace(' ago', '')}` : '', c.memory_mb ? `${num(c.memory_mb)} MB` : '',
-    c.restarts ? `restarted ${c.restarts} time${c.restarts > 1 ? 's' : ''}` + (c.last_restart ? ` (last: ${esc(c.last_restart.reason)})` : '') : '']
-    .filter(Boolean).join(' &middot; ');
-  if (game) h += `<div class="sub">Hidden game: ${game}</div>`;
+  if (c.current) h += `<div class="sub" style="margin-top:6px">Checking ${esc(c.current.seed)}, move ${c.current.move}</div>`;
   setHTML($('checks'), h);
 }
 
 function renderLevels() {
-  const v = (S.sel === null ? (S.run && S.run.view) : S.selView) || {};
+  const v = inPlay() ? (S.play && S.play.view) || {} : (S.sel === null ? (S.run && S.run.view) : S.selView) || {};
   const lv = v.hand_levels || [];
   setHTML($('levels'), lv.length ? `<table class="levels">${lv.map(h => `<tr><td>${esc(h.name)}</td><td class="l">lvl ${h.level}</td>` +
     `<td class="c">${num(h.chips)}</td><td class="m">&times; ${num(h.mult)}</td><td class="l">${h.played} played</td></tr>`).join('')}</table>`
@@ -1063,53 +1663,49 @@ function renderChart() {
   let h = '';
   for (let a = 1; a <= 9; a++) {
     const y = chartY(a);
-    h += `<line x1="${CH.l}" x2="${CH.w - CH.r}" y1="${y}" y2="${y}" stroke="#e8e1cf" stroke-width="${a === 9 ? 1.2 : .7}"/>`;
-    h += `<text x="${CH.l - 4}" y="${y + 3}" font-size="8.5" text-anchor="end" fill="#8a8273">${a === 9 ? 'won' : 'a' + a}</text>`;
+    h += `<line x1="${CH.l}" x2="${CH.w - CH.r}" y1="${y}" y2="${y}" stroke="var(--chart-grid)" stroke-width="${a === 9 ? 1.2 : .7}"/>`;
+    h += `<text x="${CH.l - 4}" y="${y + 3}" font-size="8.5" text-anchor="end" fill="var(--chart-txt)">${a === 9 ? 'won' : 'a' + a}</text>`;
   }
-  for (const p of [0, 0.5, 1]) h += `<text x="${CH.w - CH.r + 3}" y="${chartP(p) + 3}" font-size="7.5" fill="#2c8a57">${p * 100}%</text>`;
+  for (const p of [0, 0.5, 1]) h += `<text x="${CH.w - CH.r + 3}" y="${chartP(p) + 3}" font-size="7.5" fill="var(--good)">${p * 100}%</text>`;
   const mean = [], clear = [];
   for (let k = 0; k <= n; k++) {
     const p = projAt(k);
     if (p) { mean.push([chartX(k, n), chartY(Math.max(1, p.mean_ante))]); clear.push([chartX(k, n), chartP(p.p_clear)]); }
   }
   const path = pts => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-  if (clear.length > 1) h += `<path d="${path(clear)}" fill="none" stroke="#2c8a57" stroke-width="1.1" opacity=".55"/>`;
-  if (mean.length > 1) h += `<path d="${path(mean)}" fill="none" stroke="#2b7fd6" stroke-width="2"/>`;
-  else if (mean.length === 1) h += `<circle cx="${mean[0][0]}" cy="${mean[0][1]}" r="2.5" fill="#2b7fd6"/>`;
+  if (clear.length > 1) h += `<path d="${path(clear)}" fill="none" stroke="var(--good)" stroke-width="1.2" opacity=".6"/>`;
+  if (mean.length > 1) h += `<path d="${path(mean)}" fill="none" stroke="var(--chips)" stroke-width="2"/>`;
+  else if (mean.length === 1) h += `<circle cx="${mean[0][0]}" cy="${mean[0][1]}" r="2.5" fill="var(--chips)"/>`;
   let lastAnte = S.run && S.run.start ? S.run.start.ante : 1;
   for (let k = 1; k <= n; k++) {
     const m = S.moves[k - 1];
     if (m.ante !== lastAnte) {
       const x = chartX(k, n);
-      h += `<line x1="${x}" x2="${x}" y1="${CH.t}" y2="${CH.h - CH.b}" stroke="#d6cdb6" stroke-dasharray="2 2"/>`;
-      if (x < CH.w - CH.r - 40 && x > CH.l + 30) h += `<text x="${x + 2}" y="${CH.h - CH.b + 10}" font-size="8" fill="#8a8273">ante ${m.ante}</text>`;
+      h += `<line x1="${x}" x2="${x}" y1="${CH.t}" y2="${CH.h - CH.b}" stroke="var(--chart-sep)" stroke-dasharray="2 2"/>`;
+      if (x < CH.w - CH.r - 40 && x > CH.l + 30) h += `<text x="${x + 2}" y="${CH.h - CH.b + 10}" font-size="8" fill="var(--chart-txt)">a${m.ante}</text>`;
       lastAnte = m.ante;
     }
   }
   turningPoints().forEach((tp, i) => {
     const p = projAt(tp.k); if (!p) return;
     const x = chartX(tp.k, n), y = chartY(Math.max(1, p.mean_ante));
-    h += `<circle cx="${x}" cy="${y}" r="6.5" fill="${tp.d > 0 ? '#2c8a57' : '#c4452f'}"/><text x="${x}" y="${y + 3}" font-size="8.5" font-weight="700" text-anchor="middle" fill="#fff">${i + 1}</text>`;
+    h += `<circle cx="${x}" cy="${y}" r="6.5" fill="${tp.d > 0 ? 'var(--good)' : 'var(--bad)'}"/><text x="${x}" y="${y + 3}" font-size="8.5" font-weight="700" text-anchor="middle" fill="#fff">${i + 1}</text>`;
   });
   const k = S.sel === null ? n : S.sel;
   const x = chartX(k, n);
-  h += `<line x1="${x}" x2="${x}" y1="${CH.t}" y2="${CH.h - CH.b}" stroke="#1f1b15" stroke-width="1"/>`;
-  h += `<text x="${CH.l}" y="${CH.h - 4}" font-size="8.5" fill="#8a8273">move 0</text><text x="${CH.w - CH.r}" y="${CH.h - 4}" font-size="8.5" text-anchor="end" fill="#8a8273">move ${n}</text>`;
+  h += `<line x1="${x}" x2="${x}" y1="${CH.t}" y2="${CH.h - CH.b}" stroke="var(--chart-cur)" stroke-width="1"/>`;
+  h += `<text x="${CH.l}" y="${CH.h - 4}" font-size="8.5" fill="var(--chart-txt)">M0</text><text x="${CH.w - CH.r}" y="${CH.h - 4}" font-size="8.5" text-anchor="end" fill="var(--chart-txt)">M${n}</text>`;
   setHTML($('chart'), h);
   const p = projAt(k);
   const m = k === 0 ? (S.run && S.run.start) : S.moves[k - 1];
   let r = `<b>${k === 0 ? 'Start of the run' : `After move ${k}`}</b>` + (m ? ` &middot; ante ${m.ante}${m.blind ? ', ' + esc(m.blind) : ''}` : '');
-  if (p) r += `<br>Greedy playouts: end at <b>${p.mean_ante >= 8.95 ? 'a win' : 'ante ' + p.mean_ante.toFixed(1)}</b> &middot; clear this blind <b>${Math.round(100 * p.p_clear)}%</b> &middot; win <b>${Math.round(100 * p.p_win)}%</b> <span>(${p.n} playouts)</span>`;
+  if (p) r += `<br>Playouts: end <b>${p.mean_ante >= 8.95 ? 'win' : 'ante ' + p.mean_ante.toFixed(1)}</b> &middot; clear <b>${Math.round(100 * p.p_clear)}%</b> &middot; win <b>${Math.round(100 * p.p_win)}%</b>`;
   if (p && p.teacher) {
     const t = p.teacher;
     const ch = t.chances.slice(0, 4).map(([tg, c]) => `<b>${Math.round(100 * c)}%</b> vs ${num(tg)}`).join(' &middot; ');
-    r += `<br>Teacher's view: ${ch}<br>scores most with <b>${esc(t.main)}</b>, a round's total about <b>${num(t.total)}</b>`;
-  }
-  else r += `<br>${S.analysis ? 'Projecting…' : 'Analysis is off.'}`;
-  const err = S.state && S.state.settings && S.state.settings.analysis_error;
-  if (err && S.analysis) r += `<br><span style="color:var(--bad)">${esc(err)}</span>`;
+    r += `<br>Teacher: ${ch}<br>main <b>${esc(t.main)}</b>, round total ~<b>${num(t.total)}</b>`;
+  } else if (!p) r += `<br>${S.analysis ? 'Projecting…' : 'Analysis is off.'}`;
   setHTML($('readout'), r);
-  // The teacher's plan in words, made from the same value model.
   const plan = p && p.teacher && p.teacher.plan && p.teacher.plan.length ? p.teacher.plan : null;
   setHTML($('plan'), plan ? `<div class="h">Teacher's plan</div>${plan.map(esc).join(' ')}` : '');
   const tps = turningPoints();
@@ -1117,8 +1713,7 @@ function renderChart() {
     const mv = S.moves[tp.k - 1];
     return `<button class="tp" data-k="${tp.k}"><span class="n" style="background:${tp.d > 0 ? 'var(--good)' : 'var(--bad)'}">${i + 1}</span>` +
       `<span class="sw">M${tp.k} &middot; ${esc(cap(mv ? mv.what : ''))}${mv && mv.detail ? ' ' + esc(mv.detail) : ''}</span>` +
-      `<span class="what">${tp.from.toFixed(1)} &rarr; ${tp.to.toFixed(1)} projected ante` +
-      `${mv && mv.shows && mv.shows.length ? ' &middot; showed ' + esc(mv.shows.join(', ')) : ''}</span></button>`;
+      `<span class="what">${tp.from.toFixed(1)} &rarr; ${tp.to.toFixed(1)} projected ante</span></button>`;
   }).join('') : '<div class="empty">They appear once the run has a few projected moves.</div>');
   $('prev').disabled = k <= 0;
   $('nextm').disabled = S.sel === null;
@@ -1145,41 +1740,41 @@ async function select(k) {
   try {
     const r = await fetch(`/api/view?run=${encodeURIComponent(S.runId)}&n=${k}`, { cache: 'no-store' });
     if (r.ok && req === viewReq && S.sel === k) S.selView = await r.json();
-  } catch (e) { /* keep the last picture */ }
+  } catch (e) {}
   render();
 }
 
 // ------------------------------------------------------------------ play by play
 function chipColour(kind) {
-  return ({6: '#2b7fd6', 7: '#9a9488', 2: '#2c8a57', 12: '#e8a92a', 13: '#e8a92a', 14: '#c9962a', 15: '#8e5bd6',
-    18: '#8e5bd6', 19: '#b5ab96', 17: '#3cae9a', 10: '#e0453a', 16: '#e0453a', 0: '#1f1b15', 1: '#6d665a',
-    11: '#e8a92a', 3: '#6d665a'})[kind] || '#b5ab96';
+  return ({6: '#4496f5', 7: '#8c96a4', 2: '#42c77d', 12: '#f2bc42', 13: '#f2bc42', 14: '#d49a24', 15: '#a87bf0',
+    18: '#a87bf0', 19: '#7d8594', 17: '#3fc2b0', 10: '#f05d52', 16: '#f05d52', 0: '#d8dee9', 1: '#8c96a4',
+    11: '#f2bc42', 3: '#8c96a4'})[kind] || '#7d8594';
 }
 function renderEvents() {
-  const n = S.moves.length;
+  const list = inPlay() ? ((S.play && S.play.moves) || []) : S.moves;
+  const n = list.length;
   $('nmoves').textContent = n ? `${n} moves` : '';
   const items = [];
   for (let i = n - 1; i >= Math.max(0, n - 250); i--) {
-    const m = S.moves[i];
-    items.push(`<li data-k="${m.n}" class="${S.sel === m.n ? 'sel' : ''}"><span class="t">M${m.n}</span><span class="chip" style="background:${chipColour(m.kind)}"></span>` +
+    const m = list[i];
+    const selCls = !inPlay() && S.sel === m.n ? 'sel' : '';
+    items.push(`<li data-k="${m.n}" class="${selCls}"><span class="t">M${m.n}</span><span class="chip" style="background:${chipColour(m.kind)}"></span>` +
       `<span><b>${esc(cap(m.what))}</b>${m.detail ? ' &middot; ' + esc(m.detail) : ''}` +
       `${m.shows && m.shows.length ? `<br><span style="color:var(--muted)">${m.state === 'SHOP' ? 'Shop' : 'Pack'}: ${esc(m.shows.join(', '))}</span>` : ''}</span></li>`);
-    const prevAnte = i > 0 ? S.moves[i - 1].ante : (S.run && S.run.start ? S.run.start.ante : m.ante);
+    const prevAnte = i > 0 ? list[i - 1].ante : m.ante;
     if (m.ante !== prevAnte) items.push(`<li class="sep">Ante ${m.ante}</li>`);
   }
-  if (!n) items.push('<li class="sep">The moves appear here as the bot plays.</li>');
+  if (!n) items.push('<li class="sep">Moves appear here as the run plays.</li>');
   setHTML($('events'), items.join(''));
 }
 
 // ------------------------------------------------------------------ progress
-// Every bot measured on this PC (results/progress.jsonl, read by the viewer) against the goal, and the running
-// job's win rate so far as a live point.
 let PROG = null;
 async function pollProgress() {
   try {
     const r = await fetch('/api/progress', { cache: 'no-store' });
     if (r.ok) { PROG = await r.json(); renderProgress(); }
-  } catch (e) { /* the next poll */ }
+  } catch (e) {}
   setTimeout(pollProgress, 10000);
 }
 function progName(e) {
@@ -1195,59 +1790,44 @@ function shortDate(iso) {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1).trimEnd() + '\u2026' : s; }
-const STAKE_NAMES = ['White', 'Red', 'Green', 'Black', 'Blue', 'Purple', 'Orange', 'Gold'];
 function renderProgress() {
   const all = (PROG && PROG.entries) || [];
   const goal = (PROG && PROG.goal) || 0.9;
   const pc = (S.state && S.state.pc) || {}, p = pc.progress, job = pc.job;
   const live = p && job && job.state === 'running' && !p.done && p.runs ? p : null;
-  // One stake at a time: White's progression by default (the other stakes' runs are measured at a tenth of the win
-  // rate and would flatten it); the running job's stake when it plays another.
   const stakes = [...new Set(all.map(e => e.stake || 1))].sort((a, b) => a - b);
   const liveStake = live && live.stake_number ? live.stake_number : null;
   const stake = stakes.includes(S.progStake) ? S.progStake : (liveStake && stakes.includes(liveStake) ? liveStake : 1);
   const entries = all.filter(e => (e.stake || 1) === stake);
   const best = entries.reduce((a, e) => (e.win_rate != null && (!a || e.win_rate > a.win_rate) ? e : a), null);
-  // This run as it goes (its win rate block by block), or every version measured so far.
   const series = p ? sessionSeries(p) : null;
   const view = series && (S.progView === 'run' || (!S.progView && live)) ? 'run' : 'all';
   const stakeSeg = stakes.length > 1 ? `<select id="progstake" aria-label="Stake">` +
     stakes.map(k => `<option value="${k}" ${k === stake ? 'selected' : ''}>${STAKE_NAMES[k - 1] || k} Stake</option>`).join('') + `</select>` : '';
-  setHTML($('progview'), (series ? `<div class="seg" role="group" aria-label="What the chart shows">` +
-    `<button data-pv="run" class="${view === 'run' ? 'on' : ''}">This run</button>` +
+  setHTML($('progview'), (series ? `<div class="seg" role="group"><button data-pv="run" class="${view === 'run' ? 'on' : ''}">This run</button>` +
     `<button data-pv="all" class="${view === 'all' ? 'on' : ''}">All versions</button></div>` : '') + stakeSeg);
   const stakeName = stakes.length > 1 ? ` at ${STAKE_NAMES[stake - 1]} Stake` : '';
   if (view === 'run') {
     setHTML($('progchart'), sessionChart(series, live, best, goal));
-    $('progcap').textContent = (series.kind === 'blocks'
-      ? `This run's win rate: dots each ${num(p.block_runs || 1000)} games, the line smoothed`
-      : `This run's win rate as it went`) + (best ? `. Dashed: the best version so far${stakeName} (${progName(best)}).` : '.');
+    $('progcap').textContent = `This run's win rate` + (best ? `. Dashed: best so far${stakeName}.` : '.');
   } else {
     setHTML($('progchart'), versionsChart(entries, goal));
-    $('progcap').textContent = entries.length ? `Every version measured on this PC${stakeName}, oldest to newest, with its 95% range.` : '';
+    $('progcap').textContent = entries.length ? `Every version measured on this PC${stakeName}, oldest to newest.` : '';
   }
   let h = '';
   if (live) {
-    h += `<div class="prow live"><b>Now: ${esc(progName(live))} <small>${esc(job.name)}${job.step ? ' / ' + esc(job.step) : ''}</small></b>` +
-      `<span class="r">${rate(live.win_rate)}</span><span class="d">${num(live.runs)}${live.target ? ' of ' + num(live.target) : ''} runs so far` +
-      (live.win_ci ? ` &middot; 95%: ${rate(live.win_ci[0])} to ${rate(live.win_ci[1])}` : '') +
-      (live.mean_ante ? ` &middot; ante ${live.mean_ante.toFixed(2)}` : '') + `</span></div>`;
+    h += `<div class="prow live"><b>Now: ${esc(progName(live))}</b><span class="r">${rate(live.win_rate)}</span>` +
+      `<span class="d">${num(live.runs)} runs &middot; ante ${(live.mean_ante || 0).toFixed(2)}</span></div>`;
   }
   entries.slice().reverse().slice(0, 8).forEach(e => {
-    const seeds = e.seed && e.seed !== 1 ? ` <small>seeds ${esc(e.seed)}</small>` : '';
-    h += `<div class="prow"><b title="${esc(e.title || e.out || '')}">${esc(progName(e))}${seeds}</b><span class="r">${rate(e.win_rate)}</span>` +
+    h += `<div class="prow"><b title="${esc(e.title || e.out || '')}">${esc(progName(e))}</b><span class="r">${rate(e.win_rate)}</span>` +
       `<span class="d">${num(e.runs)} runs &middot; ante ${e.mean_ante != null ? (+e.mean_ante).toFixed(2) : '-'}` +
-      (e.time ? ` &middot; ${esc(shortDate(e.time))}` : '') + (e.title ? ` &middot; ${esc(clip(e.title, 70))}` : (e.out ? ` &middot; ${esc(e.out)}` : '')) +
-      `</span></div>`;
+      (e.time ? ` &middot; ${esc(shortDate(e.time))}` : '') + `</span></div>`;
   });
-  setHTML($('proglist'), h || '<div class="empty">Each measured version appears here when its job step finishes.</div>');
-  $('progsub').textContent = (best ? `best ${rate(best.win_rate)}` : '') + (stakes.length > 1 ? `${best ? ' at ' : ''}${STAKE_NAMES[stake - 1]}` : '') +
-    (stake === 1 ? `${best || stakes.length > 1 ? ', ' : ''}goal ${Math.round(goal * 100)}%` : '');
+  setHTML($('proglist'), h || '<div class="empty">Measured versions appear here.</div>');
+  $('progsub').textContent = (best ? `best ${rate(best.win_rate)}` : '') + (stake === 1 ? `${best ? ', ' : ''}goal ${Math.round(goal * 100)}%` : '');
 }
-
 function sessionSeries(p) {
-  // The running job's win rate as it went: block by block of runs while the network trains (RunBook), with a line
-  // over the last k blocks; otherwise the job's own history of its win rate so far.
   const f = p.block_fields || [], raw = p.blocks || [];
   if (raw.length >= 2 && f.length) {
     const i = Object.fromEntries(f.map((k, n) => [k, n]));
@@ -1256,16 +1836,13 @@ function sessionSeries(p) {
     pts.forEach((q, j) => {
       let w = 0, n = 0;
       for (let m = Math.max(0, j - k + 1); m <= j; m++) { w += pts[m].wins; n += pts[m].runs; }
-      q.y = q.wins / q.runs;
-      q.line = w / Math.max(n, 1);
+      q.y = q.wins / q.runs; q.line = w / Math.max(n, 1);
     });
     if (pts.length >= 2) return { kind: 'blocks', pts, k };
   }
   const h = (p.history || []).filter(r => r.length >= 4 && r[3] !== null && r[3] !== undefined);
-  if (h.length >= 2) return { kind: 'history', pts: h.map(r => ({ t: r[0] || 0, y: r[3], line: r[3] })), k: 1 };
-  return null;
+  return h.length >= 2 ? { kind: 'history', pts: h.map(r => ({ t: r[0] || 0, y: r[3], line: r[3] })), k: 1 } : null;
 }
-
 function sessionChart(s, live, best, goal) {
   const W = 300, H = 150, L = 30, R = 12, T = 12, B = 18;
   const t1 = Math.max(1, ...s.pts.map(q => q.t));
@@ -1278,65 +1855,131 @@ function sessionChart(s, live, best, goal) {
   const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / top)));
   let g = '';
   for (let v = 0; v <= top + 1e-9; v += step) {
-    g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="#ece6d6"/>` +
-      `<text x="${L - 5}" y="${(Y(v) + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="#6d665a">${Math.round(v * 100)}%</text>`;
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
+      `<text x="${L - 5}" y="${(Y(v) + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="var(--chart-txt)">${Math.round(v * 100)}%</text>`;
   }
-  const hours = t => (t1 < 3600 ? `${Math.round(t / 60)} min` : `${(t / 3600).toFixed(1)} h`);
-  g += `<text x="${L}" y="${H - 4}" font-size="9" fill="#6d665a">0</text>` +
-    `<text x="${W - R}" y="${H - 4}" font-size="9" text-anchor="end" fill="#6d665a">${hours(t1)}</text>`;
-  if (goal <= top) {
-    g += `<line x1="${L}" x2="${W - R}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="#2c8a57" stroke-width="1.2" stroke-dasharray="5 4"/>` +
-      `<text x="${W - R}" y="${Y(goal) - 4}" font-size="9" text-anchor="end" fill="#2c8a57">goal ${Math.round(goal * 100)}%</text>`;
-  }
-  if (best) {
-    const y = Y(best.win_rate).toFixed(1);
-    g += `<line class="bestline" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#8a8273" stroke-width="1.3" stroke-dasharray="4 3">` +
-      `<title>Best version so far: ${esc(progName(best))}, ${rate(best.win_rate)}</title></line>` +
-      `<text x="${L + 4}" y="${(+y - 4).toFixed(1)}" font-size="9" fill="#6d665a">best so far ${rate(best.win_rate)}</text>`;
-  }
-  if (s.kind === 'blocks' && s.pts.length <= 300) {
-    g += s.pts.map(q => `<circle cx="${X(q.t).toFixed(1)}" cy="${Y(q.y).toFixed(1)}" r="1.5" fill="#2b7fd6" opacity=".35"/>`).join('');
-  }
-  g += `<polyline points="${s.pts.map(q => `${X(q.t).toFixed(1)},${Y(q.line).toFixed(1)}`).join(' ')}" fill="none" ` +
-    `stroke="#2b7fd6" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
-  const last = s.pts[s.pts.length - 1], x = X(last.t), y = Y(last.line);
-  const now = live && live.win_rate !== undefined ? live.win_rate : last.line;
-  g += `<circle class="${live ? 'pulse' : ''}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="#fff" stroke="#2c8a57" stroke-width="2"/>` +
-    `<text x="${(x - 6).toFixed(1)}" y="${(y - 8).toFixed(1)}" font-size="10" font-weight="700" text-anchor="end" fill="#2c8a57">` +
-    `${live ? 'now ' : ''}${rate(now)}</text>`;
+  if (goal <= top) g += `<line x1="${L}" x2="${W - R}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="var(--good)" stroke-width="1.2" stroke-dasharray="5 4"/>`;
+  if (best) g += `<line x1="${L}" x2="${W - R}" y1="${Y(best.win_rate).toFixed(1)}" y2="${Y(best.win_rate).toFixed(1)}" stroke="var(--chart-txt)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  g += `<polyline points="${s.pts.map(q => `${X(q.t).toFixed(1)},${Y(q.line).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--chips)" stroke-width="2.2" stroke-linejoin="round"/>`;
+  const last = s.pts[s.pts.length - 1];
+  g += `<circle cx="${X(last.t).toFixed(1)}" cy="${Y(last.line).toFixed(1)}" r="4" fill="var(--panel)" stroke="var(--good)" stroke-width="2"/>`;
   return g;
 }
-
 function versionsChart(entries, goal) {
-  // Every version measured on this PC, oldest to newest, with its 95% range.
   const pts = entries.map(e => ({ y: e.win_rate || 0, ci: e.win_ci }));
   const W = 300, H = 150, L = 30, R = 12, T = 14, B = 10;
   const X = i => L + (W - L - R) * (pts.length <= 1 ? 0.5 : i / (pts.length - 1));
   const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v)));
   let g = '';
   [0, 0.25, 0.5, 0.75, 1].forEach(t => {
-    g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="#ece6d6"/>` +
-      `<text x="${L - 5}" y="${Y(t) + 3}" font-size="9" text-anchor="end" fill="#6d665a">${Math.round(t * 100)}%</text>`;
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--chart-grid)"/>` +
+      `<text x="${L - 5}" y="${Y(t) + 3}" font-size="9" text-anchor="end" fill="var(--chart-txt)">${Math.round(t * 100)}%</text>`;
   });
-  g += `<line x1="${L}" x2="${W - R}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="#2c8a57" stroke-width="1.5" stroke-dasharray="5 4"/>` +
-    `<text x="${W - R}" y="${Y(goal) - 4}" font-size="9.5" text-anchor="end" fill="#2c8a57">goal ${Math.round(goal * 100)}%</text>`;
-  if (pts.length > 1) {
-    g += `<polyline points="${pts.map((q, i) => `${X(i).toFixed(1)},${Y(q.y).toFixed(1)}`).join(' ')}" fill="none" ` +
-      `stroke="#2b7fd6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
-  }
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="var(--good)" stroke-width="1.5" stroke-dasharray="5 4"/>` +
+    `<text x="${W - R}" y="${Y(goal) - 4}" font-size="9.5" text-anchor="end" fill="var(--good)">goal ${Math.round(goal * 100)}%</text>`;
+  if (pts.length > 1) g += `<polyline points="${pts.map((q, i) => `${X(i).toFixed(1)},${Y(q.y).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--chips)" stroke-width="2" stroke-linejoin="round"/>`;
   pts.forEach((q, i) => {
     const x = X(i).toFixed(1), y = Y(q.y).toFixed(1);
-    if (q.ci && q.ci.length === 2) g += `<line x1="${x}" x2="${x}" y1="${Y(q.ci[0]).toFixed(1)}" y2="${Y(q.ci[1]).toFixed(1)}" stroke="#2b7fd6" stroke-width="2" stroke-linecap="round"/>`;
-    g += `<circle cx="${x}" cy="${y}" r="3.5" fill="#2b7fd6" stroke="#fbf8ef" stroke-width="1"/>`;
+    if (q.ci && q.ci.length === 2) g += `<line x1="${x}" x2="${x}" y1="${Y(q.ci[0]).toFixed(1)}" y2="${Y(q.ci[1]).toFixed(1)}" stroke="var(--chips)" stroke-width="2"/>`;
+    g += `<circle cx="${x}" cy="${y}" r="3.2" fill="var(--chips)" stroke="var(--panel)" stroke-width="1"/>`;
   });
   if (pts.length) {
-    const i = pts.length - 1, x = X(i);
-    g += `<text x="${(x + 5).toFixed(1)}" y="${(Y(pts[i].y) - 8).toFixed(1)}" font-size="10" font-weight="700" text-anchor="end" fill="#1f1b15">${rate(pts[i].y)}</text>`;
+    const i = pts.length - 1;
+    g += `<text x="${(X(i) + 4).toFixed(1)}" y="${(Y(pts[i].y) - 8).toFixed(1)}" font-size="10" font-weight="700" text-anchor="end" fill="var(--ink)">${rate(pts[i].y)}</text>`;
   }
   return g;
 }
 
-// ------------------------------------------------------------------ controls
+// ------------------------------------------------------------------ event handlers
+document.querySelectorAll('.modebar button').forEach(b => {
+  b.onclick = () => {
+    const m = b.dataset.mode;
+    if (m === 'replay') { exitPlay(); return; }
+    S.mode = m;
+    S.botAuto = false;
+    setErr('');
+    if (!S.play || !S.play.active) {
+      startPlay({ mode: m, stake: +$('stakeselect').value, seed: $('seedinput').value.trim() || undefined, bot: $('botselect').value });
+    } else {
+      S.play.mode = m;
+      render();
+    }
+  };
+});
+
+$('takeover').onclick = () => {
+  const k = S.sel === null ? S.moves.length : S.sel;
+  startPlay({ mode: 'human', from_replay: true, replay_n: k });
+};
+$('switchhuman').onclick = () => {
+  if (!S.play) return;
+  S.botAuto = false;
+  S.mode = 'human';
+  S.play.mode = 'human';
+  render();
+};
+$('playstart').onclick = () => startPlay({
+  mode: S.mode,
+  stake: +$('stakeselect').value,
+  seed: $('seedinput').value.trim() || undefined,
+  bot: $('botselect').value,
+});
+$('botstep').onclick = () => doBotStep();
+$('botauto').onclick = () => {
+  S.botAuto = !S.botAuto;
+  renderPlayControls();
+  if (S.botAuto) tickAuto();
+  else clearTimeout(autoTimer);
+};
+$('askbot').onclick = () => doAskBot();
+$('playundo').onclick = () => doUndo();
+$('playexit').onclick = () => exitPlay();
+
+// Click delegation on the interactive table
+$('tbl').addEventListener('click', e => {
+  if (e.target.closest('#backlive')) { select(null); return; }
+  if (S.mode !== 'human' || !S.play || !S.play.active || S.play.over) return;
+  const hc = e.target.closest('[data-hcard]');
+  if (hc) {
+    const idx = +hc.dataset.hcard;
+    if (S.selectedCards.has(idx)) S.selectedCards.delete(idx);
+    else if (S.selectedCards.size < 5) S.selectedCards.add(idx);
+    drawTable();
+    return;
+  }
+  const act = e.target.closest('[data-act]');
+  if (!act || act.disabled) return;
+  const a = act.dataset.act, i = +(act.dataset.i || 0);
+  if (a === 'selb') sendMove(0, 0);
+  else if (a === 'skipb') sendMove(1, 0);
+  else if (a === 'cashout') sendMove(2, 0);
+  else if (a === 'leave') sendMove(3, 0);
+  else if (a === 'srank') sendMove(4, 0);
+  else if (a === 'ssuit') sendMove(5, 0);
+  else if (a === 'play') sendMove(6, selMask());
+  else if (a === 'disc') sendMove(7, selMask());
+  else if (a === 'mvj') sendMove(9, i | ((+act.dataset.to) << 8));
+  else if (a === 'sellj') sendMove(10, i);
+  else if (a === 'reroll') sendMove(11, 0);
+  else if (a === 'buy') sendMove(12, i);
+  else if (a === 'vou') sendMove(14, i);
+  else if (a === 'open') sendMove(15, i);
+  else if (a === 'sellc') sendMove(16, i);
+  else if (a === 'usec') sendMove(17, i | (selMask() << 8));
+  else if (a === 'pchoose') sendMove(18, i | (selMask() << 8));
+  else if (a === 'pskip') sendMove(19, 0);
+  else if (a === 'rrboss') sendMove(20, 0);
+});
+
+$('ppobody').addEventListener('click', e => {
+  const b = e.target.closest('[data-pporun]');
+  if (b) { S.ppoRun = b.dataset.pporun; renderPPO(); }
+});
+$('scrubrange').addEventListener('input', e => select(+e.target.value));
+$('ajumps').addEventListener('click', e => {
+  const b = e.target.closest('[data-jump]');
+  if (b) select(+b.dataset.jump);
+});
 $('search').addEventListener('click', e => {
   const sv = e.target.closest('[data-sv]');
   if (sv) { S.searchView = sv.dataset.sv; if (S.state) renderSearch(S.state); return; }
@@ -1349,8 +1992,10 @@ $('progview').addEventListener('change', e => {
   if (e.target.id === 'progstake') { S.progStake = +e.target.value; renderProgress(); }
 });
 $('tps').addEventListener('click', e => { const b = e.target.closest('.tp'); if (b) select(+b.dataset.k); });
-$('events').addEventListener('click', e => { const li = e.target.closest('li[data-k]'); if (li) select(+li.dataset.k); });
-$('tbl').addEventListener('click', e => { if (e.target.closest('#backlive')) select(null); });
+$('events').addEventListener('click', e => {
+  if (inPlay()) return;
+  const li = e.target.closest('li[data-k]'); if (li) select(+li.dataset.k);
+});
 $('pause').onclick = () => { S.paused = !S.paused; render(); post({ paused: S.paused }); };
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { S.speed = b.dataset.speed; render(); post({ speed: S.speed }); });
 document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { S.pick = b.dataset.pick; render(); post({ pick: S.pick }); });
@@ -1359,15 +2004,35 @@ $('analysis').onclick = () => { S.analysis = !S.analysis; render(); post({ analy
 $('tolive').onclick = () => select(null);
 $('prev').onclick = () => select(S.sel === null ? Math.max(0, S.moves.length - 1) : Math.max(0, S.sel - 1));
 $('nextm').onclick = () => { if (S.sel !== null) select(S.sel + 1); };
+
+const SPEED_ORDER = ['1', '2', '4', 'max'];
 document.addEventListener('keydown', e => {
+  if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (inPlay()) return;
   if (e.key === 'ArrowLeft') $('prev').click();
   else if (e.key === 'ArrowRight') $('nextm').click();
   else if (e.key === ' ') { e.preventDefault(); $('pause').click(); }
+  else if (e.key === 'n' || e.key === 'N') $('next').click();
+  else if (e.key === '[' || e.key === ']') {
+    const i = SPEED_ORDER.indexOf(S.speed);
+    const next = SPEED_ORDER[Math.max(0, Math.min(SPEED_ORDER.length - 1, i + (e.key === ']' ? 1 : -1)))];
+    if (next !== S.speed) { S.speed = next; render(); post({ speed: next }); }
+  }
 });
 
 pollState();
+pollPolicy();
 pollProgress();
 loadArt();
+fetch('/api/play/state', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(st => {
+  if (st && st.active) {
+    S.play = st;
+    S.mode = st.mode || 'human';
+    if (st.seed) $('seedinput').value = st.seed;
+    if (st.stake) $('stakeselect').value = String(st.stake);
+    render();
+  }
+}).catch(() => {});
 </script>
 </body>
 </html>

@@ -3,20 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Balatro Meta: a fan project searching for the strategies that win Balatro most often, with a faithful simulator and a bot that plays fairly and learns from its own runs.">
+<meta name="description" content="Balatro Meta: an independent fan project searching for the strategies that win Balatro most often — combining a faithful Rust simulator, a 75.6% search+value teacher, and a zero-search neural PPO learner.">
 <title>Balatro Meta</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Silkscreen&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
 /* Layout: one arcade-table world. A swirling, pixelated felt shader fills the screen behind chunky slate panels
-   (a card table under a CRT); score boxes, cards and charts sit in a single centred column. Deliberately
-   single-theme (dark). */
+   (a card table under a CRT); score boxes, interactive replay theater, cards and charts sit in a single centred
+   column. Deliberately single-theme (dark), 100% original CSS/SVG/WebGL art. */
 :root {
   color-scheme: dark;
   --felt-deep: #0d2a2a;
-  --panel: rgba(22, 27, 36, 0.92);
+  --panel: rgba(22, 27, 36, 0.93);
   --panel-edge: #47506a;
   --panel-solid: #161b24;
+  --panel-raised: #1e2533;
   --ink: #f3f1ea;
   --muted: #b5b9c9;
   --faint: #7e8499;
@@ -26,6 +27,10 @@
   --mult: #e66767;
   --mult-dark: #a53a3a;
   --gold: #f0b43c;
+  --gold-dark: #a47415;
+  --emerald: #3db88b;
+  --emerald-dark: #1f6b50;
+  --violet: #a78bfa;
   --card: #f4efe2;
   --card-quote: #e6e0cf;
   --card-ink: #1d1f2b;
@@ -37,8 +42,8 @@
   --digits: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-html { background: var(--felt-deep); }
-body { background: var(--felt-deep); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.6; }
+html { background: var(--felt-deep); scroll-behavior: smooth; scroll-padding-top: 66px; }
+body { margin: 0; background: var(--felt-deep); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.6; }
 #bg { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; image-rendering: pixelated; display: block;
   background: radial-gradient(120% 90% at 30% 20%, #1f5a52 0%, #123c3a 45%, #0b2324 100%); }
 .crt { position: fixed; inset: 0; z-index: 1; pointer-events: none;
@@ -46,80 +51,196 @@ body { background: var(--felt-deep); color: var(--ink); font-family: var(--body)
     repeating-linear-gradient(to bottom, rgba(0,0,0,0.16) 0 1px, transparent 1px 3px),
     radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.55) 100%); }
 .page { position: relative; z-index: 2; }
-.wrap { max-width: 1040px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.05; text-wrap: balance; margin: 0; letter-spacing: 0.01em; text-shadow: 0 3px 0 rgba(0,0,0,0.55); }
-h2 { font-size: clamp(28px, 4.6vw, 42px); }
+.wrap { max-width: 1060px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.06; text-wrap: balance; margin: 0; letter-spacing: 0.01em; text-shadow: 0 3px 0 rgba(0,0,0,0.55); }
+h2 { font-size: clamp(28px, 4.5vw, 42px); }
 h3 { font-size: 20px; }
 p { margin: 0; }
 a { color: var(--gold); }
 .label { font-family: var(--label); font-size: 12px; letter-spacing: 0.06em; color: var(--muted); text-shadow: 0 2px 0 rgba(0,0,0,0.6); }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.col { max-width: 66ch; }
+.col { max-width: 68ch; }
 .muted { color: var(--muted); }
+
+/* Sticky compact arcade nav */
+.topnav { position: sticky; top: 0; z-index: 30; background: rgba(13, 32, 34, 0.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-bottom: 2px solid rgba(71, 80, 106, 0.65); }
+.topnav .wrap { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-block: 10px; }
+.topnav .brand { font-family: var(--display); font-weight: 700; font-size: 20px; color: var(--ink); text-decoration: none; white-space: nowrap; text-shadow: 0 2px 0 rgba(0,0,0,0.65); }
+.topnav .brand span { color: var(--gold); }
+.navlinks { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 1px; }
+.navlinks::-webkit-scrollbar { display: none; }
+.navlinks a { font-family: var(--label); font-size: 11px; color: var(--muted); text-decoration: none; white-space: nowrap; padding: 6px 10px 5px; border-radius: 7px; border: 1px solid transparent; transition: background 120ms ease, color 120ms ease, border-color 120ms ease; }
+.navlinks a:hover, .navlinks a:focus-visible { color: var(--ink); background: rgba(22, 27, 36, 0.92); border-color: var(--panel-edge); }
 
 .panel { background: var(--panel); border: 3px solid var(--panel-edge); border-radius: 14px; box-shadow: 0 6px 0 rgba(0,0,0,0.45); padding: 22px; display: grid; gap: 16px; min-width: 0; }
 
-header .wrap { padding-block: 26px 10px; display: grid; gap: 22px; }
+header .wrap { padding-block: 22px 10px; display: grid; gap: 16px; }
 .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; align-items: center; }
-.brand { font-family: var(--display); font-weight: 700; font-size: 22px; text-shadow: 0 3px 0 rgba(0,0,0,0.55); }
 .chipbar { display: flex; flex-wrap: wrap; gap: 8px; }
 .tag { font-family: var(--label); font-size: 11px; padding: 6px 10px 5px; border-radius: 8px; background: var(--panel-solid); border: 2px solid var(--panel-edge); color: var(--muted); }
-.hero { padding: 26px; gap: 20px; }
-.hero h1 { font-size: clamp(38px, 7.5vw, 78px); max-width: 15ch; }
-.hero .lede { color: var(--muted); font-size: 19px; max-width: 56ch; }
+.tag.live { border-color: var(--gold); color: var(--gold); }
+.hero { padding: 26px; gap: 18px; }
+.hero h1 { font-size: clamp(36px, 6.8vw, 72px); max-width: 17ch; }
+.hero .lede { color: var(--muted); font-size: 18.5px; max-width: 62ch; }
 .score { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
-.box { border-radius: 10px; padding: 10px 16px 8px; display: grid; gap: 2px; min-width: 0; cursor: pointer; transition: transform 120ms ease; user-select: none; }
-.box .v { font-family: var(--digits); font-weight: 700; font-size: clamp(26px, 4.6vw, 42px); line-height: 1.15; text-shadow: 0 3px 0 rgba(0,0,0,0.35); }
+.box { border-radius: 10px; padding: 10px 16px 8px; display: grid; gap: 2px; min-width: 140px; cursor: pointer; transition: transform 120ms ease; user-select: none; }
+.box .v { font-family: var(--digits); font-weight: 700; font-size: clamp(24px, 4.2vw, 38px); line-height: 1.15; text-shadow: 0 3px 0 rgba(0,0,0,0.35); }
 .dg { font-family: var(--digits); font-weight: 600; font-size: 0.92em; letter-spacing: -0.02em; }
-.box .k { font-family: var(--label); font-size: 11px; opacity: 0.9; }
+.box .k { font-family: var(--label); font-size: 10.5px; opacity: 0.92; }
 .box.chips { background: var(--chips); box-shadow: 0 5px 0 var(--chips-dark); color: #fff; }
 .box.mult { background: var(--mult); box-shadow: 0 5px 0 var(--mult-dark); color: #fff; }
+.box.gold { background: var(--gold); box-shadow: 0 5px 0 var(--gold-dark); color: #19150b; }
+.box.gold .v { text-shadow: 0 2px 0 rgba(255,255,255,0.25); }
 .box.plain { background: var(--panel-solid); border: 2px solid var(--panel-edge); box-shadow: 0 5px 0 rgba(0,0,0,0.5); color: var(--ink); }
 .box:hover { transform: translateY(-2px) rotate(-1deg); }
 .box:active { transform: translateY(3px); box-shadow: none; }
 .box.pop { animation: pop 380ms cubic-bezier(.2,1.6,.4,1); }
-@keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.12) rotate(-2deg); } 100% { transform: scale(1); } }
-.op { font-family: var(--display); font-size: 40px; align-self: center; color: var(--muted); text-shadow: 0 3px 0 rgba(0,0,0,0.55); }
+@keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.11) rotate(-2deg); } 100% { transform: scale(1); } }
+.op { font-family: var(--display); font-size: 34px; align-self: center; color: var(--muted); text-shadow: 0 3px 0 rgba(0,0,0,0.55); }
 .hint { font-family: var(--label); font-size: 11px; color: var(--faint); }
 
-section { padding-block: 34px 0; }
+section { padding-block: 36px 0; }
 section .wrap { display: grid; gap: 16px; }
 .lead { font-size: 18px; }
 section .wrap > p { text-shadow: 0 2px 0 rgba(0,0,0,0.7); }
 
-.chart { position: relative; width: 100%; overflow-x: auto; }
-.chart svg { display: block; width: 100%; height: auto; min-width: 560px; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-family: var(--label); font-size: 11px; color: var(--muted); }
+/* Charts & clamped tooltips */
+.chart { position: relative; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.chart svg { display: block; width: 100%; height: auto; min-width: 540px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-family: var(--label); font-size: 11px; color: var(--muted); align-items: center; }
 .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
-.tip { position: absolute; pointer-events: none; background: var(--card); color: var(--card-ink); font-family: var(--mono); font-size: 12px; line-height: 1.45; padding: 6px 9px; border-radius: 6px; white-space: nowrap; transform: translate(-50%, -112%); box-shadow: 0 3px 0 rgba(0,0,0,0.4); }
+.legend button { appearance: none; background: var(--panel-solid); border: 2px solid var(--panel-edge); color: var(--ink); font-family: var(--label); font-size: 10.5px; padding: 5px 9px 4px; border-radius: 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: opacity 120ms ease, border-color 120ms ease; }
+.legend button.off { opacity: 0.4; }
+.legend button:hover { border-color: var(--gold); }
+.tip { position: absolute; z-index: 10; pointer-events: none; background: var(--card); color: var(--card-ink); font-family: var(--mono); font-size: 12px; line-height: 1.45; padding: 7px 10px; border-radius: 7px; white-space: nowrap; box-shadow: 0 4px 0 rgba(0,0,0,0.45); border: 2px solid var(--panel-solid); max-width: calc(100% - 16px); }
 details { font-family: var(--mono); font-size: 13px; color: var(--muted); }
 details summary { cursor: pointer; padding-block: 4px; font-family: var(--label); font-size: 11px; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .tbl { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
 th { font-family: var(--label); font-size: 11px; color: var(--muted); font-weight: 400; }
 td.r, th.r { text-align: right; }
 .up { color: var(--chips); font-weight: 600; }
 .down { color: var(--mult); font-weight: 600; }
+.good { color: var(--emerald); font-weight: 600; }
+.warn { color: var(--gold); font-weight: 600; }
 
+/* Policy breakthroughs grid */
+.status-strip { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; background: var(--panel-solid); border: 2px solid var(--panel-edge); border-radius: 10px; padding: 10px 14px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-family: var(--label); font-size: 10.5px; padding: 4px 9px 3px; border-radius: 6px; background: var(--panel-raised); border: 1.5px solid var(--panel-edge); color: var(--ink); }
+.pill.gold { border-color: var(--gold); color: var(--gold); }
+.pill.chips { border-color: var(--chips); color: #8fc0ff; }
+.pill.emerald { border-color: var(--emerald); color: #7ce4bd; }
+.pill.mult { border-color: var(--mult); color: #ffa5a5; }
+.dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); display: inline-block; box-shadow: 0 0 0 3px rgba(240, 180, 60, 0.25); }
+.grid2 { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.subbox { background: var(--panel-solid); border: 2px solid var(--panel-edge); border-radius: 11px; padding: 14px 16px; display: grid; gap: 8px; align-content: start; box-shadow: 0 4px 0 rgba(0,0,0,0.4); min-width: 0; }
+.subbox h3 { font-size: 18px; }
+.subbox p { font-size: 15px; line-height: 1.52; color: var(--muted); }
+.subbox.accent-gold { border-color: rgba(240, 180, 60, 0.75); }
+.subbox.accent-chips { border-color: rgba(57, 135, 229, 0.75); }
+.audit-list { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 14.5px; color: var(--muted); }
+.audit-list strong { color: var(--ink); }
+
+/* Replay Theater */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab-btn { appearance: none; cursor: pointer; font-family: var(--label); font-size: 11.5px; padding: 9px 14px 8px; border-radius: 10px; background: var(--panel-solid); border: 2px solid var(--panel-edge); color: var(--muted); box-shadow: 0 4px 0 rgba(0,0,0,0.45); transition: transform 110ms ease, background 120ms ease, color 120ms ease, border-color 120ms ease; display: inline-flex; align-items: center; gap: 8px; }
+.tab-btn:hover { color: var(--ink); border-color: var(--gold); transform: translateY(-1px); }
+.tab-btn[aria-selected="true"] { background: var(--chips); border-color: #7eb5f7; color: #fff; box-shadow: 0 4px 0 var(--chips-dark); }
+.tab-btn.ppo-tab[aria-selected="true"] { background: var(--gold); border-color: #ffe08a; color: #19150b; box-shadow: 0 4px 0 var(--gold-dark); }
+.tab-badge { font-family: var(--mono); font-size: 11px; opacity: 0.9; }
+
+.theater { background: linear-gradient(180deg, rgba(16, 46, 42, 0.95) 0%, rgba(15, 24, 32, 0.96) 100%); border: 3px solid var(--panel-edge); border-radius: 14px; padding: 18px; display: grid; gap: 14px; box-shadow: inset 0 0 36px rgba(0,0,0,0.45), 0 6px 0 rgba(0,0,0,0.5); }
+.hud-grid { display: grid; gap: 10px; grid-template-columns: minmax(220px, 1.4fr) repeat(3, minmax(92px, 0.6fr)); align-items: stretch; }
+.hud-box { background: var(--panel-solid); border: 2px solid var(--panel-edge); border-radius: 10px; padding: 9px 12px; display: grid; gap: 4px; align-content: center; }
+.hud-k { font-family: var(--label); font-size: 10px; color: var(--muted); }
+.hud-v { font-family: var(--digits); font-weight: 700; font-size: 20px; line-height: 1.15; }
+.hud-v.money { color: var(--gold); }
+.hud-v.hands { color: #6bb2ff; }
+.hud-v.discards { color: #ff8585; }
+.prog-wrap { display: grid; gap: 5px; }
+.prog-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.prog-blind { font-family: var(--display); font-weight: 700; font-size: 19px; color: var(--ink); }
+.prog-nums { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.prog-bar { height: 10px; border-radius: 6px; background: rgba(0,0,0,0.45); border: 1px solid var(--rule); overflow: hidden; }
+.prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--chips), #68b5ff); transition: width 240ms ease; }
+.prog-fill.cleared { background: linear-gradient(90deg, var(--emerald), var(--gold)); }
+
+.tray-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.joker-tray { display: flex; flex-wrap: wrap; gap: 10px; min-height: 76px; align-items: stretch; }
+.j-badge { width: 148px; max-width: 100%; background: var(--card); color: var(--card-ink); border-radius: 10px; padding: 8px 9px; display: grid; gap: 5px; align-content: start; box-shadow: 0 4px 0 rgba(0,0,0,0.5); border: 2px solid #d7cfbc; position: relative; }
+.j-bar { height: 6px; border-radius: 4px; background: var(--chips); }
+.j-bar.r1 { background: #3987e5; }
+.j-bar.r2 { background: #2ca57a; }
+.j-bar.r3 { background: #d64e4e; }
+.j-bar.r4 { background: #8f5ce6; }
+.j-name { font-family: var(--display); font-weight: 700; font-size: 14px; line-height: 1.12; }
+.j-stat { font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 5px; justify-self: start; background: #e3dcc9; color: #363a4d; }
+.j-stat.mult { background: #f8d4d4; color: #8c2323; }
+.j-stat.xmult { background: #2c1e38; color: #f6c453; }
+.j-stat.chips { background: #d4e6fc; color: #194885; }
+.j-empty { font-family: var(--mono); font-size: 12.5px; color: var(--faint); align-self: center; padding: 10px 12px; border: 1.5px dashed var(--panel-edge); border-radius: 8px; }
+
+/* Original Playing Cards */
+.felt-stage { background: rgba(10, 31, 29, 0.72); border: 2px solid rgba(71, 80, 106, 0.7); border-radius: 12px; padding: 14px; display: grid; gap: 12px; min-height: 152px; align-content: center; }
+.card-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: flex-end; min-height: 104px; padding-top: 10px; }
+.pcard { width: 66px; height: 94px; border-radius: 9px; background: var(--card); color: var(--card-ink); border: 2px solid #cfc6b2; box-shadow: 0 4px 0 rgba(0,0,0,0.48); padding: 6px; display: grid; grid-template-rows: auto 1fr auto; position: relative; transition: transform 180ms ease, box-shadow 180ms ease; user-select: none; }
+.pcard.played { transform: translateY(-11px); border-color: var(--gold); box-shadow: 0 0 0 2px rgba(240, 180, 60, 0.45), 0 11px 0 rgba(0,0,0,0.45); }
+.pcard.red { color: #c43131; }
+.pcard.black { color: #1d2233; }
+.pcard.club { color: #1d4d3a; }
+.pcard.diamond { color: #c45618; }
+.pcard .cr { font-family: var(--digits); font-weight: 700; font-size: 16px; line-height: 1; }
+.pcard .cs { font-size: 25px; line-height: 1; align-self: center; justify-self: center; }
+.pcard .ctag { font-family: var(--label); font-size: 8px; line-height: 1; text-align: center; padding: 2px 3px; border-radius: 3px; background: rgba(29,31,43,0.1); color: var(--card-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcard.enh-Glass { background: linear-gradient(145deg, #e7f6ff 0%, #c8e5f8 100%); border-color: #7cc6f5; }
+.pcard.enh-Steel { background: linear-gradient(145deg, #e2e6ee 0%, #bcc5d4 100%); border-color: #7d8ba3; }
+.pcard.enh-Gold { background: linear-gradient(145deg, #fff2c2 0%, #ebd07a 100%); border-color: #d4a12a; }
+.pcard.enh-Mult { background: linear-gradient(145deg, #fce2e2 0%, #f2c0c0 100%); border-color: #d87a7a; }
+.pcard.enh-Bonus { background: linear-gradient(145deg, #dfeeff 0%, #bddaff 100%); border-color: #6ea4e8; }
+.pcard.enh-Lucky { background: linear-gradient(145deg, #e1f7eb 0%, #bce8d1 100%); border-color: #4eb884; }
+.pcard.debuffed::after { content: "×"; position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--display); font-size: 46px; color: rgba(214, 58, 58, 0.72); background: rgba(20, 20, 26, 0.16); border-radius: 7px; pointer-events: none; }
+.pcard .seal { position: absolute; top: 5px; right: 5px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(0,0,0,0.45); }
+.seal-Red { background: #e64c4c; }
+.seal-Blue { background: #3987e5; }
+.seal-Gold { background: #f0b43c; }
+.seal-Purple { background: #9b6cf3; }
+
+.shop-banner { display: grid; gap: 6px; text-align: center; padding: 14px 10px; }
+.shop-banner .s-k { font-family: var(--label); font-size: 11px; color: var(--gold); }
+.shop-banner .s-v { font-family: var(--display); font-weight: 700; font-size: 24px; color: var(--ink); }
+
+.narration { background: var(--panel-solid); border: 2px solid var(--panel-edge); border-radius: 10px; padding: 12px 14px; display: grid; gap: 6px; }
+.narr-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.narr-act { font-family: var(--display); font-weight: 700; font-size: 20px; color: var(--ink); }
+.narr-score { font-family: var(--digits); font-weight: 700; font-size: 16px; padding: 3px 9px; border-radius: 7px; background: var(--chips); color: #fff; }
+.narr-score.big { background: var(--mult); }
+.narr-note { font-size: 15.5px; color: var(--muted); }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ctrl-btn { appearance: none; cursor: pointer; font-family: var(--label); font-size: 11px; padding: 8px 13px 7px; border-radius: 8px; background: var(--panel-solid); border: 2px solid var(--panel-edge); color: var(--ink); box-shadow: 0 3px 0 rgba(0,0,0,0.45); }
+.ctrl-btn:hover { border-color: var(--gold); }
+.ctrl-btn:active { transform: translateY(2px); box-shadow: none; }
+.ctrl-btn.primary { background: var(--chips); border-color: #7eb5f7; box-shadow: 0 3px 0 var(--chips-dark); }
+.scrub-wrap { flex: 1 1 200px; display: flex; align-items: center; gap: 10px; }
+.scrub-wrap input[type="range"] { flex: 1; accent-color: var(--gold); cursor: pointer; }
+.milestones { display: flex; flex-wrap: wrap; gap: 6px; }
+.ms-chip { appearance: none; cursor: pointer; font-family: var(--label); font-size: 10px; padding: 5px 9px 4px; border-radius: 999px; background: var(--panel-solid); border: 1.5px solid var(--panel-edge); color: var(--muted); }
+.ms-chip:hover, .ms-chip.active { border-color: var(--gold); color: var(--gold); background: rgba(240, 180, 60, 0.12); }
+
+/* Existing card/joker/loop/next styles */
 .cards { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); perspective: 900px; }
 .card { background: var(--card); color: var(--card-ink); border-radius: 14px; padding: 14px 16px 16px; display: grid; gap: 8px; align-content: start; min-width: 0;
   box-shadow: 0 6px 0 rgba(0,0,0,0.45); transition: transform 160ms ease; }
 .card .when { font-family: var(--label); font-size: 11px; color: var(--card-muted); }
 .card blockquote { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--card-quote); font-style: italic; font-size: 15px; line-height: 1.45; }
 .card p { font-size: 15px; line-height: 1.5; }
-.jokers { display: flex; flex-wrap: wrap; gap: 14px; perspective: 700px; }
-.joker { width: 128px; background: var(--card); color: var(--card-ink); border-radius: 10px; padding: 8px; display: grid; grid-template-rows: auto auto 1fr; gap: 6px; text-align: center;
-  box-shadow: 0 5px 0 rgba(0,0,0,0.5); transition: transform 160ms ease; max-width: 100%; }
-.joker .nm { font-family: var(--display); font-weight: 700; font-size: 14px; line-height: 1.1; }
-.joker .em { height: 10px; border-radius: 5px; }
-.joker .fx { font-family: var(--label); font-size: 9px; line-height: 1.25; color: var(--card-muted); }
 @media (prefers-reduced-motion: no-preference) {
   .float { animation: bob 4.5s ease-in-out infinite; }
   .float:nth-child(2n) { animation-delay: -1.2s; }
   .float:nth-child(3n) { animation-delay: -2.4s; }
-  @keyframes bob { 0%, 100% { translate: 0 0; rotate: -0.6deg; } 50% { translate: 0 -5px; rotate: 0.6deg; } }
+  @keyframes bob { 0%, 100% { translate: 0 0; rotate: -0.5deg; } 50% { translate: 0 -4px; rotate: 0.5deg; } }
 }
 
 .three { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
@@ -132,10 +253,25 @@ td.r, th.r { text-align: right; }
 .loop b { font-family: var(--display); font-size: 19px; }
 .loop small { color: var(--muted); font-size: 14px; line-height: 1.45; }
 .next { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.next > div { background: var(--panel); border: 2px solid var(--panel-edge); border-radius: 10px; padding: 12px 14px; display: grid; gap: 4px; align-content: start; box-shadow: 0 4px 0 rgba(0,0,0,0.45); }
+.next > div { background: var(--panel); border: 2px solid var(--panel-edge); border-radius: 10px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; box-shadow: 0 4px 0 rgba(0,0,0,0.45); }
 .next > div.now { border-color: var(--gold); }
 .next > div.now h3 { color: var(--gold); }
-footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 11px; color: var(--muted); display: grid; gap: 6px; text-shadow: 0 2px 0 rgba(0,0,0,0.6); }
+
+/* Stakes toggle */
+.seg { display: inline-flex; background: var(--panel-solid); border: 2px solid var(--panel-edge); border-radius: 9px; padding: 3px; gap: 3px; justify-self: start; }
+.seg button { appearance: none; border: 0; background: transparent; color: var(--muted); font-family: var(--label); font-size: 11px; padding: 6px 11px 5px; border-radius: 6px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--chips); color: #fff; }
+
+footer .wrap { padding-block: 42px 44px; font-family: var(--label); font-size: 11px; color: var(--muted); display: grid; gap: 6px; text-shadow: 0 2px 0 rgba(0,0,0,0.6); }
+
+@media (max-width: 720px) {
+  .hud-grid { grid-template-columns: 1fr 1fr; }
+  .hud-grid .hud-box:first-child { grid-column: 1 / -1; }
+  .pcard { width: 56px; height: 82px; padding: 5px; }
+  .pcard .cr { font-size: 14px; }
+  .pcard .cs { font-size: 21px; }
+  .j-badge { width: calc(50% - 5px); }
+}
 </style>
 </head>
 <body>
@@ -144,23 +280,41 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
 <div class="crt" aria-hidden="true"></div>
 
 <div class="page">
-<header>
+<nav class="topnav" aria-label="Section navigation">
+  <div class="wrap">
+    <a class="brand" href="#top">Balatro <span>Meta</span></a>
+    <div class="navlinks">
+      <a href="#climb">Climb</a>
+      <a href="#policy">Policy PPO</a>
+      <a href="#run">Replay Theater</a>
+      <a href="#wins">How It Wins</a>
+      <a href="#stakes">Stakes</a>
+      <a href="#next">Audit &amp; Next</a>
+    </div>
+  </div>
+</nav>
+
+<header id="top">
   <div class="wrap">
     <div class="top">
-      <span class="brand">Balatro Meta</span>
-      <span class="chipbar"><span class="tag">White Stake</span><span class="tag">Red Deck</span><span class="tag">As of 7 Nov 2026</span></span>
+      <span class="label">Unofficial fan research · Balatro 1.0.1o</span>
+      <span class="chipbar">
+        <span class="tag">White Stake · Red Deck</span>
+        <span class="tag live" id="asOfTag">As of 29 Nov 2026</span>
+      </span>
     </div>
     <div class="panel hero">
-      <h1>A bot that learns to win Balatro</h1>
-      <p class="lede">It plays a faithful copy of the game, sees only what a player sees, and decides every move by what it expects to win. A week in, it wins three runs in four, on the seeds it is tuned on and on an exam it never sees alike. The goal is 90%, and strategies better than its human teacher's.</p>
-      <div class="score" aria-label="From 0.07% to 75.6% of runs won on 8,000 seeds kept apart; its biggest hand scored 16.6 billion">
-        <div class="box plain" tabindex="0"><span class="v num">0.07%</span><span class="k">First bot, 30 Oct</span></div>
+      <h1>Two bots learning to win Balatro</h1>
+      <p class="lede">On a bit-exact Rust copy of the game — seeing only what the screen shows, never the seed or draw order — the project now runs two tracks side by side: a <strong>search + learned-value teacher</strong> winning <strong>75.6%</strong> on an 8,000-seed exam, and a <strong>zero-search neural PPO policy</strong> that climbed from scratch to <strong id="heroPpoText">29.5%</strong> at 170× the speed, with its upgraded <code>smoke-6</code> run training now.</p>
+      <div class="score" aria-label="Headline win rates: First bot 0.07%, Teacher Champion 75.6% on 8,000 exam seeds, Zero-Search Neural PPO 29.5% on 10,000 evaluator seeds, biggest hand 16.6 billion">
+        <div class="box plain" tabindex="0"><span class="v num">0.07%</span><span class="k">First greedy bot · 30 Oct</span></div>
         <span class="op" aria-hidden="true">→</span>
-        <div class="box chips" tabindex="0"><span class="v num">75.6%</span><span class="k">Won now · 8,000 seeds kept apart</span></div>
-        <div class="box mult" tabindex="0"><span class="v num">16.6B</span><span class="k">Its biggest hand</span></div>
+        <div class="box chips" tabindex="0"><span class="v num">75.6%</span><span class="k">Teacher · 8,000 exam seeds</span></div>
+        <div class="box gold" tabindex="0"><span class="v num" id="heroPpoVal">29.5%</span><span class="k" id="heroPpoSub">Neural PPO · 0 lookahead · smoke-5</span></div>
+        <div class="box mult" tabindex="0"><span class="v num">16.6B</span><span class="k">Teacher's biggest hand</span></div>
       </div>
-      <details class="col"><summary>New to Balatro? The game in a paragraph</summary><p style="margin-top:8px">Balatro is a solitaire card game built on poker hands. A run is eight rounds, called antes, each with three score targets, called blinds, that roughly double from one to the next; the third of each ante is a boss blind with a rule of its own. You hold eight cards, play up to four poker hands and discard up to three times per blind, and each hand scores chips × mult. Beat ante 8's boss and the run is won. Between blinds a shop sells jokers (up to five held, and the source of nearly all scoring), planet cards that level up a hand type, tarot cards that change your cards, vouchers and packs; money earns interest. Everything random comes from the run's seed. Stakes are difficulty levels, White the easiest; decks change the starting rules. The bot plays White Stake with the Red Deck, the game's first table.</p></details>
-      <p class="hint">Move over the table to steer the felt; tap to stir it.</p>
+      <details class="col"><summary>New to Balatro? The game in a paragraph</summary><p style="margin-top:8px">Balatro is a solitaire card game built on poker hands. A run is eight rounds, called antes, each with three score targets, called blinds, that roughly double from one to the next; the third of each ante is a boss blind with a rule of its own. You hold eight cards, play up to four poker hands and discard up to three times per blind, and each hand scores chips × mult. Beat ante 8's boss and the run is won. Between blinds a shop sells jokers (up to five held, and the source of nearly all scoring), planet cards that level up a hand type, tarot cards that change your cards, vouchers and packs; money earns interest. Everything random comes from the run's seed. Stakes are difficulty levels, White the easiest; decks change the starting rules. Both bots start on White Stake with the Red Deck, the game's first table.</p></details>
+      <p class="hint">Move over the table to steer the felt; tap anywhere open to stir it. Hover or tap any chart bar/point for exact figures.</p>
     </div>
   </div>
 </header>
@@ -168,56 +322,184 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
 <main>
   <section id="climb">
     <div class="wrap">
-      <span class="label">The climb</span>
-      <h2>From <span class="dg">0.07%</span> to <span class="dg">75.6%</span> in a week</h2>
+      <span class="label">Track 1 · The teacher climb</span>
+      <h2>Search + value: <span class="dg">0.07%</span> to <span class="dg">75.6%</span> in a week</h2>
       <div class="panel">
-        <p class="col lead">Each point is the best version of the bot at that moment, measured on fresh seeds it never trained on. The big steps came from deciding by value, from a network that learns which positions win, from tuning the value's own numbers, from focusing on one hand, from giving the networks more say against the formula, and lastly from thinking harder: three times the samples from ante 5 and four times in boss blinds (+5.3 points on the same 8,000 seeds), then three times the samples everywhere (+3.8 more, p = 4 × 10⁻¹¹). The points marked exam are 8,000 seeds kept apart and never used to choose anything: the 3 November bot scored 66.5% there, the newest 75.6%, the same as on its tuning seeds.</p>
-        <div class="chart" id="climbChart" role="img" aria-label="Line chart: share of runs won by each version of the bot, from 0.07% on 30 October to 75.6% on 6 November, with the exam at 66.5% on 3 November and 75.6% on 6 November."></div>
-        <details><summary>Show the numbers</summary><div class="tbl"><table id="climbTable"><thead><tr><th>Version</th><th>Date</th><th class="r">Runs</th><th class="r">Won</th></tr></thead><tbody></tbody></table></div></details>
+        <p class="col lead">Each point is the best version of the search-guided teacher at that moment, measured on fresh seeds it never trained on. The leaps came from deciding by value, adding a learned value ensemble trained on its own runs, tuning the formula, focusing on one hand, weighting the networks higher, and applying deeper fair-copy search everywhere (+9.1 points across 8,000 paired seeds). On 8,000 exam seeds kept apart and never used to pick any option, it scored <strong>75.64%</strong> — identical to its tuning set. Later Green Stake league generations also lifted Green from 29.0% to ~39.6% before the project pivoted its main line to end-to-end neural RL.</p>
+        <div class="chart" id="climbChart" role="img" aria-label="Line chart of teacher win rate from 0.07% on 30 October to 75.64% on 6 November across 22 milestones."></div>
+        <details><summary>Show all 22 teacher milestones</summary><div class="tbl"><table id="climbTable"><thead><tr><th>Version</th><th>Date</th><th class="r">Runs</th><th class="r">Won</th></tr></thead><tbody></tbody></table></div></details>
         <p class="col muted" style="font-size:14px">Measured on 2,000 to 1,000,000 seeds per version; the 95% range is about ±2 points at 2,000 runs and ±0.6 at 25,000.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="policy">
+    <div class="wrap">
+      <span class="label">Track 2 · Zero-search neural policy (PPO)</span>
+      <h2>From scratch to <span class="dg" id="ppoHeadline">29.5%</span> with zero lookahead</h2>
+      <div class="panel">
+        <p class="col lead">The teacher wins three runs in four, but 3× fair-copy search takes ~2.25 seconds per run across 16 CPU cores and still inherits human-designed heuristics. Since 23 November the main line has been an end-to-end neural policy trained from scratch by PPO on millions of runs — reading only the screen, making one forward pass per move (~13 ms per full run), and climbing from <strong>0.11%</strong> (<code>smoke-1</code>) to <strong id="ppoLedeWin">29.53%</strong> (<code>smoke-5</code>, 10,000 unseen evaluator seeds) with <strong>0 brake breaches</strong> across 600 updates (314.6M moves).</p>
+
+        <div class="status-strip">
+          <span class="pill gold"><span class="dot-live"></span><code>smoke-6</code> live status</span>
+          <span class="num" style="font-size:13.5px" id="smoke6Status">Training on PC (600-update audit + Phase B run)</span>
+          <span class="pill emerald" id="ppoBrakePill">smoke-5: 0/600 brake breaches</span>
+          <span class="pill chips" id="ppoEvPill">EV: win 0.551 · depth 0.915</span>
+        </div>
+
+        <div class="legend" id="policyLegend" aria-label="Toggle PPO curves"></div>
+        <div class="chart" id="policyChart" role="img" aria-label="Multi-run PPO learning curves comparing smoke-1 through smoke-6 on 10,000 unseen evaluator seeds from update 0 to 600."></div>
+        <details><summary>Show all PPO evaluation checkpoints</summary><div class="tbl"><table id="policyTable"><thead><tr><th>Run</th><th class="r">Update</th><th class="r">Moves</th><th class="r">Won (10k eval)</th><th class="r">Mean Ante</th><th class="r">Ante 4 / 6 / 8 Surv.</th></tr></thead><tbody></tbody></table></div></details>
+
+        <h3>What unlocked neural PPO on Balatro</h3>
+        <div class="grid2">
+          <div class="subbox">
+            <h3>1. Object transformer over the screen</h3>
+            <p>Every visible entity — cards in hand, jokers in order, consumables, shop slots, vouchers, packs, and a global/capacity summary — becomes a token into a 2M-weight transformer (float32 + TF32). Two separate value heads predict win-only return and blind-depth return in units of their running spread, with blind-step discounting (<code>γ = 0.98</code> per blind, <code>1.0</code> within shops).</p>
+          </div>
+          <div class="subbox accent-gold">
+            <h3>2. Play &amp; discard candidate lists</h3>
+            <p>The first smoke run stalled at 0.11% trying to assemble 5-card hands from 24 independent card logits. Adding 8 fair-copy play candidates (<code>smoke-2</code>) jumped wins to <strong>18.67%</strong> (<strong>18.84%</strong> on the 10k exam). Adding 8 discard candidates (<code>smoke-3</code>, <code>smoke-5</code>) kept <strong>98.7% of plays</strong> and <strong>99.7% of discards</strong> off the combinatorial free-pick path — eliminating the sharp-policy drift that collapsed <code>smoke-4</code> back to 13.09%.</p>
+          </div>
+          <div class="subbox">
+            <h3>3. Dual-clip + clamped-KL brake</h3>
+            <p>In <code>smoke-2</code>, single rare moves whose probability jumped 150× blew up the raw KL metric and dragged the learning rate to 1/3 for 70 updates. Bounding negative-advantage objectives at <code>3A</code> (dual-clip) and clamping per-sample log-ratios to <code>±1</code> inside the KL brake kept <code>smoke-5</code> at <strong>1.000 mean rate share</strong> with <strong>0 brake breaches</strong> across 600 updates.</p>
+          </div>
+          <div class="subbox">
+            <h3>4. Debunking hoarding: Spend Test &amp; Value Probe</h3>
+            <p>The policy often finishes rich, so we tested forcing it to reroll down to $25 (<code>R</code>) or redeem vouchers first (<code>RV</code>) on 2,000 paired seeds. Win rate <strong>dropped in half</strong>: <code>smoke-3</code> fell <strong>16.55% → 8.20%</strong> (<code>RV</code> 10.00%) and <code>smoke-4</code> fell <strong>14.70% → 6.85%</strong> (<code>RV</code> 7.50%). Probing 3,000 rich shop states (−$20) showed the depth head is indifferent (<strong>−0.03 blinds</strong>), while the win head prices $20 at <strong>+1.58 pts</strong> (1.19 at Ante 4 → 2.73 at Ante 8) — classic "rich runs win" confounding.</p>
+          </div>
+        </div>
+
+        <div class="subbox accent-chips">
+          <h3>5. Independent code audit &amp; <code>smoke-6</code> Phase B upgrades</h3>
+          <p>Before scaling to a rented GPU, an independent code audit found and fixed subtle RL bugs and added two Phase B representations — all now running in <code>smoke-6</code>:</p>
+          <ul class="audit-list">
+            <li><strong>Boss-blind reward &amp; feature fix:</strong> Fixed a <code>position()</code> double-count on boss clears in <code>env.rs</code> that had also pinned learner feature column 0 at <code>1.0</code> across Antes 2–8.</li>
+            <li><strong>Float64 log-space card head:</strong> Moved card-head log-probs and conditioned sampling to float64 log-space (eliminating high-logit saturation/underflow) and normalized card entropy.</li>
+            <li><strong>Exact consumable &amp; pack targets:</strong> 0-target consumables and non-targeted packs now skip the card head altogether (<code>Parts.lo_hi</code>), removing spurious card-head noise.</li>
+            <li><strong>Structured item-effect features:</strong> Zero-initialized projections encoding mechanical categories for all 150 jokers, 52 consumables, and 32 vouchers so rare items share structure immediately.</li>
+            <li><strong>Fair-copied Ante 3–7 snapshot restarts:</strong> Resamples hidden deck order and RNG streams at mid-run ante starts (<code>--snapshot-prob</code>), giving dense late-game boss practice with zero seed leakage.</li>
+            <li><strong>Face-down fair-play sealing:</strong> Closed edge-case face-down card leaks in lookahead and redeals, backed by expanded Rust <code>fair_play</code> regression tests.</li>
+          </ul>
+        </div>
+
+        <h3>Teacher vs. Zero-Search Neural PPO</h3>
+        <div class="tbl">
+          <table>
+            <thead>
+              <tr><th>Dimension</th><th>Search + Value Teacher</th><th>Neural Policy Learner (PPO · <code>smoke-5</code>)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Architecture</td><td>Fair-copy rollout planner + 14-network MLP value ensemble</td><td>2M-weight screen-object Transformer (policy + 2 value heads)</td></tr>
+              <tr><td>Lookahead / Search</td><td>3× samples every ante, 4× in bosses (hundreds of rollouts/move)</td><td><strong>Zero lookahead</strong> (single forward pass + fast fair-copy candidate scoring)</td></tr>
+              <tr><td>Evaluation Speed</td><td class="num">~0.44 runs/s (16 CPU cores · ~2.25 s/run)</td><td class="num good">~76 runs/s (1 GPU · ~13 ms/run · ~170× faster)</td></tr>
+              <tr><td>White Stake Win Rate</td><td class="num up">75.64% (8,000 exam seeds)</td><td class="num warn" id="cmpPpoWin">29.53% (10,000 eval seeds · u600)</td></tr>
+              <tr><td>Mean Final Ante</td><td class="num">8.5+ (22.1 blinds/run)</td><td class="num" id="cmpPpoAnte">7.06 (48.5% survive Ante 7)</td></tr>
+              <tr><td>Strengths &amp; Bottlenecks</td><td>Strong tactical planning, vouchers, glass/retrigger scaling; slow and formula-bounded</td><td>Blazing fast, learns synergy from scratch (Flash Card, Cavendish, Card Sharp); under-uses vouchers &amp; planets — targeted by <code>smoke-6</code> + GPU scale-up</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
 
   <section id="run">
     <div class="wrap">
-      <span class="label">One run · seed F33BTB7X</span>
-      <h2>A <span class="dg">16.6</span>-billion hand against a <span class="dg">40,000</span> target</h2>
+      <span class="label">Interactive Replay Theater · 100% original card &amp; joker art</span>
+      <h2>Watch both bots win, move by move</h2>
       <div class="panel">
-        <p class="col lead">One of the bot's best runs from its latest recording. It beat all 24 blinds, mostly with one hand each, and played a Flush worth 16,629,409,391 against The Manacle's 40,000 at ante 6.</p>
-      </div>
+        <p class="col lead">Switch between the <strong>Teacher Champion</strong> building a 16.6-billion Glass retrigger engine (<code>F33BTB7X</code>) and the <strong>Zero-Search Neural PPO</strong> winning White Stake from screen tokens alone with Flash Card, Card Sharp, and Cavendish (<code>O6LRNN2D</code>). Every card, joker badge, score, and move is replayed straight from our Rust engine.</p>
 
-      <h3>The bot in its own words</h3>
-      <p class="col muted">At each shop the bot states what its value sees. These are its own sentences from this run, from the numbers it decides with.</p>
-      <div class="cards">
-        <div class="card float tilt">
-          <span class="when">Ante 1 · first shop · $10</span>
-          <blockquote>The risk is next ante's boss: 52% against 1.6k, so scoring power comes before money.</blockquote>
-          <p>Opens a Buffoon Pack for Half Joker, buys Mail-In Rebate, then Brainstorm in the next shop.</p>
+        <div class="tabs" role="tablist" aria-label="Choose showcase run">
+          <button class="tab-btn" role="tab" id="tabTeacher" aria-selected="true" data-replay="teacher">
+            <span>Teacher Champion · F33BTB7X</span>
+            <span class="tab-badge">16.6B Flush</span>
+          </button>
+          <button class="tab-btn ppo-tab" role="tab" id="tabPpo" aria-selected="false" data-replay="ppo">
+            <span>Neural PPO (smoke-5) · O6LRNN2D</span>
+            <span class="tab-badge">0 Lookahead Win</span>
+          </button>
         </div>
-        <div class="card float tilt">
-          <span class="when">Antes 2–3 · building</span>
-          <blockquote>Build: Ancient Joker pays for Clubs; Mail-In Rebate pays for 3s.</blockquote>
-          <p>Hanging Chad at ante 2, Ancient Joker at ante 3. It sells Half Joker and Banner as better jokers come.</p>
+
+        <p class="col muted" id="replaySummary" style="font-size:15px"></p>
+
+        <div class="theater" id="replayTheater" tabindex="0" aria-label="Interactive Balatro replay table. Use Left and Right arrow keys to step through frames.">
+          <div class="hud-grid">
+            <div class="hud-box prog-wrap">
+              <div class="prog-top">
+                <span class="prog-blind" id="rtBlind">Ante 1 · Small Blind</span>
+                <span class="prog-nums" id="rtTarget">0 / 300</span>
+              </div>
+              <div class="prog-bar"><div class="prog-fill" id="rtFill"></div></div>
+            </div>
+            <div class="hud-box">
+              <span class="hud-k">Money</span>
+              <span class="hud-v money" id="rtMoney">$4</span>
+            </div>
+            <div class="hud-box">
+              <span class="hud-k">Hands</span>
+              <span class="hud-v hands" id="rtHands">4</span>
+            </div>
+            <div class="hud-box">
+              <span class="hud-k">Discards</span>
+              <span class="hud-v discards" id="rtDiscards">3</span>
+            </div>
+          </div>
+
+          <div class="tray-head">
+            <span class="label" id="rtJokersLabel">Jokers (0/5)</span>
+            <div class="chipbar" id="rtMetaPills"></div>
+          </div>
+          <div class="joker-tray" id="rtJokers"></div>
+
+          <div class="felt-stage" id="rtStage"></div>
+
+          <div class="narration">
+            <div class="narr-top">
+              <span class="narr-act" id="rtAction">Step 1</span>
+              <span class="narr-score" id="rtScoreBadge" hidden></span>
+            </div>
+            <p class="narr-note" id="rtNote"></p>
+          </div>
+
+          <div class="controls">
+            <button class="ctrl-btn" type="button" id="rtPrev" aria-label="Previous frame">◀ Prev</button>
+            <button class="ctrl-btn primary" type="button" id="rtPlay" aria-label="Play or pause replay">▶ Play</button>
+            <button class="ctrl-btn" type="button" id="rtNext" aria-label="Next frame">Next ▶</button>
+            <div class="scrub-wrap">
+              <input type="range" id="rtScrub" min="0" max="20" value="0" aria-label="Replay frame slider">
+              <span class="num muted" style="font-size:12.5px;white-space:nowrap" id="rtCounter">1 / 21</span>
+            </div>
+          </div>
+          <div class="milestones" id="rtMilestones" aria-label="Jump to milestone"></div>
         </div>
-        <div class="card float tilt">
-          <span class="when">Antes 4–6 · the glass deck</span>
-          <blockquote>Build: Ancient Joker pays for Spades; Glass Joker pays for Glass cards.</blockquote>
-          <p>Glass Joker at ante 4, then Justice taken from six Arcana packs to turn cards to Glass, and The Hanged Man to cut the deck. Seltzer comes in at ante 6.</p>
-        </div>
-        <div class="card float tilt">
-          <span class="when">Ante 6 · The Manacle · 40,000</span>
-          <blockquote>Beats The Manacle (one card less in hand) 100% of the time: a round scores about 474.0M against 40k.</blockquote>
-          <p>Plays A♠ A♠ Q♠ 6♠ 4♠ for 16.6 billion: Spades for Ancient Joker, copied by Brainstorm, with retriggers and Glass cards.</p>
-        </div>
-      </div>
-      <span class="label">Final build · Flush at level 6 · $123 left</span>
-      <div class="jokers" aria-label="Final jokers">
-        <div class="joker float tilt"><span class="nm">Ancient Joker</span><span class="em" style="background:#3c6fb4"></span><span class="fx">Pays for one suit, changing each round</span></div>
-        <div class="joker float tilt"><span class="nm">Brainstorm</span><span class="em" style="background:#7a52b8"></span><span class="fx">Copies the leftmost joker</span></div>
-        <div class="joker float tilt"><span class="nm">Hanging Chad</span><span class="em" style="background:#c9822e"></span><span class="fx">Retriggers the first card scored</span></div>
-        <div class="joker float tilt"><span class="nm">Glass Joker</span><span class="em" style="background:#3a9c8c"></span><span class="fx">Grows as Glass cards break</span></div>
-        <div class="joker float tilt"><span class="nm">Seltzer</span><span class="em" style="background:#c44a4a"></span><span class="fx">Retriggers every card for a while</span></div>
+
+        <details>
+          <summary>Read the teacher's own value-function sentences from seed F33BTB7X</summary>
+          <div class="cards" style="margin-top:14px">
+            <div class="card float tilt">
+              <span class="when">Ante 1 · first shop · $10</span>
+              <blockquote>The risk is next ante's boss: 52% against 1.6k, so scoring power comes before money.</blockquote>
+              <p>Opens a Buffoon Pack for Half Joker, buys Mail-In Rebate, then Brainstorm in the next shop.</p>
+            </div>
+            <div class="card float tilt">
+              <span class="when">Antes 2–3 · building</span>
+              <blockquote>Build: Ancient Joker pays for Clubs; Mail-In Rebate pays for 3s.</blockquote>
+              <p>Hanging Chad at ante 2, Ancient Joker at ante 3. Sells Half Joker and Banner as stronger multipliers arrive.</p>
+            </div>
+            <div class="card float tilt">
+              <span class="when">Antes 4–6 · the glass deck</span>
+              <blockquote>Build: Ancient Joker pays for Spades; Glass Joker pays for Glass cards.</blockquote>
+              <p>Glass Joker at ante 4, then Justice from six Arcana packs to forge Glass cards and The Hanged Man to thin the deck. Seltzer joins at ante 6.</p>
+            </div>
+            <div class="card float tilt">
+              <span class="when">Ante 6 · The Manacle · 40,000</span>
+              <blockquote>Beats The Manacle (one card less in hand) 100% of the time: a round scores about 474.0M against 40k.</blockquote>
+              <p>Plays A♠ A♠ Q♠ 6♠ 4♠ for 16.6 billion: Spades on Ancient Joker, copied by Brainstorm, with double retriggers and Glass cards.</p>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   </section>
@@ -230,34 +512,34 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
         <div class="three">
           <div>
             <h3>The engine</h3>
-            <p>Our own copy of Balatro 1.0.1o in Rust: all 150 jokers, 52 consumables, 32 vouchers, 24 tags and 28 boss blinds. The same seed deals the same cards, shops and packs as the real game.</p>
+            <p>Our own copy of Balatro 1.0.1o in Rust: all 150 jokers, 52 consumables, 32 vouchers, 24 tags and 28 boss blinds. The same seed deals the same cards, shops and packs as the real game, stepping thousands of runs per second in parallel.</p>
           </div>
           <div>
             <h3>Fair play</h3>
-            <p>The bot sees only what the screen shows. It never sees the seed, the draw order or the next shop. When it looks ahead, it plays on copies whose hidden cards are reshuffled, the way a player imagines what might come.</p>
+            <p>Both bots see only what the screen shows — never the seed, the draw order or the next shop. Whenever search or snapshot restarts copy a run, hidden cards and random streams are freshly reshuffled, enforced by automated fair-play tests.</p>
           </div>
           <div>
-            <h3>Deciding by value</h3>
-            <p>Every move, from a shop purchase to the cards in a hand, is tried on copies and judged by one number: the chance of beating each blind ahead, the run's scoring power later, and money as buying power. A network trained on its own runs adds its estimate of the chance of winning.</p>
+            <h3>Two ways to decide</h3>
+            <p>The teacher tries candidate moves on reshuffled copies and scores them with a formula plus a 14-network value ensemble. The neural PPO learner replaces search with a single forward pass over screen objects, trained across hundreds of millions of moves.</p>
           </div>
         </div>
         <h3>How we know the game is right</h3>
-        <p class="col">While the viewer runs, a hidden copy of the real game replays the bot's runs move by move and every number on screen is compared with the engine's; a difference stops that run's check and is saved with both states. 78 have been saved since 29 October. Replayed on today's engine, 62 are fixed and 16 open: 6 hands dealt after a pack, 4 larger scoring gaps, 4 cash-outs a dollar or two apart and 2 rounds the engine ends that the game doesn't. Among the fixed, 14 were The Pillar (a card's "played this ante" mark comes after the hand is scored), and 23 were scores one chip apart from the last bits of a number, which no longer stop a check. Fidelity is a standing job, not a finished one.</p>
+        <p class="col">While the viewer runs, a hidden copy of the real game replays runs move by move through BalatroBot and compares every number on screen with the engine; any difference stops that run's check and saves both states. 78 differences have been saved since 29 October; replayed on the current engine, 62 are fixed and 16 remain open (6 post-pack hand draws, 4 larger scoring gaps, 4 cash-outs a dollar or two apart, and 2 round-end differences). Among the fixed: 14 were The Pillar's played-this-ante mark timing, and 23 were 1-chip rounding tails. Fidelity is a standing job, not a finished one.</p>
       </div>
     </div>
   </section>
 
   <section id="wins">
     <div class="wrap">
-      <span class="label">How it wins · 3,000 runs recorded on 4 Nov (the 5 Nov champion, exploring; a fresh diagnosis of the current one is next)</span>
+      <span class="label">How the teacher wins · 3,000 recorded runs</span>
       <h2>Levelled Pairs, scaling jokers, and money by ante 3</h2>
       <div class="panel">
-        <p class="col lead">The champion's 3,000 recorded runs, replayed with every blind's winning hand and every joker held at the end noted. The base win rate of this recording is 61% (it explores: one shop move in ten takes a near-equal alternative). Everything here is association, not cause: a joker held at the end was held by a run that lived long enough to hold it.</p>
+        <p class="col lead">3,000 recorded runs of the teacher champion (61% base win rate with exploration), replayed with every blind's winning hand and final jokers logged. Everything here is association, not cause: a joker held at the end was held by a run that lived long enough to keep it.</p>
         <h3>The scoring hands</h3>
-        <p class="col">The hand type that cleared most of a run's blinds, as the blind's biggest hand (the throwaway plays, a fifth of all hands, don't count). Straights carry a third of its runs; levelled Pairs win most; Flushes win least.</p>
-        <div class="chart" id="handsChart" role="img" aria-label="Bar chart: share of runs by main scoring hand, with each group's win rate. Straight 32% of runs, 63% won; Full House 20%, 55%; Pair 18%, 74%; Flush 13%, 47%; Two Pair 12%, 65%; High Card 3%, 80%; Three of a Kind 2%, 46%."></div>
+        <p class="col">The hand type that cleared most of a run's blinds as the blind's biggest hand (throwaway hands excluded). Straights carry a third of runs; levelled Pairs win most; Flushes win least.</p>
+        <div class="chart" id="handsChart" role="img" aria-label="Bar chart of share of runs and win rate by main scoring hand."></div>
         <h3>The jokers</h3>
-        <p class="col">Held at the run's end, in at least 40 of the 3,000 runs. Left: the ones most often in its hands. Right: the best and worst company by win rate when held. The worst list is mostly a shop that never got upgraded: a run still holding Mail-In Rebate at ante 7 is a run that found nothing better.</p>
+        <p class="col">Held at the run's end in at least 40 of the 3,000 runs. Left: most often held. Middle: highest win rate when held. Right: lowest win rate — mostly early bridges that never got replaced.</p>
         <div class="three">
           <div class="tbl">
             <table>
@@ -306,113 +588,120 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
           </div>
         </div>
         <h3>The biggest swings</h3>
-        <p class="col">The win rate by where a run stood at a given moment. Two scaling jokers by ante 4 nearly guarantee the run; none leaves it below average. Money at ante 3 is worth 17 points between the poorest and richest third. A scoring hand that never got past level 2 loses two runs in three.</p>
-        <div class="chart" id="swingsChart" role="img" aria-label="Dot chart of win rate by factor. X mult jokers as ante 4 began: none 59%, one 70%, two or more 91%. Money as ante 3 began: under $8 54%, $8 to $15 61%, $16 or more 71%. First x mult joker held by: ante 3 70%, ante 4 or 5 74%, ante 6 to 8 80%, never 46%. Scoring hand's final level: 1 or 2 37%, 3 to 5 63%, 6 to 9 81%, 10 or more 83%. Vouchers taken: none 28%, one 54%, two 70%, three or more 78%. Jokers held as ante 3 began: 0 to 2 21%, 3 53%, 4 or 5 66%."></div>
+        <p class="col">Win rate by where a run stood at a given moment. Two ×Mult jokers by ante 4 nearly guarantee the run; money at ante 3 is worth 17 points between the poorest and richest third; a hand stuck at level 1–2 loses two runs in three.</p>
+        <div class="chart" id="swingsChart" role="img" aria-label="Dot chart of win rate swings by x-mult jokers, ante-3 money, hand level, vouchers, and joker count."></div>
       </div>
     </div>
   </section>
 
   <section id="learn">
     <div class="wrap">
-      <span class="label">How it learns</span>
+      <span class="label">How the teacher learned (expert iteration)</span>
       <h2>Play, label, learn, repeat</h2>
       <div class="panel">
-        <p class="col lead">Each round, the best bot so far plays 25,000 new runs. Every position it saw is labelled with how its run ended, and a network learns the chance of winning from any position. The next round plays with that network.</p>
+        <p class="col lead">Before moving to end-to-end PPO, the teacher climbed through eleven rounds of expert iteration: playing 25,000 fresh runs per round, labelling every position with how the run ended, and training a value ensemble from the screen alone.</p>
         <div class="loop">
-          <div><b>Play</b><small>The best bot plays 25,000 fresh seeds, about 4 million positions.</small></div>
+          <div><b>Play</b><small>The best teacher plays 25,000 fresh seeds (~4 million positions per round).</small></div>
           <div><b>Label</b><small>Each position is marked won or lost by how its run ended.</small></div>
-          <div><b>Learn</b><small>A network learns the chance of winning from the screen alone, on the GPU in minutes.</small></div>
-          <div><b>Play better</b><small>The bot decides with the network's estimate. Round 4 gained 1.75 points, round 5 only 0.4.</small></div>
-          <div class="new"><b>Explore</b><small>New from round 7: one decision in ten takes another option rated nearly as good, so the network sees where untried choices lead.</small></div>
+          <div><b>Learn</b><small>Value networks learn the chance of winning from screen features on GPU in minutes.</small></div>
+          <div><b>Play better</b><small>The teacher decides with the ensemble's estimate. Round 4 gained +1.75 pts; later rounds saturated.</small></div>
+          <div class="new"><b>Pivot to PPO</b><small>When expert iteration and Green Stake league tuning plateaued (~75.6% White, ~39.6% Green), the project launched end-to-end PPO to learn policy directly.</small></div>
         </div>
-        <p class="col muted">Without exploration, the network only learns from the choices the bot already makes, so each round can only refine its habits. That is why the gains were shrinking. Rounds 7 to 10 explored, round 10 with whole builds (a quarter of its runs commit from ante 3 to one hand picked at random), and their networks are no better than round 7's: round 10's won 66.1% at four times the formula's weight, where round 8's had won 66.5% at two and a half. More say for the networks collapsed past that point (63% at eight times, 53.8% at sixteen): picking the best of many options with a judge that errs picks its errors. So on 5 November the project stopped tuning the judge and asked, with the two experiments below, where the losses actually come from.</p>
+        <p class="col muted">Pushing network weight too far past the formula collapsed play (63% at 8×, 53.8% at 16×): maximizing over many options with an imperfect judge picks its errors. Three evolutionary league generations on Green Stake raised Green from 29.0% to ~39.6% (<code>a8e3</code>) and closed several dead ends (documented in <code>CLOSED.md</code>), proving the ceiling of heuristic search alone and motivating the neural PPO track above.</p>
       </div>
     </div>
   </section>
 
   <section id="loses">
     <div class="wrap">
-      <span class="label">Where it loses · the diagnosis of 5 Nov (the 5 Nov champion; the current one is diagnosed next)</span>
+      <span class="label">Where runs are lost · 2,992 diagnosed teacher runs</span>
       <h2>Late, at a boss, and just short</h2>
       <div class="panel">
-        <p class="col lead">The champion's 2,992 recorded runs, played again move by move: 747 were lost, 88% of them at a boss and 83% at antes 5 to 8. They are near misses: 46% scored 80% or more of the target they fell to and another 42% between half and 80%. Only 12% were hopeless. At the loss the median run still held $23 it never spent.</p>
-        <div class="chart" id="lossChart" role="img" aria-label="Bar chart: share of the 747 losses at each ante. Ante 1: 1.1%, ante 2: 2.4%, ante 3: 3.6%, ante 4: 9.5%, ante 5: 17.5%, ante 6: 13.8%, ante 7: 19.0%, ante 8: 33.1%."></div>
+        <p class="col lead">Across 2,992 diagnosed runs, 747 were lost — <strong>88% at a boss</strong> and <strong>83% at antes 5 to 8</strong>. Nearly half (46%) scored 80%+ of the target they fell to, and another 42% scored between 50% and 80%. Only 12% were hopeless.</p>
+        <div class="chart" id="lossChart" role="img" aria-label="Bar chart showing share of losses by ante: 83% happen in antes 5 through 8."></div>
         <h3>Could better play have beaten the blind?</h3>
-        <p class="col">Every lost blind of the champion's 2,992 diagnosed runs was played again from its start with the run's own cards, eight times by the same bot at its usual samples and eight times with four times the samples (a diagnosis, never the bot's play). A second try beats <b>26.6%</b> of them by luck alone; four times the samples beats <b>25.3%</b>, 1.3 points fewer (95% range −2.4 to −0.1), and the same at ante 8. Thinking harder about the blind in front of it does not save the run: the losses come from the build and the draw.</p>
+        <p class="col">Replaying every lost blind from its start with the run's own cards (8× usual samples vs 8× at 4× samples): a second try beats <b>26.6%</b> by draw luck alone; 4× samples beats <b>25.3%</b> (−1.3 pts). Thinking harder inside the losing blind doesn't save the run — losses come from the build gap compounding from ante 3 onward.</p>
         <div class="tbl col">
           <table>
-            <thead><tr><th>Lost to</th><th class="r">Share of losses</th><th class="r">Median of target scored</th><th class="r">Beaten by a second try</th><th class="r">Beaten with 4× the samples</th></tr></thead>
+            <thead><tr><th>Lost to</th><th class="r">Share of losses</th><th class="r">Median target scored</th><th class="r">2nd try beaten</th><th class="r">4× samples beaten</th></tr></thead>
             <tbody>
               <tr><td>Violet Vessel (ante 8 finisher, 6× target)</td><td class="r num">17.9%</td><td class="r num">71%</td><td class="r num">8%</td><td class="r num">9%</td></tr>
-              <tr><td>The Wall (a very large target)</td><td class="r num">10.8%</td><td class="r num">75%</td><td class="r num">13%</td><td class="r num">14%</td></tr>
+              <tr><td>The Wall (extra large target)</td><td class="r num">10.8%</td><td class="r num">75%</td><td class="r num">13%</td><td class="r num">14%</td></tr>
               <tr><td>The Needle (one hand)</td><td class="r num">6.6%</td><td class="r num">79%</td><td class="r num">22%</td><td class="r num">21%</td></tr>
-              <tr><td>Crimson Heart (a joker off each hand)</td><td class="r num">4.4%</td><td class="r num">82%</td><td class="r num">20%</td><td class="r num">21%</td></tr>
-              <tr><td>The Mouth (one hand type)</td><td class="r num">4.3%</td><td class="r num">75%</td><td class="r num">41%</td><td class="r num">42%</td></tr>
-              <tr><td>The Eye (no hand type twice)</td><td class="r num">3.8%</td><td class="r num">77%</td><td class="r num">28%</td><td class="r num">21%</td></tr>
-              <tr><td>Amber Acorn (jokers shuffled face down)</td><td class="r num">3.2%</td><td class="r num">85%</td><td class="r num">34%</td><td class="r num">34%</td></tr>
+              <tr><td>Crimson Heart (random joker disabled)</td><td class="r num">4.4%</td><td class="r num">82%</td><td class="r num">20%</td><td class="r num">21%</td></tr>
+              <tr><td>The Mouth (one hand type only)</td><td class="r num">4.3%</td><td class="r num">75%</td><td class="r num">41%</td><td class="r num">42%</td></tr>
+              <tr><td>The Eye (no repeat hand types)</td><td class="r num">3.8%</td><td class="r num">77%</td><td class="r num">28%</td><td class="r num">21%</td></tr>
+              <tr><td>Amber Acorn (jokers flipped &amp; shuffled)</td><td class="r num">3.2%</td><td class="r num">85%</td><td class="r num">34%</td><td class="r num">34%</td></tr>
             </tbody>
           </table>
         </div>
         <h3>The build gap compounds from ante 4</h3>
-        <p class="col">In the 3 November champion's 3,000 runs (diagnosed on 5 November), runs that go on to lose at antes 5 to 8 are not undone by one bad decision. Their biggest hand trails the winners' by 11% at ante 4, 19% at 5, 24% at 6 and 34% at 7, and they are poorer at every ante: a weaker economy feeding a weaker engine from ante 3 on.</p>
+        <p class="col">Runs that eventually lose at antes 5–8 aren't undone by one blunder: their median biggest hand trails winners by 11% at ante 4, 19% at ante 5, 24% at ante 6, and 34% at ante 7, while carrying less cash at every ante.</p>
         <div class="legend"><span><i style="background:var(--chips)"></i>Runs that won</span><span><i style="background:var(--mult)"></i>Runs lost at antes 5–8</span></div>
-        <div class="chart" id="gapChart" role="img" aria-label="Line chart on a log scale: the median biggest hand each ante for runs that won against runs lost at antes 5 to 8. Winners 672, 2,192, 4,460, 8,783, 17,072, 30,834, 56,920, 94,532; late losers 660, 2,184, 4,320, 7,840, 13,860, 23,570, 37,523, 64,368. Money as each ante began, winners against late losers: $4/$4, $5/$5, $11/$10, $20/$16, $29/$23, $36/$27, $41/$29, $46/$33."></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="found">
-    <div class="wrap">
-      <span class="label">What the experiments found</span>
-      <h2>More search, everywhere: <span class="dg">+9.1</span> points</h2>
-      <div class="panel">
-        <h3>Forks: are its shop choices wrong?</h3>
-        <p class="col">At 6,750 shop and pack decisions, each of the bot's best options and leaving were played out to the end of the run on fair copies that shared the same hidden futures. Its own choice, its networks' ranking and picking at random all came within a point of win rate of each other, and a network trained on the forks played worse than one trained without them. Choosing between its top options is not where the losses are.</p>
-        <h3>Budget: does it think hard enough?</h3>
-        <p class="col">No. The same bot with three times the samples from ante 6 won 69.4% against 66.4% on the same 8,000 seeds; from ante 5, 70.7% (p = 2 × 10⁻²⁰); with four times the samples in boss blinds as well, 71.8%; with three times the samples at every ante, 75.6% (+3.8 more, p = 4 × 10⁻¹¹), and 75.6% on the exam too. Six times everywhere added about 2 points more on a 2,000-seed screen (79.2% against 77.05%, p = 0.053). The biggest gain of the project came from the judgement it already had, applied harder everywhere, and it carried to every stake: half again as many wins at Red, Green and Black.</p>
-        <h3>What it costs, and the smarter budget</h3>
-        <p class="col">Three times the samples everywhere makes a run about seven times slower than the first teacher's: 8,000 runs take five hours on sixteen cores; six times would double that again. So the budget is being made adaptive: when a decision's two best options are close, those two are judged again with more samples, and every other decision costs nothing extra. Its first screen lost 1.75 points, to a bias (after the two were re-judged, an unchecked third option could win on luck); the fixed version is on the bench now.</p>
-        <h3>Skipping blinds for tags</h3>
-        <p class="col">Made a move judged by value like any other (the skip and the blind each played out on fair copies to where the tag has acted), the bot skipped 0.34 blinds a run, the ones a player takes: an Investment tag at ante 1, edition jokers, Economy when rich. On 2,000 seeds it came out level, 76.85% against 77.05%: at White Stake a blind and its shop are worth about what a tag is. The harder stakes, where the Small Blind pays nothing, are where it should matter, and are next.</p>
+        <div class="chart" id="gapChart" role="img" aria-label="Log-scale line chart comparing median biggest hand and starting money of winners vs late losers across antes 1 to 8."></div>
       </div>
     </div>
   </section>
 
   <section id="stakes">
     <div class="wrap">
-      <span class="label">The harder tables</span>
-      <h2>Every stake, once</h2>
+      <span class="label">The harder tables · interactive explorer</span>
+      <h2>Every stake, White to Gold</h2>
       <div class="panel">
-        <p class="col lead">Stakes add their rules one by one: at Red the Small Blind pays nothing, Green makes the targets grow faster, Black lets jokers be eternal, Blue takes a discard, Purple makes the targets grow faster again, Orange adds perishable jokers, Gold adds rentals. The champion of 6 November, built for White, played 2,000 seeds at each; in brackets, the champion of 3 November.</p>
+        <p class="col lead">Stakes stack rules one by one: Red removes Small Blind payout, Green accelerates score scaling, Black adds Eternal jokers, Blue removes a discard, Purple scales targets again, Orange adds Perishable jokers, and Gold adds Rentals. Here is the 6 Nov White-trained champion across 2,000 seeds per stake compared with the 3 Nov champion (and note: subsequent Green Stake league tuning pushed Green further to ~39.6%).</p>
+
+        <div class="seg" role="group" aria-label="Stakes chart metric">
+          <button type="button" id="stWinBtn" aria-pressed="true">Win Rate %</button>
+          <button type="button" id="stBlindsBtn" aria-pressed="false">Blinds Beaten / Run</button>
+        </div>
+
+        <div class="legend" id="stakesLegend">
+          <span><i style="background:var(--chips)"></i>6 Nov Champion (3× search)</span>
+          <span><i style="background:var(--faint)"></i>3 Nov Champion (1× search)</span>
+        </div>
+        <div class="chart" id="stakesChart" role="img" aria-label="Grouped bar chart comparing 6 November and 3 November champions across all eight stakes from White to Gold."></div>
+
         <div class="tbl col">
           <table>
-            <thead><tr><th>Stake</th><th class="r">Won</th><th class="r">Blinds beaten a run</th></tr></thead>
+            <thead><tr><th>Stake</th><th>Added Rule</th><th class="r">6 Nov Won</th><th class="r">3 Nov Won</th><th class="r">Blinds / Run</th></tr></thead>
             <tbody>
-              <tr><td>White</td><td class="r num">77.1% <span class="muted">(66.8%)</span></td><td class="r num">22.1</td></tr>
-              <tr><td>Red</td><td class="r num">61.4% <span class="muted">(52.0%)</span></td><td class="r num">20.8</td></tr>
-              <tr><td>Green</td><td class="r num">29.0% <span class="muted">(19.7%)</span></td><td class="r num">17.9</td></tr>
-              <tr><td>Black</td><td class="r num">16.1% <span class="muted">(11.4%)</span></td><td class="r num">16.6</td></tr>
-              <tr><td>Blue</td><td class="r num">11.4% <span class="muted">(8.8%)</span></td><td class="r num">15.3</td></tr>
-              <tr><td>Purple</td><td class="r num">2.9% <span class="muted">(1.9%)</span></td><td class="r num">13.5</td></tr>
-              <tr><td>Orange</td><td class="r num">1.5% <span class="muted">(0.9%)</span></td><td class="r num">12.6</td></tr>
-              <tr><td>Gold</td><td class="r num">0.15% <span class="muted">(0.2%)</span></td><td class="r num">9.8</td></tr>
+              <tr><td>White</td><td class="muted">Base rules</td><td class="r num up">77.1%</td><td class="r num muted">66.8%</td><td class="r num">22.1</td></tr>
+              <tr><td>Red</td><td class="muted">Small Blind pays $0</td><td class="r num up">61.4%</td><td class="r num muted">52.0%</td><td class="r num">20.8</td></tr>
+              <tr><td>Green</td><td class="muted">Faster ante scaling</td><td class="r num">29.0%</td><td class="r num muted">19.7%</td><td class="r num">17.9</td></tr>
+              <tr><td>Black</td><td class="muted">Eternal jokers</td><td class="r num">16.1%</td><td class="r num muted">11.4%</td><td class="r num">16.6</td></tr>
+              <tr><td>Blue</td><td class="muted">−1 discard</td><td class="r num">11.4%</td><td class="r num muted">8.8%</td><td class="r num">15.3</td></tr>
+              <tr><td>Purple</td><td class="muted">Steeper ante scaling</td><td class="r num down">2.9%</td><td class="r num muted">1.9%</td><td class="r num">13.5</td></tr>
+              <tr><td>Orange</td><td class="muted">Perishable jokers</td><td class="r num down">1.5%</td><td class="r num muted">0.9%</td><td class="r num">12.6</td></tr>
+              <tr><td>Gold</td><td class="muted">Rental jokers</td><td class="r num down">0.15%</td><td class="r num muted">0.2%</td><td class="r num">9.8</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="col muted">The search budget carried over whole: the 6 November champion wins half again as often as the 3 November one at Red, Green and Black without a single rule written for them. Networks that learned every stake's runs (two nights, 4 November) played worse than the White champion at every stake but Gold, and a correction trained on where the champion is wrong at each stake predicted far better and played worse: both were a better-calibrated judge the bot then trusted too much.</p>
+        <p class="col muted">Deeper search carried over cleanly across every stake — lifting Red, Green, and Black by roughly half again without a single stake-specific rule written. Dedicated stake-offset value nets calibrated predictions better yet played worse, reinforcing why end-to-end policy learning is the long-term path for higher stakes.</p>
       </div>
     </div>
   </section>
 
   <section id="next">
     <div class="wrap">
-      <span class="label">Next</span>
-      <h2>Target: <span class="dg">90%</span> at White Stake</h2>
+      <span class="label">Audit &amp; Roadmap · as of 29 Nov 2026</span>
+      <h2>Toward <span class="dg">90%</span> White and beyond</h2>
       <div class="next">
-        <div class="now"><h3>Now</h3><p>The adaptive budget: close calls judged again with more samples, aiming at the 6× result (+2 points) for near the 3× cost. Then skipping for tags at the stakes where the Small Blind pays nothing, and the open fidelity differences (hands dealt after a pack, a few larger scoring gaps). Each idea is screened on 2,000 seeds and confirmed on 8,000.</p></div>
-        <div><h3>The economy from ante 2</h3><p>The build gap starts with money and joker count by ante 3. The worth of money and of an early joker in the value are the next numbers to screen, now that the budget has stopped moving everything else.</p></div>
-        <div><h3>A harder table</h3><p>Black Deck at Gold Stake as a second benchmark: one hand fewer each round, and every stake's rules at once.</p></div>
-        <div><h3>Then up the stakes</h3><p>Higher stakes and the other decks, once White Stake is solved.</p></div>
+        <div class="now">
+          <h3>1. Now: <code>smoke-6</code> validation</h3>
+          <p>A 600-update run on PC validating the independent code audit (Boss-blind reward fix, float64 log-space card head, exact consumable targets, face-down sealing) plus Phase B item-effect features and fair-copied Ante 3–7 snapshot restarts.</p>
+        </div>
+        <div>
+          <h3>2. Rented GPU scale-up</h3>
+          <p>Once <code>smoke-6</code> clears its preflight and learning gates, move from the local 12 GB GPU (~5k moves/s) to a rented GPU (&gt;15k moves/s) to scale width, depth, and move volume past 1B+ moves toward the teacher and beyond.</p>
+        </div>
+        <div>
+          <h3>3. Close remaining fidelity gaps</h3>
+          <p>Work down the 16 open BalatroBot mismatches (6 post-pack hand draws, 4 scoring gaps, 4 cash-out diffs, 2 round-end diffs) alongside Hiker perma-bonus tracking so every learned strategy transfers 1:1 to the real game.</p>
+        </div>
+        <div>
+          <h3>4. Scale up the stakes &amp; decks</h3>
+          <p>Bring both the neural policy and policy-guided search up through Green, Black Deck, and Gold Stake once White Stake is mastered — discovering genuine meta strategies rather than hand-coded rules.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -421,15 +710,30 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
 <footer>
   <div class="wrap">
     <span>Balatro Meta is an independent, non-commercial fan project. Not affiliated with LocalThunk or Playstack.</span>
-    <span>No art, text or code from the game is used here: the background, cards and type are our own, and card and joker names are given as facts.</span>
+    <span>No art, text, audio, or code from the game is used here: the WebGL felt shader, playing cards, joker badges, charts, and prose are 100% our own; card and joker names appear strictly as facts.</span>
   </div>
 </footer>
 </div>
 
 <script>
 (function () {
+  /* DATA_START */
+  const SITE_DATA = {"updated":"29 Nov 2026","policy":{"runs":[{"id":"smoke","label":"smoke-1 (baseline PPO)","color":"#7e8499","dashed":true,"notes":"Raw 24-card head, stop-brake; stalled at 0.11% win rate.","points":[{"u":100,"steps":52428800,"won":0.01,"ante":3.59,"ci":[0.0,0.06],"surv":[88.4,72.7,56.9,31.2,8.1,1.8,0.1,0.0],"eval_s":71.0},{"u":200,"steps":104857600,"won":0.12,"ante":3.51,"ci":[0.07,0.21],"surv":[82.9,68.3,53.9,31.6,10.5,2.8,0.7,0.1],"eval_s":48.8},{"u":300,"steps":157286400,"won":0.11,"ante":3.5,"ci":[0.06,0.2],"surv":[83.8,69.2,53.6,30.2,9.6,2.6,0.6,0.1],"eval_s":58.1}]},{"id":"smoke-2","label":"smoke-2 (+play cands)","color":"#58b89c","dashed":false,"notes":"Play candidates + halving brake; climbed to 18.67% (18.84% on 10k exam) before round-outlier brake drag.","points":[{"u":100,"steps":52428800,"won":2.09,"ante":4.92,"ci":[1.83,2.39],"surv":[97.9,92.9,86.6,65.4,29.3,12.4,5.1,2.1],"ev":[0.242,0.776],"eval_s":63.9},{"u":200,"steps":104857600,"won":13.11,"ante":6.24,"ci":[12.46,13.79],"surv":[97.8,95.2,92.7,86.0,67.8,45.0,26.4,13.1],"ev":[0.437,0.845],"eval_s":53.7},{"u":300,"steps":157286400,"won":18.67,"ante":6.54,"ci":[17.92,19.45],"surv":[97.7,95.4,93.8,88.0,73.1,52.7,34.3,18.7],"ev":[0.47,0.868],"eval_s":56.4}],"log":{"updates":300,"steps":157286400,"hours":6.64,"braked_updates":69,"mean_rate_share":0.8552,"free_play_pct":null,"free_discard_pct":null}},{"id":"smoke-3","label":"smoke-3 (+discard cands)","color":"#a78bfa","dashed":false,"notes":"Play + discard candidates; 0 brake breaches across all 300 updates, 17.88% won.","points":[{"u":100,"steps":52428800,"won":4.37,"ante":5.55,"ci":[3.99,4.79],"surv":[98.0,94.1,90.6,78.9,51.9,25.6,11.2,4.4],"ev":[0.316,0.826],"eval_s":128.8},{"u":200,"steps":104857600,"won":11.28,"ante":6.19,"ci":[10.67,11.91],"surv":[98.3,95.6,93.3,86.0,67.0,43.7,23.3,11.3],"ev":[0.435,0.868],"eval_s":97.4},{"u":300,"steps":157286400,"won":17.88,"ante":6.59,"ci":[17.14,18.64],"surv":[98.6,96.5,94.9,89.6,74.2,53.6,34.0,17.9],"ev":[0.476,0.887],"eval_s":106.2}],"log":{"updates":300,"steps":157286400,"hours":8.64,"braked_updates":0,"mean_rate_share":1.0,"free_play_pct":null,"free_discard_pct":null}},{"id":"smoke-4","label":"smoke-4 (no discard cands)","color":"#e66767","dashed":true,"notes":"Dual-clip + clamped KL without discard candidates; free-pick drift pinned rate share at 0.14 from u280 and fell to 13.09%.","points":[{"u":100,"steps":52428800,"won":2.67,"ante":4.85,"ci":[2.37,3.0],"surv":[96.3,90.0,82.3,61.6,31.3,14.2,6.2,2.7],"ev":[0.31,0.771],"eval_s":74.4},{"u":200,"steps":104857600,"won":11.76,"ante":6.08,"ci":[11.14,12.41],"surv":[97.5,94.5,91.8,83.8,63.3,41.7,24.1,11.8],"ev":[0.45,0.835],"eval_s":65.9},{"u":300,"steps":157286400,"won":15.2,"ante":6.26,"ci":[14.51,15.92],"surv":[97.6,94.1,91.9,84.7,66.9,46.7,29.3,15.2],"ev":[0.484,0.84],"eval_s":67.6},{"u":400,"steps":209715200,"won":15.44,"ante":6.21,"ci":[14.75,16.16],"surv":[96.0,92.8,90.9,83.9,66.5,46.0,29.3,15.4],"ev":[0.496,0.851],"eval_s":362.1},{"u":500,"steps":262144000,"won":13.92,"ante":5.72,"ci":[13.26,14.61],"surv":[89.9,86.0,83.5,74.8,57.0,40.1,26.5,13.9],"ev":[0.528,0.825],"eval_s":295.8},{"u":600,"steps":314572800,"won":13.09,"ante":5.24,"ci":[12.44,13.77],"surv":[87.2,80.2,74.8,63.6,47.7,34.4,23.4,13.1],"ev":[0.51,0.798],"eval_s":288.5}],"log":{"updates":600,"steps":314572800,"hours":16.34,"braked_updates":336,"mean_rate_share":0.5225,"free_play_pct":null,"free_discard_pct":null}},{"id":"smoke-5","label":"smoke-5 (cands + brake fix)","color":"#f0b43c","dashed":false,"notes":"Play & discard candidates + dual-clip + clamped KL; 0 brake breaches in 600 updates, 29.53% won (mean ante 7.06).","points":[{"u":100,"steps":52428800,"won":2.53,"ante":5.12,"ci":[2.24,2.86],"surv":[98.4,94.1,89.2,70.6,35.7,14.8,6.2,2.5],"ev":[0.343,0.824],"eval_s":63.4},{"u":200,"steps":104857600,"won":12.75,"ante":6.21,"ci":[12.11,13.42],"surv":[98.9,96.0,93.2,85.1,65.8,43.9,25.3,12.8],"ev":[0.465,0.859],"eval_s":70.2},{"u":300,"steps":157286400,"won":18.09,"ante":6.57,"ci":[17.35,18.86],"surv":[98.5,96.5,94.8,89.3,73.4,52.7,33.9,18.1],"ev":[0.491,0.886],"eval_s":92.7},{"u":400,"steps":209715200,"won":25.21,"ante":6.89,"ci":[24.37,26.07],"surv":[98.8,97.0,95.7,91.2,78.2,60.6,42.6,25.2],"ev":[0.505,0.904],"eval_s":119.2},{"u":500,"steps":262144000,"won":26.8,"ante":7.03,"ci":[25.94,27.68],"surv":[98.7,97.1,96.0,92.3,81.2,64.4,46.2,26.8],"ev":[0.516,0.906],"eval_s":92.7},{"u":600,"steps":314572800,"won":29.53,"ante":7.06,"ci":[28.64,30.43],"surv":[98.7,97.3,95.9,91.3,80.0,65.1,48.5,29.5],"ev":[0.551,0.915],"eval_s":131.5}],"log":{"updates":600,"steps":314572800,"hours":15.75,"braked_updates":0,"mean_rate_share":1.0,"free_play_pct":1.29,"free_discard_pct":0.3}},{"id":"smoke-6","label":"smoke-6 (audit + Phase B)","color":"#3987e5","dashed":false,"notes":"Boss reward fix, float64 card head, exact targets, item-effect features, and fair-copied Ante 3-7 snapshot restarts.","points":[],"log":{"updates":14,"steps":7340032,"hours":0.48,"braked_updates":1,"mean_rate_share":0.9816,"free_play_pct":11.65,"free_discard_pct":6.2}}],"best":{"updates":600,"win_rate":29.53,"win_ci":[28.64,30.43],"mean_ante":7.06,"survival":[98.7,97.3,95.9,91.3,80.0,65.1,48.5,29.5],"explained_win":0.551,"explained_depth":0.915,"eval_seconds":131.5,"best_run_id":"smoke-5","training_runs":2896938,"training_steps":314572800,"training_hours":15.8,"braked_updates":0,"free_play_pct":1.29,"free_discard_pct":0.3},"smoke6_status":"Training on PC (update 14/600, 0 brake breaches)","spend_tests":[{"model":"smoke-3 u300","runs":2000,"base_won":16.55,"r_won":8.2,"rv_won":10.0,"base_blinds":18.08,"r_blinds":17.27,"rv_blinds":17.24},{"model":"smoke-4 u400","runs":2000,"base_won":14.7,"r_won":6.85,"rv_won":7.5,"base_blinds":16.84,"r_blinds":16.14,"rv_blinds":16.14}],"value_probe":{"states":3000,"money_mean":79.5,"delta20_win_pts":1.58,"delta20_depth_blinds":-0.03,"ante4_win_pts":1.19,"ante8_win_pts":2.73},"smoke2_exam_won":18.84},"replays":{"teacher":{"id":"teacher","title":"Teacher Champion (Search + 14-Net Value)","badge":"75.6% White Exam","seed":"F33BTB7X","total_moves":403,"best_hand":16629409391,"final_money":123,"final_boss":"Cerulean Bell","summary":"Search-guided champion building an exponential Ancient Joker + Brainstorm + Hanging Chad + Glass Joker + Seltzer engine, peaking at 16.63 billion against The Manacle.","frames":[{"step":4,"ante":1,"blind":"Small Blind","target":300,"chips":308,"money":4,"hands_left":3,"discards_left":2,"phase":"ROUND_EVAL","action":"Play Straight","detail":"Straight for 308 · blind cleared","hand_cards":[{"r":"Q","s":"D","p":true},{"r":"J","s":"S","p":true},{"r":"10","s":"C","p":true},{"r":"9","s":"S","p":true},{"r":"9","s":"C"},{"r":"8","s":"S","p":true},{"r":"6","s":"S"},{"r":"6","s":"D"}],"played_cards":[{"r":"Q","s":"D"},{"r":"J","s":"S"},{"r":"10","s":"C"},{"r":"9","s":"S"},{"r":"8","s":"S"}],"last_hand":"Straight","hand_score":308,"jokers":[],"hand_levels_top":[],"vouchers":[],"note":"Opens with a one-hand Straight for 308 against the 300 Small Blind target.","milestone":"Ante 1"},{"step":7,"ante":1,"blind":"Shop → Big Blind","target":450,"chips":0,"money":6,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Open Buffoon Pack → Half Joker","detail":"Open Buffoon Pack → Half Joker","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Takes Half Joker from the opening Buffoon Pack for immediate early-ante +20 Mult."},{"step":8,"ante":1,"blind":"Shop → Big Blind","target":450,"chips":0,"money":2,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Mail-In Rebate","detail":"Buy Mail-In Rebate (-$4)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Adds Mail-In Rebate ($4) to fund the mid-game economy by discarding target ranks."},{"step":15,"ante":1,"blind":"Big Blind","target":450,"chips":728,"money":7,"hands_left":3,"discards_left":1,"phase":"ROUND_EVAL","action":"Play Four of a Kind","detail":"Four of a Kind for 728 · blind cleared","hand_cards":[{"r":"A","s":"S","p":true},{"r":"A","s":"H","p":true},{"r":"A","s":"C","p":true},{"r":"A","s":"D","p":true},{"r":"Q","s":"H"},{"r":"10","s":"C"},{"r":"6","s":"H"},{"r":"3","s":"D"}],"played_cards":[{"r":"A","s":"S"},{"r":"A","s":"H"},{"r":"A","s":"C"},{"r":"A","s":"D"}],"last_hand":"Four of a Kind","hand_score":728,"jokers":[{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Clears Ante 1 Big Blind in one hand (728 vs 450) with Four of a Kind."},{"step":17,"ante":1,"blind":"Shop → The Hook","target":600,"chips":0,"money":5,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Brainstorm","detail":"Buy Brainstorm (-$10)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3}],"hand_levels_top":[],"vouchers":[],"note":"Locks in Brainstorm early ($10) — copying the leftmost joker will multiply the whole build.","milestone":"Pivot"},{"step":29,"ante":1,"blind":"The Hook","target":600,"chips":1260,"money":25,"hands_left":3,"discards_left":0,"phase":"ROUND_EVAL","action":"Play Pair vs The Hook","detail":"Pair for 1,260 · blind cleared","hand_cards":[{"r":"K","s":"S","p":true},{"r":"K","s":"H","p":true},{"r":"J","s":"S"},{"r":"J","s":"C"},{"r":"10","s":"C"},{"r":"10","s":"D"},{"r":"9","s":"S"},{"r":"5","s":"D"}],"played_cards":[{"r":"K","s":"S"},{"r":"K","s":"H"}],"last_hand":"Pair","hand_score":1260,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3}],"hand_levels_top":[],"vouchers":[],"note":"Beats Ante 1 boss The Hook in one hand (1,260 vs 600) while banking $25 for max interest."},{"step":50,"ante":2,"blind":"Shop → Big Blind","target":1200,"chips":0,"money":17,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Hanging Chad","detail":"Buy Hanging Chad (-$4)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Adds Hanging Chad to retrigger the first scored card twice — laying the retrigger core."},{"step":63,"ante":2,"blind":"Shop → The Head","target":1600,"chips":0,"money":34,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Redeem Director's Cut","detail":"Redeem Director's Cut (-$10)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Banner","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":["Director's Cut"],"note":"Adds Banner for temporary chips and buys Director's Cut voucher ($10) as boss insurance."},{"step":82,"ante":3,"blind":"Shop → Small Blind","target":2000,"chips":0,"money":41,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Sell Banner, Buy Ancient Joker","detail":"Sell Banner, Buy Ancient Joker (-$8)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3}],"hand_levels_top":[],"vouchers":["Director's Cut"],"note":"Ante 3 pivot: drops Banner for Ancient Joker, whose suit ×1.5 Mult per scored card pairs with Brainstorm and Hanging Chad.","milestone":"Core Engine"},{"step":95,"ante":3,"blind":"Small Blind","target":2000,"chips":41416,"money":29,"hands_left":3,"discards_left":3,"phase":"ROUND_EVAL","action":"Play Full House","detail":"Full House for 41,416 · blind cleared","hand_cards":[{"r":"10","s":"H","e":"BONUS","p":true},{"r":"A","s":"C","e":"WILD","p":true},{"r":"A","s":"D","p":true},{"r":"Q","s":"D"},{"r":"10","s":"C","e":"GLASS","p":true},{"r":"10","s":"D","p":true},{"r":"9","s":"S"},{"r":"3","s":"H"}],"played_cards":[{"r":"10","s":"H","e":"BONUS"},{"r":"A","s":"C","e":"WILD"},{"r":"A","s":"D"},{"r":"10","s":"C","e":"GLASS"},{"r":"10","s":"D"}],"last_hand":"Full House","hand_score":41416,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Half Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[["Flush",2]],"vouchers":["Director's Cut"],"note":"Ancient Joker + Brainstorm + Hanging Chad detonate Ante 3 Small Blind for 41,416 (20× the 2,000 target)."},{"step":123,"ante":3,"blind":"Shop → The Window","target":4000,"chips":0,"money":29,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Abstract Joker & Seed Money","detail":"Buy Abstract Joker & Seed Money (-$10)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Mail-In Rebate","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1}],"hand_levels_top":[["Flush",2],["Pair",2]],"vouchers":["Seed Money","Director's Cut"],"note":"Swaps Half Joker for Abstract Joker and redeems Seed Money to raise the interest cap to $10/round."},{"step":158,"ante":4,"blind":"Shop → Big Blind","target":7500,"chips":0,"money":78,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Glass Joker","detail":"Buy Glass Joker (-$6)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Glass Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[["Flush",2],["Pair",2]],"vouchers":["Seed Money","Director's Cut"],"note":"Ante 4 shop: brings in Glass Joker ($78 left), then turns Arcana packs into Justice (Glass) and Hanged Man deck cuts.","milestone":"Glass Scaling"},{"step":198,"ante":4,"blind":"The Goad","target":10000,"chips":120528,"money":75,"hands_left":3,"discards_left":0,"phase":"ROUND_EVAL","action":"Play Two Pair vs The Goad","detail":"Two Pair for 120,528 · blind cleared","hand_cards":[{"r":"Q","s":"C"},{"r":"J","s":"D"},{"r":"10","s":"C","e":"GLASS","p":true},{"r":"5","s":"S","db":true},{"r":"3","s":"C","e":"GLASS"},{"r":"2","s":"S","db":true,"p":true},{"r":"2","s":"C","p":true},{"r":"10","s":"H","e":"BONUS","p":true}],"played_cards":[{"r":"10","s":"C","e":"GLASS"},{"r":"2","s":"S","db":true},{"r":"2","s":"C"},{"r":"10","s":"H","e":"BONUS"}],"last_hand":"Two Pair","hand_score":120528,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[["Flush",2],["Pair",2]],"vouchers":["Seed Money","Director's Cut"],"note":"One-shots Ante 4 boss The Goad for 120,528 against a 10,000 target."},{"step":202,"ante":5,"blind":"Shop → Small Blind","target":11000,"chips":0,"money":77,"hands_left":5,"discards_left":4,"phase":"SHOP","action":"Redeem Grabber","detail":"Redeem Grabber (-$10)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[["Flush",2],["Pair",2]],"vouchers":["Grabber","Seed Money","Director's Cut"],"note":"Buys Grabber (+1 hand per round) with $77 still in reserve."},{"step":242,"ante":5,"blind":"The Flint","target":22000,"chips":98697,"money":89,"hands_left":4,"discards_left":3,"phase":"ROUND_EVAL","action":"Play Full House vs The Flint","detail":"Full House for 98,697 · blind cleared","hand_cards":[{"r":"A","s":"S","e":"GLASS","p":true},{"r":"A","s":"H","p":true},{"r":"A","s":"C","e":"GLASS","p":true},{"r":"K","s":"D"},{"r":"Q","s":"H","p":true},{"r":"Q","s":"C","e":"GLASS","p":true},{"r":"9","s":"H"},{"r":"4","s":"C","e":"WILD"}],"played_cards":[{"r":"A","s":"S","e":"GLASS"},{"r":"A","s":"H"},{"r":"A","s":"C","e":"GLASS"},{"r":"Q","s":"H"},{"r":"Q","s":"C","e":"GLASS"}],"last_hand":"Full House","hand_score":98697,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[["Flush",3],["Pair",2],["Straight",2]],"vouchers":["Grabber","Seed Money","Director's Cut"],"note":"Clears Ante 5 boss The Flint (halved base chips/mult) in one hand: 98,697 vs 22,000."},{"step":267,"ante":6,"blind":"Small Blind","target":20000,"chips":466909,"money":99,"hands_left":2,"discards_left":0,"phase":"ROUND_EVAL","action":"Play Full House","detail":"Full House for 462,420 · blind cleared","hand_cards":[{"r":"A","s":"C","e":"GLASS","p":true},{"r":"A","s":"S","e":"WILD","p":true},{"r":"A","s":"H","p":true},{"r":"Q","s":"H"},{"r":"9","s":"S","p":true},{"r":"9","s":"D","p":true},{"r":"8","s":"S"},{"r":"7","s":"S"}],"played_cards":[{"r":"A","s":"C","e":"GLASS"},{"r":"A","s":"S","e":"WILD"},{"r":"A","s":"H"},{"r":"9","s":"S"},{"r":"9","s":"D"}],"last_hand":"Full House","hand_score":462420,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Abstract Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":"FOIL","rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":1.75,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[["Flush",3],["Full House",2],["Pair",2],["Straight",2]],"vouchers":["Grabber","Seed Money","Director's Cut"],"note":"Blasts through Ante 6 Small Blind for 462,420 after setting up the draw."},{"step":279,"ante":6,"blind":"Shop → Big Blind","target":30000,"chips":0,"money":64,"hands_left":5,"discards_left":4,"phase":"SHOP","action":"Sell Abstract, Buy Seltzer","detail":"Sell Abstract, Buy Seltzer (-$6)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Glass Joker","mult":0.0,"x_mult":1.75,"chips":0.0,"edition":null,"rarity":2},{"name":"Seltzer","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2,"counter":10}],"hand_levels_top":[["Flush",4],["Full House",2],["Pair",2],["Straight",2]],"vouchers":["Grabber","Seed Money","Director's Cut"],"note":"Final piece: replaces flat Mult with Seltzer to retrigger every scored card alongside Hanging Chad.","milestone":"Double Retrigger"},{"step":310,"ante":6,"blind":"The Manacle","target":40000,"chips":16629409391,"money":72,"hands_left":4,"discards_left":1,"phase":"ROUND_EVAL","action":"Play Glass Flush vs The Manacle","detail":"Flush for 16,629,409,391 · blind cleared","hand_cards":[{"r":"A","s":"S","e":"GLASS","p":true},{"r":"A","s":"S","e":"WILD","p":true},{"r":"Q","s":"S","e":"GLASS","sl":"RED","p":true},{"r":"10","s":"H","e":"BONUS"},{"r":"6","s":"S","p":true},{"r":"4","s":"S","p":true},{"r":"2","s":"S"}],"played_cards":[{"r":"A","s":"S","e":"GLASS"},{"r":"A","s":"S","e":"WILD"},{"r":"Q","s":"S","e":"GLASS","sl":"RED"},{"r":"6","s":"S"},{"r":"4","s":"S"}],"last_hand":"Flush","hand_score":16629409391,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":2.5,"chips":0.0,"edition":null,"rarity":2},{"name":"Seltzer","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2,"counter":8}],"hand_levels_top":[["Flush",4],["Pair",3],["Full House",2],["Straight",2]],"vouchers":["Grabber","Seed Money","Director's Cut"],"note":"A♠ A♠ Q♠ 6♠ 4♠ with Spades on Ancient Joker, copied by Brainstorm, Glass cards, and double retriggers: 16,629,409,391 vs 40,000.","milestone":"Peak Hand"},{"step":355,"ante":7,"blind":"The Mark","target":70000,"chips":97385339,"money":92,"hands_left":4,"discards_left":2,"phase":"ROUND_EVAL","action":"Play Flush vs The Mark","detail":"Flush for 97,385,339 · blind cleared","hand_cards":[{"r":"A","s":"S","e":"WILD","p":true},{"r":"K","s":"H"},{"r":"Q","s":"S","e":"LUCKY"},{"r":"9","s":"S","p":true},{"r":"8","s":"S","p":true},{"r":"7","s":"H"},{"r":"6","s":"S","p":true},{"r":"5","s":"H"},{"r":"4","s":"S","p":true}],"played_cards":[{"r":"A","s":"S","e":"WILD"},{"r":"9","s":"S"},{"r":"8","s":"S"},{"r":"6","s":"S"},{"r":"4","s":"S"}],"last_hand":"Flush","hand_score":97385339,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":3.25,"chips":0.0,"edition":null,"rarity":2},{"name":"Seltzer","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2,"counter":5}],"hand_levels_top":[["Flush",4],["Pair",4],["Full House",3],["Straight",3]],"vouchers":["Grabber","Seed Money","Director's Cut","Paint Brush"],"note":"Ante 7 boss The Mark (face cards drawn face down) falls in one Flush for 97,385,339 vs 70,000."},{"step":371,"ante":8,"blind":"Small Blind","target":50000,"chips":4371932,"money":103,"hands_left":4,"discards_left":2,"phase":"ROUND_EVAL","action":"Play Full House","detail":"Full House for 4,371,932 · blind cleared","hand_cards":[{"r":"Q","s":"S","e":"LUCKY","p":true},{"r":"A","s":"C","e":"WILD","p":true},{"r":"A","s":"D","p":true},{"r":"A","s":"D","sl":"PURPLE","p":true},{"r":"Q","s":"H","p":true},{"r":"6","s":"H"},{"r":"5","s":"D"},{"r":"4","s":"S","e":"GLASS"},{"r":"3","s":"S"}],"played_cards":[{"r":"Q","s":"S","e":"LUCKY"},{"r":"A","s":"C","e":"WILD"},{"r":"A","s":"D"},{"r":"A","s":"D","sl":"PURPLE"},{"r":"Q","s":"H"}],"last_hand":"Full House","hand_score":4371932,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":3.25,"chips":0.0,"edition":null,"rarity":2},{"name":"Seltzer","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2,"counter":4}],"hand_levels_top":[["Flush",6],["Pair",4],["Full House",3],["Straight",3]],"vouchers":["Grabber","Seed Money","Director's Cut","Paint Brush"],"note":"Ante 8 Small Blind cleared in one hand (4,371,932 vs 50,000) with $103 banked."},{"step":403,"ante":8,"blind":"Cerulean Bell","target":100000,"chips":255113,"money":123,"hands_left":4,"discards_left":4,"phase":"VICTORY","action":"Play Pair vs Cerulean Bell","detail":"Pair for 255,113 · RUN WON","hand_cards":[{"r":"A","s":"S","e":"WILD","p":true},{"r":"A","s":"H"},{"r":"A","s":"D","p":true},{"r":"K","s":"H"},{"r":"6","s":"S"},{"r":"5","s":"S","p":true},{"r":"4","s":"H"},{"r":"2","s":"S"},{"r":"2","s":"H"}],"played_cards":[{"r":"A","s":"S","e":"WILD"},{"r":"A","s":"D"},{"r":"5","s":"S"}],"last_hand":"Pair","hand_score":255113,"jokers":[{"name":"Ancient Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Brainstorm","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":3},{"name":"Hanging Chad","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Glass Joker","mult":0.0,"x_mult":3.25,"chips":0.0,"edition":null,"rarity":2},{"name":"Seltzer","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2,"counter":1}],"hand_levels_top":[["Flush",6],["Pair",4],["Straight",4],["Full House",3]],"vouchers":["Grabber","Seed Money","Director's Cut","Paint Brush"],"note":"Final boss Cerulean Bell cleared in one Pair (255,113 vs 100,000). Finishes with $123, 4 vouchers, and Flush Lv 6.","milestone":"Victory"}]},"ppo":{"id":"ppo","title":"Zero-Search Neural PPO (smoke-5 u600)","badge":"29.5% White · 0 Lookahead","seed":"O6LRNN2D","total_moves":186,"best_hand":87696,"final_money":26,"final_boss":"Verdant Leaf","summary":"Pure 2M-weight transformer playing from screen tokens alone in ~13 ms/run. Scales Flash Card to +52 Mult via rerolls, converts Gros Michel extinction into Cavendish, and beats Verdant Leaf through debuffed cards.","frames":[{"step":4,"ante":1,"blind":"Small Blind","target":300,"chips":620,"money":4,"hands_left":2,"discards_left":3,"phase":"ROUND_EVAL","action":"Play Straight","detail":"Straight for 324 · blind cleared","hand_cards":[{"r":"A","s":"H","p":true},{"r":"K","s":"S","p":true},{"r":"Q","s":"D","p":true},{"r":"J","s":"S","p":true},{"r":"10","s":"H","p":true},{"r":"6","s":"C"},{"r":"4","s":"D"},{"r":"2","s":"S"}],"played_cards":[{"r":"A","s":"H"},{"r":"K","s":"S"},{"r":"Q","s":"D"},{"r":"J","s":"S"},{"r":"10","s":"H"}],"last_hand":"Straight","hand_score":324,"jokers":[],"hand_levels_top":[],"vouchers":[],"note":"Zero-search policy clears Ante 1 Small Blind in two Straights (296 + 324 = 620 vs 300).","milestone":"Ante 1"},{"step":6,"ante":1,"blind":"Shop → Big Blind","target":450,"chips":0,"money":5,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Clever Joker","detail":"Buy Clever Joker (-$4)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Opens its build with Clever Joker (+80 Chips on Two Pair) in the first shop."},{"step":8,"ante":1,"blind":"Shop → Big Blind","target":450,"chips":0,"money":1,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buffoon Pack → Raised Fist","detail":"Buffoon Pack → Raised Fist","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Picks Raised Fist from the pack for reliable early Mult from cards held in hand."},{"step":14,"ante":1,"blind":"Shop → The Hook","target":600,"chips":0,"money":2,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buffoon Pack → Flash Card","detail":"Buffoon Pack → Flash Card","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Grabs Flash Card in Ante 1 — every shop reroll will permanently add +2 Mult for the rest of the run.","milestone":"Scaling Mult"},{"step":17,"ante":1,"blind":"The Hook","target":600,"chips":663,"money":2,"hands_left":3,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Three of a Kind vs The Hook","detail":"Three of a Kind for 663 · blind cleared","hand_cards":[{"r":"K","s":"D"},{"r":"Q","s":"S"},{"r":"J","s":"S"},{"r":"7","s":"C"},{"r":"3","s":"S","p":true},{"r":"3","s":"C","p":true},{"r":"3","s":"D","p":true},{"r":"2","s":"S"}],"played_cards":[{"r":"3","s":"S"},{"r":"3","s":"C"},{"r":"3","s":"D"}],"last_hand":"Three of a Kind","hand_score":663,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Clears Ante 1 boss The Hook in one hand (663 vs 600)."},{"step":19,"ante":2,"blind":"Shop → Small Blind","target":800,"chips":0,"money":5,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Gros Michel","detail":"Buy Gros Michel (-$5)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Adds Gros Michel (+15 Mult), planting the seed for Cavendish later if it goes extinct."},{"step":24,"ante":2,"blind":"Small Blind","target":800,"chips":6708,"money":5,"hands_left":3,"discards_left":3,"phase":"ROUND_EVAL","action":"Play Full House","detail":"Full House for 6,708 · blind cleared","hand_cards":[{"r":"A","s":"H","p":true},{"r":"A","s":"D","p":true},{"r":"K","s":"H"},{"r":"Q","s":"D"},{"r":"J","s":"H","p":true},{"r":"J","s":"C","p":true},{"r":"J","s":"D","p":true},{"r":"10","s":"S"}],"played_cards":[{"r":"A","s":"H"},{"r":"A","s":"D"},{"r":"J","s":"H"},{"r":"J","s":"C"},{"r":"J","s":"D"}],"last_hand":"Full House","hand_score":6708,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Smashes Ante 2 Small Blind for 6,708 against an 800 target."},{"step":26,"ante":2,"blind":"Shop → Big Blind","target":1200,"chips":0,"money":6,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Buy Seeing Double","detail":"Buy Seeing Double (-$6)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Raised Fist","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Adds Seeing Double (×2 Mult when a Club and another suit score together)."},{"step":32,"ante":2,"blind":"Shop → The Mark","target":1600,"chips":0,"money":10,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Sell Raised Fist, Buy Card Sharp","detail":"Sell Raised Fist, Buy Card Sharp (-$6)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Swaps Raised Fist for Card Sharp (×3 Mult on repeated hand types) — two ×Mult jokers locked in by Ante 2.","milestone":"xMult Core"},{"step":56,"ante":3,"blind":"The Window","target":4000,"chips":4480,"money":28,"hands_left":2,"discards_left":2,"phase":"ROUND_EVAL","action":"Play Pair vs The Window","detail":"Pair for 1,260 · blind cleared","hand_cards":[{"r":"K","s":"S"},{"r":"Q","s":"S"},{"r":"J","s":"H","p":true},{"r":"J","s":"C","p":true},{"r":"9","s":"S"},{"r":"8","s":"C"},{"r":"7","s":"H"},{"r":"5","s":"C"}],"played_cards":[{"r":"J","s":"H"},{"r":"J","s":"C"}],"last_hand":"Pair","hand_score":1260,"jokers":[{"name":"Clever Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":4.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Follows a Straight with a Pair to beat Ante 3 boss The Window (4,480 vs 4,000)."},{"step":64,"ante":4,"blind":"Shop → Big Blind","target":7500,"chips":0,"money":43,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Sell Clever Joker, Buy Blue Joker","detail":"Sell Clever Joker, Buy Blue Joker (-$5)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":6.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Upgrades Clever Joker into Blue Joker for unconditional deck-sized +Chips on every hand type."},{"step":76,"ante":4,"blind":"The Flint","target":10000,"chips":21112,"money":43,"hands_left":2,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Card Sharp Pair vs The Flint","detail":"Pair for 15,756 · blind cleared","hand_cards":[{"r":"A","s":"D"},{"r":"Q","s":"H"},{"r":"10","s":"D"},{"r":"9","s":"D"},{"r":"6","s":"H","p":true},{"r":"6","s":"C","p":true},{"r":"4","s":"H"},{"r":"2","s":"D"}],"played_cards":[{"r":"6","s":"H"},{"r":"6","s":"C"}],"last_hand":"Pair","hand_score":15756,"jokers":[{"name":"Gros Michel","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":10.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Repeats Pair on Ante 4 boss The Flint to trigger Card Sharp ×3 for 15,756 (21,112 vs 10,000)."},{"step":85,"ante":5,"blind":"Shop → Big Blind","target":16500,"chips":0,"money":49,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Gros Michel Extinct → Buy Ice Cream","detail":"Gros Michel Extinct → Buy Ice Cream (-$5)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":14.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Ice Cream","mult":0.0,"x_mult":1.0,"chips":100.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Gros Michel goes extinct after Ante 5 Small Blind; the policy immediately patches the open slot with Ice Cream."},{"step":102,"ante":5,"blind":"The Serpent","target":22000,"chips":31303,"money":26,"hands_left":1,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Full House vs The Serpent","detail":"Full House for 13,328 · blind cleared","hand_cards":[{"r":"J","s":"H","p":true},{"r":"J","s":"C","p":true},{"r":"9","s":"H","p":true},{"r":"9","s":"C","p":true},{"r":"9","s":"D","p":true},{"r":"8","s":"C"},{"r":"7","s":"C"},{"r":"7","s":"D"},{"r":"6","s":"S"},{"r":"5","s":"H"},{"r":"4","s":"C"},{"r":"2","s":"D"}],"played_cards":[{"r":"J","s":"H"},{"r":"J","s":"C"},{"r":"9","s":"H"},{"r":"9","s":"C"},{"r":"9","s":"D"}],"last_hand":"Full House","hand_score":13328,"jokers":[{"name":"Ice Cream","mult":0.0,"x_mult":1.0,"chips":70.0,"edition":null,"rarity":1},{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":24.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Navigates Ante 5 boss The Serpent (draw 3 after play/discard) to finish at 31,303 vs 22,000."},{"step":116,"ante":6,"blind":"Big Blind","target":30000,"chips":50624,"money":29,"hands_left":1,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Card Sharp Pair","detail":"Pair for 28,416 · blind cleared","hand_cards":[{"r":"K","s":"H"},{"r":"Q","s":"C"},{"r":"10","s":"C"},{"r":"8","s":"H"},{"r":"6","s":"S","p":true},{"r":"6","s":"C","p":true},{"r":"5","s":"S"},{"r":"4","s":"S"}],"played_cards":[{"r":"6","s":"S"},{"r":"6","s":"C"}],"last_hand":"Pair","hand_score":28416,"jokers":[{"name":"Ice Cream","mult":0.0,"x_mult":1.0,"chips":45.0,"edition":null,"rarity":1},{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":30.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Active shop rerolls have pumped Flash Card past +30 Mult; a repeated Pair scores 28,416 to clear Ante 6 Big Blind."},{"step":120,"ante":6,"blind":"Shop → The Water","target":40000,"chips":0,"money":32,"hands_left":4,"discards_left":4,"phase":"SHOP","action":"Sell Ice Cream, Buy Cavendish","detail":"Sell Ice Cream, Buy Cavendish (-$4)","hand_cards":[],"played_cards":[],"last_hand":"","hand_score":0,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":32.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1}],"hand_levels_top":[],"vouchers":[],"note":"Gros Michel's extinction pays off! The network sells decaying Ice Cream and buys Cavendish (×3 Mult) in Ante 6.","milestone":"Cavendish Pivot"},{"step":125,"ante":6,"blind":"The Water","target":40000,"chips":68136,"money":32,"hands_left":2,"discards_left":0,"phase":"ROUND_EVAL","action":"Play Two Pair vs The Water","detail":"Two Pair for 37,944 · blind cleared","hand_cards":[{"r":"9","s":"C"},{"r":"8","s":"S","p":true},{"r":"8","s":"H","p":true},{"r":"7","s":"S"},{"r":"4","s":"H","p":true},{"r":"4","s":"D","p":true},{"r":"3","s":"H"},{"r":"2","s":"H"}],"played_cards":[{"r":"8","s":"S"},{"r":"8","s":"H"},{"r":"4","s":"H"},{"r":"4","s":"D"}],"last_hand":"Two Pair","hand_score":37944,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":32.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Zero discards on The Water: plays back-to-back Two Pairs (30,192 + 37,944 = 68,136 vs 40,000)."},{"step":146,"ante":7,"blind":"The Plant","target":70000,"chips":148176,"money":41,"hands_left":1,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Two Pair vs The Plant","detail":"Two Pair for 87,696 · blind cleared","hand_cards":[{"r":"J","s":"S","db":true},{"r":"10","s":"S","p":true},{"r":"10","s":"C","p":true},{"r":"9","s":"S"},{"r":"6","s":"H"},{"r":"4","s":"S"},{"r":"2","s":"S","p":true},{"r":"2","s":"H","p":true}],"played_cards":[{"r":"10","s":"S"},{"r":"10","s":"C"},{"r":"2","s":"S"},{"r":"2","s":"H"}],"last_hand":"Two Pair","hand_score":87696,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":40.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Face cards debuffed on Ante 7 boss The Plant, yet Card Sharp + Seeing Double + Cavendish + Flash Card hit 87,696 in one Two Pair!","milestone":"Peak Hand"},{"step":152,"ante":8,"blind":"Small Blind","target":50000,"chips":122652,"money":52,"hands_left":1,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Two Pair","detail":"Two Pair for 84,672 · blind cleared","hand_cards":[{"r":"A","s":"S"},{"r":"K","s":"S"},{"r":"9","s":"D"},{"r":"7","s":"H","p":true},{"r":"7","s":"C","p":true},{"r":"6","s":"S"},{"r":"4","s":"H","p":true},{"r":"4","s":"D","p":true}],"played_cards":[{"r":"7","s":"H"},{"r":"7","s":"C"},{"r":"4","s":"H"},{"r":"4","s":"D"}],"last_hand":"Two Pair","hand_score":84672,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":40.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Ante 8 Small Blind falls to an 84,672 Card Sharp Two Pair (122,652 vs 50,000)."},{"step":174,"ante":8,"blind":"Big Blind","target":75000,"chips":75048,"money":61,"hands_left":1,"discards_left":4,"phase":"ROUND_EVAL","action":"Play Pair (Clutch Clear)","detail":"Pair for 12,348 · blind cleared","hand_cards":[{"r":"A","s":"H"},{"r":"J","s":"D"},{"r":"10","s":"S","p":true},{"r":"10","s":"D","p":true},{"r":"9","s":"D"},{"r":"7","s":"H"},{"r":"6","s":"H"},{"r":"5","s":"D"}],"played_cards":[{"r":"10","s":"S"},{"r":"10","s":"D"}],"last_hand":"Pair","hand_score":12348,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":40.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Ante 8 Big Blind nail-biter: Flush + Full House + final Pair lands at 75,048 against 75,000 — winning by 48 chips!","milestone":"Clutch +48"},{"step":185,"ante":8,"blind":"Verdant Leaf","target":100000,"chips":61560,"money":26,"hands_left":2,"discards_left":4,"phase":"SELECTING_HAND","action":"Play Pair vs Verdant Leaf","detail":"Pair for 45,684","hand_cards":[{"r":"Q","s":"S","db":true},{"r":"10","s":"H","db":true,"p":true},{"r":"10","s":"D","db":true,"p":true},{"r":"9","s":"C","db":true},{"r":"9","s":"D","db":true},{"r":"7","s":"S","db":true},{"r":"4","s":"S","db":true},{"r":"2","s":"S","db":true}],"played_cards":[{"r":"10","s":"H","db":true},{"r":"10","s":"D","db":true}],"last_hand":"Pair","hand_score":45684,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":52.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Instead of selling a joker for Verdant Leaf, the network powers straight through debuffed cards with +52 Mult Flash Card + triple ×Mult: 45,684."},{"step":186,"ante":8,"blind":"Verdant Leaf","target":100000,"chips":105300,"money":26,"hands_left":1,"discards_left":4,"phase":"VICTORY","action":"Play Final Pair vs Verdant Leaf","detail":"Pair for 43,740 · RUN WON","hand_cards":[{"r":"K","s":"D","db":true},{"r":"Q","s":"S","db":true},{"r":"9","s":"C","db":true,"p":true},{"r":"9","s":"D","db":true,"p":true},{"r":"8","s":"D","db":true},{"r":"7","s":"S","db":true},{"r":"4","s":"S","db":true},{"r":"2","s":"S","db":true}],"played_cards":[{"r":"9","s":"C","db":true},{"r":"9","s":"D","db":true}],"last_hand":"Pair","hand_score":43740,"jokers":[{"name":"Blue Joker","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Flash Card","mult":52.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Cavendish","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":1},{"name":"Card Sharp","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2},{"name":"Seeing Double","mult":0.0,"x_mult":1.0,"chips":0.0,"edition":null,"rarity":2}],"hand_levels_top":[],"vouchers":[],"note":"Third Pair scores 43,740 (105,300 vs 100,000) to win White Stake with zero lookahead, zero vouchers, all hands Lv 1, and $26 left!","milestone":"Victory"}]}}};
+  /* DATA_END */
+
   const NS = "http://www.w3.org/2000/svg";
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const MONO = "JetBrains Mono, monospace", PIX = "Pixelify Sans, monospace", DIG = "JetBrains Mono, monospace";
+  const fmt = (n) => Number(n).toLocaleString("en-GB", { maximumFractionDigits: 0 });
+  const shortNum = (n) => {
+    const a = Math.abs(n);
+    if (a >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (a >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (a >= 1e4) return (n / 1e3).toFixed(0) + "k";
+    if (a >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    return fmt(n);
+  };
+
   function el(tag, attrs, parent, text) {
     const e = document.createElementNS(NS, tag);
     for (const k in attrs) {
@@ -441,18 +745,88 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
     if (parent) parent.appendChild(e);
     return e;
   }
+
+  // Clamped tooltip supporting both hover and click/tap across all charts.
+  const activeTips = [];
   function tipFor(box) {
     const t = document.createElement("div");
-    t.className = "tip"; t.hidden = true; box.appendChild(t);
-    return {
-      show(html, x, y) { t.innerHTML = html; t.style.left = x + "px"; t.style.top = y + "px"; t.hidden = false; },
-      hide() { t.hidden = true; }
+    t.className = "tip";
+    t.hidden = true;
+    box.appendChild(t);
+    let pinnedKey = null;
+    const api = {
+      show(html, x, y, pinKey) {
+        t.innerHTML = html;
+        t.hidden = false;
+        const bw = box.clientWidth || 600;
+        const tw = t.offsetWidth || 160;
+        const th = t.offsetHeight || 44;
+        const left = Math.max(8, Math.min(bw - tw - 8, x - tw / 2));
+        const top = y - th - 12 < 4 ? y + 14 : y - th - 12;
+        t.style.left = left + "px";
+        t.style.top = top + "px";
+        if (pinKey !== undefined) pinnedKey = pinKey;
+      },
+      hide(force) {
+        if (!force && pinnedKey !== null) return;
+        pinnedKey = null;
+        t.hidden = true;
+      },
+      toggle(key, html, x, y) {
+        if (pinnedKey === key && !t.hidden) {
+          this.hide(true);
+        } else {
+          activeTips.forEach((other) => { if (other !== api) other.hide(true); });
+          this.show(html, x, y, key);
+        }
+      },
+      bind(node, key, htmlFn, posFn) {
+        node.style.cursor = "pointer";
+        node.addEventListener("mouseenter", () => {
+          if (pinnedKey !== null) return;
+          const [x, y] = posFn();
+          api.show(htmlFn(), x, y);
+        });
+        node.addEventListener("mouseleave", () => api.hide(false));
+        node.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const [x, y] = posFn();
+          api.toggle(key, htmlFn(), x, y);
+        });
+      }
     };
+    activeTips.push(api);
+    return api;
   }
-  const fmt = (n) => n.toLocaleString("en-GB", { maximumFractionDigits: 0 });
-  const short = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(Math.round(n));
-  const MONO = "JetBrains Mono, monospace", PIX = "Pixelify Sans, monospace", DIG = "JetBrains Mono, monospace";
+  document.addEventListener("click", () => activeTips.forEach((t) => t.hide(true)));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") activeTips.forEach((t) => t.hide(true)); });
 
+  // Hydrate dynamic hero & PPO headlines from SITE_DATA
+  const pol = SITE_DATA.policy || {};
+  const bestPol = pol.best || {};
+  if (SITE_DATA.updated) {
+    const tag = document.getElementById("asOfTag");
+    if (tag) tag.textContent = "As of " + SITE_DATA.updated;
+  }
+  if (bestPol.win_rate != null) {
+    const w1 = bestPol.win_rate.toFixed(1) + "%";
+    const w2 = bestPol.win_rate.toFixed(2) + "%";
+    const set = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
+    set("heroPpoVal", w1);
+    set("heroPpoText", w1);
+    set("ppoHeadline", w1);
+    set("ppoLedeWin", w2);
+    set("heroPpoSub", `Neural PPO · 0 lookahead · ${bestPol.best_run_id || "smoke-5"}`);
+    set("cmpPpoWin", `${w2} (10,000 eval seeds · u${bestPol.updates || 600})`);
+    if (bestPol.mean_ante != null) set("cmpPpoAnte", `${bestPol.mean_ante.toFixed(2)} (${(bestPol.survival && bestPol.survival[6] != null) ? bestPol.survival[6].toFixed(1) : "48.5"}% survive Ante 7)`);
+    if (pol.smoke6_status) set("smoke6Status", pol.smoke6_status);
+    if (bestPol.braked_updates != null) set("ppoBrakePill", `${bestPol.best_run_id || "smoke-5"}: ${bestPol.braked_updates}/${bestPol.updates || 600} brake breaches`);
+    if (bestPol.explained_win != null && bestPol.explained_depth != null) {
+      set("ppoEvPill", `EV: win ${bestPol.explained_win.toFixed(3)} · depth ${bestPol.explained_depth.toFixed(3)}`);
+    }
+  }
+
+  // ------------------------------------------------------------------ 1. Teacher Climb Chart
   const climb = [
     ["Greedy bot", "30 Oct", 1000000, 0.07], ["Rule-based teacher", "30 Oct", 500000, 1.69],
     ["Plans its hands", "30 Oct", 100000, 5.42], ["Decides by value", "30 Oct", 12000, 25.16],
@@ -467,11 +841,11 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
     ["4× in boss blinds too", "5 Nov", 8000, 71.76],
     ["3× the samples everywhere", "6 Nov", 8000, 75.56], ["Exam: seeds kept apart", "6 Nov", 8000, 75.64]
   ];
-  const notes = { 3: "Decides by value", 5: "Learned value", 10: "Tuned formula", 17: "Deeper search from ante 5" };
-  const exams = [16, climb.length - 1];
+  const climbNotes = { 3: "Decides by value", 5: "Learned value", 10: "Tuned formula", 17: "Deeper search" };
+  const climbExams = [16, climb.length - 1];
   (function () {
     const box = document.getElementById("climbChart");
-    const W = 900, H = 360, L = 48, R = 24, T = 22, B = 48;
+    const W = 900, H = 350, L = 48, R = 28, T = 22, B = 48;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
     const x = (i) => L + i * (W - L - R) / (climb.length - 1);
     const y = (v) => T + (1 - v / 80) * (H - T - B);
@@ -485,22 +859,286 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
     });
     el("path", { d: climb.map((d, i) => (i ? "L" : "M") + x(i) + "," + y(d[3])).join(" "), fill: "none", stroke: "var(--chips)", "stroke-width": 3, "stroke-linejoin": "round" }, svg);
     climb.forEach((d, i) => {
-      el("circle", { cx: x(i), cy: y(d[3]), r: i === climb.length - 1 ? 7 : 4.5, fill: exams.includes(i) ? "var(--gold)" : "var(--chips)", stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
-      if (notes[i]) el("text", { x: x(i) + (i === 3 ? 10 : -8), y: y(d[3]) + (i === 3 ? 22 : -12), "text-anchor": i === 3 ? "start" : "end", "font-family": PIX, "font-size": 14, fill: "var(--ink)" }, svg, notes[i]);
+      el("circle", { cx: x(i), cy: y(d[3]), r: i === climb.length - 1 ? 7 : 4.5, fill: climbExams.includes(i) ? "var(--gold)" : "var(--chips)", stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
+      if (climbNotes[i]) el("text", { x: x(i) + (i === 3 ? 10 : -8), y: y(d[3]) + (i === 3 ? 22 : -12), "text-anchor": i === 3 ? "start" : "end", "font-family": PIX, "font-size": 14, fill: "var(--ink)" }, svg, climbNotes[i]);
     });
     const last = climb[climb.length - 1];
     el("text", { x: x(climb.length - 1), y: y(last[3]) - 15, "text-anchor": "end", "font-family": DIG, "font-size": 16, fill: "var(--ink)" }, svg, "75.6%");
-    exams.forEach((i) => el("text", { x: x(i), y: y(climb[i][3]) + 22, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--gold)" }, svg, "exam"));
+    climbExams.forEach((i) => el("text", { x: x(i), y: y(climb[i][3]) + 22, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--gold)" }, svg, "exam"));
     const tip = tipFor(box);
     climb.forEach((d, i) => {
       const hit = el("rect", { x: x(i) - 18, y: T, width: 36, height: H - T - B, fill: "transparent" }, svg);
-      hit.addEventListener("mouseenter", () => { const k = svg.getBoundingClientRect().width / W; tip.show(`<b>${d[0]}</b><br>${d[3].toFixed(2)}% won · ${fmt(d[2])} runs · ${d[1]}`, x(i) * k, y(d[3]) * k); });
-      hit.addEventListener("mouseleave", tip.hide);
+      tip.bind(hit, "c" + i,
+        () => `<b>${d[0]}</b><br>${d[3].toFixed(2)}% won · ${fmt(d[2])} runs · ${d[1]}`,
+        () => { const k = svg.getBoundingClientRect().width / W; return [x(i) * k, y(d[3]) * k]; });
     });
     const tb = document.querySelector("#climbTable tbody");
     climb.forEach((d) => { const tr = tb.insertRow(); tr.innerHTML = `<td>${d[0]}</td><td>${d[1]}</td><td class="r num">${fmt(d[2])}</td><td class="r num">${d[3].toFixed(2)}%</td>`; });
   })();
 
+  // ------------------------------------------------------------------ 2. Neural PPO Multi-Run Chart
+  (function () {
+    const runs = (pol.runs || []).slice();
+    const box = document.getElementById("policyChart");
+    const leg = document.getElementById("policyLegend");
+    const tb = document.querySelector("#policyTable tbody");
+    if (!runs.length || !box) return;
+
+    const hidden = new Set();
+    const maxWonRaw = Math.max(35, ...runs.flatMap((r) => (r.points || []).map((p) => p.won)));
+    const yMax = Math.ceil(maxWonRaw / 5) * 5;
+    const maxU = Math.max(600, ...runs.flatMap((r) => (r.points || []).map((p) => p.u)));
+
+    runs.forEach((r) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const hasPts = (r.points || []).length > 0;
+      btn.innerHTML = `<i style="background:${r.color}"></i>${r.label}${hasPts ? "" : " (running)"}`;
+      btn.addEventListener("click", () => {
+        if (hidden.has(r.id)) hidden.delete(r.id); else hidden.add(r.id);
+        btn.classList.toggle("off", hidden.has(r.id));
+        render();
+      });
+      leg.appendChild(btn);
+
+      (r.points || []).forEach((p) => {
+        const tr = tb.insertRow();
+        const sv = p.surv ? `${p.surv[3].toFixed(0)}% / ${p.surv[5].toFixed(0)}% / ${p.surv[7].toFixed(1)}%` : "—";
+        tr.innerHTML = `<td>${r.id}</td><td class="r num">${p.u}</td><td class="r num">${(p.steps / 1e6).toFixed(1)}M</td><td class="r num">${p.won.toFixed(2)}%</td><td class="r num">${p.ante.toFixed(2)}</td><td class="r num">${sv}</td>`;
+      });
+    });
+
+    const tip = tipFor(box);
+    function render() {
+      const oldSvg = box.querySelector("svg");
+      if (oldSvg) oldSvg.remove();
+      tip.hide(true);
+
+      const W = 900, H = 360, L = 52, R = 34, T = 26, B = 52;
+      const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
+      const x = (u) => L + (u / maxU) * (W - L - R);
+      const y = (v) => T + (1 - v / yMax) * (H - T - B);
+
+      const stepY = yMax <= 40 ? 5 : 10;
+      for (let g = 0; g <= yMax; g += stepY) {
+        el("line", { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: "var(--rule)", "stroke-width": 1 }, svg);
+        el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
+      }
+      for (let u = 0; u <= maxU; u += 100) {
+        el("line", { x1: x(u), x2: x(u), y1: T, y2: H - B, stroke: "var(--rule)", "stroke-width": u === 0 ? 1.2 : 0.7, "stroke-dasharray": u ? "3 4" : "" }, svg);
+        el("text", { x: x(u), y: H - 28, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, "u" + u);
+        if (u > 0) el("text", { x: x(u), y: H - 12, "text-anchor": "middle", "font-family": MONO, "font-size": 10, fill: "var(--faint)" }, svg, Math.round(u * 0.5243) + "M");
+      }
+
+      // Draw each visible curve starting from (0, 0)
+      runs.forEach((r) => {
+        if (hidden.has(r.id)) return;
+        const pts = r.points || [];
+        if (!pts.length) {
+          // Live upcoming indicator for smoke-6
+          const lu = (r.log && r.log.updates) ? r.log.updates : 10;
+          el("line", { x1: x(lu), x2: x(lu), y1: T + 14, y2: H - B, stroke: r.color, "stroke-width": 2, "stroke-dasharray": "4 4" }, svg);
+          el("text", { x: x(lu) + 6, y: T + 26, "font-family": PIX, "font-size": 13, fill: r.color }, svg, `${r.id} live (u${lu}/600)`);
+          return;
+        }
+        const series = [{ u: 0, won: 0 }, ...pts];
+        const pathD = series.map((p, i) => (i ? "L" : "M") + x(p.u).toFixed(1) + "," + y(p.won).toFixed(1)).join(" ");
+        el("path", {
+          d: pathD, fill: "none", stroke: r.color,
+          "stroke-width": r.id === "smoke-5" || r.id === "smoke-6" ? 3.5 : 2.5,
+          "stroke-dasharray": r.dashed ? "6 5" : "",
+          "stroke-linejoin": "round", "stroke-linecap": "round"
+        }, svg);
+
+        pts.forEach((p, idx) => {
+          const isLast = idx === pts.length - 1;
+          const rad = isLast && (r.id === "smoke-5" || r.id === "smoke-6") ? 6.5 : 4.5;
+          const c = el("circle", { cx: x(p.u), cy: y(p.won), r: rad, fill: r.color, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
+          const hit = el("circle", { cx: x(p.u), cy: y(p.won), r: 15, fill: "transparent" }, svg);
+          tip.bind(hit, r.id + "-" + p.u,
+            () => {
+              const ci = p.ci ? ` (95% ${p.ci[0].toFixed(1)}–${p.ci[1].toFixed(1)}%)` : "";
+              const ev = p.ev ? `<br>EV win ${p.ev[0].toFixed(2)} · depth ${p.ev[1].toFixed(2)}` : "";
+              return `<b>${r.label} · u${p.u}</b><br>${p.won.toFixed(2)}% won${ci}<br>Mean ante ${p.ante.toFixed(2)} · ${(p.steps / 1e6).toFixed(0)}M moves${ev}`;
+            },
+            () => { const k = svg.getBoundingClientRect().width / W; return [x(p.u) * k, y(p.won) * k]; });
+          if (isLast && p.won >= 10) {
+            const dy = r.id === "smoke-3" ? 16 : (r.id === "smoke-2" ? -10 : -11);
+            el("text", { x: x(p.u) + (p.u >= maxU ? -6 : 8), y: y(p.won) + dy, "text-anchor": p.u >= maxU ? "end" : "start", "font-family": DIG, "font-size": 12.5, "font-weight": 700, fill: r.color }, svg, `${r.id}: ${p.won.toFixed(1)}%`);
+          }
+        });
+      });
+
+      // Smoke-2 exam reference marker
+      if (!hidden.has("smoke-2") && pol.smoke2_exam_won) {
+        const ex = x(300), ey = y(pol.smoke2_exam_won);
+        const star = el("rect", { x: ex - 4.5, y: ey - 4.5, width: 9, height: 9, transform: `rotate(45 ${ex} ${ey})`, fill: "var(--gold)", stroke: "var(--panel-solid)", "stroke-width": 1.5 }, svg);
+        tip.bind(star, "s2-exam",
+          () => `<b>smoke-2 u300 Exam (10,000 unseen seeds)</b><br>${pol.smoke2_exam_won.toFixed(2)}% won (vs 18.67% eval — zero overfitting)`,
+          () => { const k = svg.getBoundingClientRect().width / W; return [ex * k, ey * k]; });
+      }
+    }
+    render();
+  })();
+
+  // ------------------------------------------------------------------ 3. Interactive Replay Theater
+  (function () {
+    const replays = SITE_DATA.replays || {};
+    const keys = Object.keys(replays);
+    if (!keys.length) return;
+
+    const SUIT_SYM = { S: "♠", H: "♥", C: "♣", D: "♦" };
+    const SUIT_CLS = { S: "black", H: "red", C: "club", D: "diamond" };
+
+    let curKey = replays.teacher ? "teacher" : keys[0];
+    let idx = 0;
+    let timer = null;
+
+    const $ = (id) => document.getElementById(id);
+    const tabs = document.querySelectorAll("[data-replay]");
+    const scrub = $("rtScrub");
+
+    function stopPlay() {
+      if (timer) { clearInterval(timer); timer = null; }
+      $("rtPlay").textContent = "▶ Play";
+    }
+
+    function cardHTML(c) {
+      const cls = ["pcard", SUIT_CLS[c.s] || "black"];
+      if (c.p) cls.push("played");
+      if (c.e) cls.push("enh-" + c.e);
+      if (c.db) cls.push("debuffed");
+      const seal = c.sl ? `<span class="seal seal-${c.sl}" title="${c.sl} Seal"></span>` : "";
+      const tag = c.e ? `<span class="ctag">${c.e}</span>` : `<span class="ctag">${c.ed || ""}</span>`;
+      return `<div class="${cls.join(" ")}" title="${c.r}${SUIT_SYM[c.s] || c.s}${c.e ? " · " + c.e : ""}${c.sl ? " · " + c.sl + " Seal" : ""}${c.db ? " (debuffed)" : ""}">
+        ${seal}<span class="cr">${c.r}</span><span class="cs">${SUIT_SYM[c.s] || c.s}</span>${tag}
+      </div>`;
+    }
+
+    function jokerHTML(j) {
+      let stat = "";
+      let scls = "j-stat";
+      if (j.x_mult && j.x_mult > 1.01) { stat = `×${j.x_mult} Mult`; scls += " xmult"; }
+      else if (j.mult && j.mult > 0) { stat = `+${Math.round(j.mult)} Mult`; scls += " mult"; }
+      else if (j.chips && j.chips > 0) { stat = `+${Math.round(j.chips)} Chips`; scls += " chips"; }
+      else if (j.edition) { stat = j.edition; }
+      else { stat = ["", "Common", "Uncommon", "Rare", "Legendary"][j.rarity] || "Joker"; }
+      return `<div class="j-badge"><span class="j-bar r${j.rarity || 1}"></span><span class="j-name">${j.name}</span><span class="${scls}">${stat}</span></div>`;
+    }
+
+    function renderFrame() {
+      const rep = replays[curKey];
+      const frames = rep.frames || [];
+      if (!frames.length) return;
+      idx = Math.max(0, Math.min(frames.length - 1, idx));
+      const f = frames[idx];
+
+      $("replaySummary").textContent = `${rep.title} · Seed ${rep.seed} · ${rep.total_moves} total moves · Peak hand ${fmt(rep.best_hand)} · ${rep.summary}`;
+      $("rtBlind").textContent = `Ante ${f.ante} · ${f.blind}`;
+      if (f.target > 0) {
+        const pct = Math.min(100, (f.chips / f.target) * 100);
+        $("rtTarget").textContent = `${shortNum(f.chips)} / ${shortNum(f.target)}`;
+        const fill = $("rtFill");
+        fill.style.width = pct.toFixed(1) + "%";
+        fill.classList.toggle("cleared", f.chips >= f.target);
+      } else {
+        $("rtTarget").textContent = f.phase === "VICTORY" ? "RUN WON" : "Between Blinds";
+        $("rtFill").style.width = f.phase === "VICTORY" ? "100%" : "0%";
+        $("rtFill").classList.toggle("cleared", f.phase === "VICTORY");
+      }
+
+      $("rtMoney").textContent = "$" + f.money;
+      $("rtHands").textContent = String(f.hands_left);
+      $("rtDiscards").textContent = String(f.discards_left);
+
+      $("rtJokersLabel").textContent = `Jokers (${(f.jokers || []).length}/5)`;
+      $("rtJokers").innerHTML = (f.jokers && f.jokers.length)
+        ? f.jokers.map(jokerHTML).join("")
+        : `<span class="j-empty">No jokers held yet</span>`;
+
+      const pills = [];
+      (f.hand_levels_top || []).forEach(([nm, lv]) => pills.push(`<span class="pill chips">${nm} Lv.${lv}</span>`));
+      (f.vouchers || []).forEach((v) => pills.push(`<span class="pill gold">${v}</span>`));
+      $("rtMetaPills").innerHTML = pills.join("");
+
+      const stage = $("rtStage");
+      if (f.hand_cards && f.hand_cards.length) {
+        stage.innerHTML = `<div class="card-row">${f.hand_cards.map(cardHTML).join("")}</div>`;
+      } else {
+        stage.innerHTML = `<div class="shop-banner"><span class="s-k">Shop / Pack Decision · Move #${f.step}</span><span class="s-v">${f.action}</span></div>`;
+      }
+
+      $("rtAction").textContent = `Move #${f.step} · ${f.action}`;
+      const sb = $("rtScoreBadge");
+      if (f.hand_score > 0) {
+        sb.hidden = false;
+        sb.textContent = `+${fmt(f.hand_score)}`;
+        sb.classList.toggle("big", f.hand_score >= 50000);
+      } else {
+        sb.hidden = true;
+      }
+      $("rtNote").textContent = f.note;
+
+      scrub.max = String(frames.length - 1);
+      scrub.value = String(idx);
+      $("rtCounter").textContent = `${idx + 1} / ${frames.length}`;
+
+      document.querySelectorAll(".ms-chip").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.idx) === idx);
+      });
+    }
+
+    function renderMilestones() {
+      const frames = replays[curKey].frames || [];
+      const wrap = $("rtMilestones");
+      wrap.innerHTML = "";
+      frames.forEach((f, i) => {
+        if (!f.milestone) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ms-chip";
+        b.dataset.idx = String(i);
+        b.textContent = `A${f.ante} · ${f.milestone}`;
+        b.addEventListener("click", () => { stopPlay(); idx = i; renderFrame(); });
+        wrap.appendChild(b);
+      });
+    }
+
+    function switchReplay(key) {
+      if (!replays[key]) return;
+      stopPlay();
+      curKey = key;
+      idx = 0;
+      tabs.forEach((t) => t.setAttribute("aria-selected", String(t.dataset.replay === key)));
+      renderMilestones();
+      renderFrame();
+    }
+
+    tabs.forEach((t) => t.addEventListener("click", () => switchReplay(t.dataset.replay)));
+    $("rtPrev").addEventListener("click", () => { stopPlay(); idx = Math.max(0, idx - 1); renderFrame(); });
+    $("rtNext").addEventListener("click", () => { stopPlay(); idx = Math.min((replays[curKey].frames.length - 1), idx + 1); renderFrame(); });
+    $("rtPlay").addEventListener("click", () => {
+      if (timer) { stopPlay(); return; }
+      const len = replays[curKey].frames.length;
+      if (idx >= len - 1) idx = 0;
+      $("rtPlay").textContent = "⏸ Pause";
+      renderFrame();
+      timer = setInterval(() => {
+        if (idx >= replays[curKey].frames.length - 1) { stopPlay(); return; }
+        idx++;
+        renderFrame();
+      }, 2200);
+    });
+    scrub.addEventListener("input", () => { stopPlay(); idx = Number(scrub.value); renderFrame(); });
+    $("replayTheater").addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); stopPlay(); idx = Math.max(0, idx - 1); renderFrame(); }
+      if (e.key === "ArrowRight") { e.preventDefault(); stopPlay(); idx = Math.min(replays[curKey].frames.length - 1, idx + 1); renderFrame(); }
+    });
+
+    switchReplay(curKey);
+  })();
+
+  // ------------------------------------------------------------------ 4. Loss by Ante Chart
   (function () {
     const lost = [8, 18, 27, 71, 131, 103, 142, 247], total = 747;
     const box = document.getElementById("lossChart");
@@ -519,15 +1157,15 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
       const r = el("path", { d: `M${x0},${y(0)} L${x0},${y(v) + 4} Q${x0},${y(v)} ${x0 + 4},${y(v)} L${x0 + w - 4},${y(v)} Q${x0 + w},${y(v)} ${x0 + w},${y(v) + 4} L${x0 + w},${y(0)} Z`, fill: i >= 4 ? "var(--mult)" : "var(--faint)" }, svg);
       el("text", { x: x0 + w / 2, y: y(v) - 7, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--ink)" }, svg, v.toFixed(1) + "%");
       el("text", { x: x0 + w / 2, y: H - 16, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, "Ante " + (i + 1));
-      r.addEventListener("mouseenter", () => { const k = svg.getBoundingClientRect().width / W; tip.show(`<b>Ante ${i + 1}</b><br>${fmt(n)} of ${fmt(total)} losses (${v.toFixed(1)}%)`, (x0 + w / 2) * k, y(v) * k); });
-      r.addEventListener("mouseleave", tip.hide);
+      tip.bind(r, "l" + i,
+        () => `<b>Ante ${i + 1}</b><br>${fmt(n)} of ${fmt(total)} losses (${v.toFixed(1)}%)`,
+        () => { const k = svg.getBoundingClientRect().width / W; return [(x0 + w / 2) * k, y(v) * k]; });
     });
     el("text", { x: L + 4 * bw + 4, y: T - 10, "font-family": PIX, "font-size": 15, fill: "var(--ink)" }, svg, `Antes 5–8: ${Math.round(100 * lost.slice(4).reduce((a, b) => a + b, 0) / total)}% of losses`);
   })();
 
+  // ------------------------------------------------------------------ 5. Build Gap Chart
   (function () {
-    // The build gap: the median biggest hand each ante, winners against the runs lost at antes 5 to 8 (log scale), with
-    // the money each held as the ante began.
     const win = [672, 2191.5, 4460, 8782.5, 17071.5, 30834, 56920, 94531.5];
     const lose = [660, 2184, 4320, 7840, 13860, 23569.5, 37523, 64368];
     const moneyW = [4, 5, 11, 20, 29, 36, 41, 46], moneyL = [4, 5, 10, 16, 23, 27, 29, 33];
@@ -551,21 +1189,22 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
       pts.forEach((v, i) => el("circle", { cx: x(i), cy: y(v), r: 4.5, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg));
     });
     el("text", { x: x(7) - 14, y: y(win[7]) - 14, "text-anchor": "end", "font-family": DIG, "font-size": 11, fill: "var(--chips)" }, svg, "won 94.5k");
-    el("text", { x: x(7) + 10, y: y(lose[7]) + 56, "text-anchor": "end", "font-family": DIG, "font-size": 11, fill: "var(--mult)" }, svg, "lost late 64.4k");
+    el("text", { x: x(7) + 10, y: y(lose[7]) + 50, "text-anchor": "end", "font-family": DIG, "font-size": 11, fill: "var(--mult)" }, svg, "lost late 64.4k");
     const tip = tipFor(box);
     for (let i = 0; i < 8; i++) {
       const hit = el("rect", { x: x(i) - 40, y: T, width: 80, height: H - T - B, fill: "transparent" }, svg);
-      hit.addEventListener("mouseenter", () => { const k = svg.getBoundingClientRect().width / W; tip.show(`<b>Ante ${i + 1}</b><br>won: ${fmt(win[i])} · $${moneyW[i]}<br>lost late: ${fmt(lose[i])} · $${moneyL[i]}`, x(i) * k, y(win[i]) * k); });
-      hit.addEventListener("mouseleave", tip.hide);
+      tip.bind(hit, "g" + i,
+        () => `<b>Ante ${i + 1}</b><br>won: ${fmt(win[i])} · $${moneyW[i]}<br>lost late: ${fmt(lose[i])} · $${moneyL[i]}`,
+        () => { const k = svg.getBoundingClientRect().width / W; return [x(i) * k, y(win[i]) * k]; });
     }
   })();
 
+  // ------------------------------------------------------------------ 6. Scoring Hands Chart
   (function () {
-    // The scoring hands: share of runs by main scoring hand (bar), the group's win rate as the label.
     const hands = [["Straight", 32.0, 62.6, 4], ["Full House", 19.7, 55.5, 4], ["Pair", 17.6, 74.3, 7], ["Flush", 12.6, 46.7, 4],
       ["Two Pair", 12.3, 65.3, 6], ["High Card", 2.8, 79.5, 4], ["Three of a Kind", 2.3, 45.6, 4]];
     const box = document.getElementById("handsChart");
-    const W = 900, H = 300, L = 130, R = 200, T = 16, B = 30;
+    const W = 900, H = 300, L = 134, R = 210, T = 16, B = 30;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
     const rowH = (H - T - B) / hands.length;
     const x = (v) => L + (W - L - R) * (v / 35);
@@ -580,13 +1219,14 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
       const r = el("rect", { x: L, y: y0, width: x(h[1]) - L, height: bh, rx: 4, fill: col }, svg);
       el("text", { x: L - 10, y: y0 + bh / 2 + 4, "text-anchor": "end", "font-family": PIX, "font-size": 14, fill: "var(--ink)" }, svg, h[0]);
       el("text", { x: x(h[1]) + 8, y: y0 + bh / 2 + 4, "font-family": MONO, "font-size": 12, fill: "var(--ink)" }, svg, `${h[1]}% of runs · wins ${Math.round(h[2])}%`);
-      r.addEventListener("mouseenter", () => { const k = svg.getBoundingClientRect().width / W; tip.show(`<b>${h[0]}</b><br>${h[1]}% of runs · ${h[2]}% won · level ${h[3]} in wins (median)`, x(h[1]) * k, y0 * k); });
-      r.addEventListener("mouseleave", tip.hide);
+      tip.bind(r, "h" + i,
+        () => `<b>${h[0]}</b><br>${h[1]}% of runs · ${h[2]}% won · median level ${h[3]} in wins`,
+        () => { const k = svg.getBoundingClientRect().width / W; return [x(h[1]) * k, y0 * k]; });
     });
   })();
 
+  // ------------------------------------------------------------------ 7. Biggest Swings Chart
   (function () {
-    // The biggest swings: win rate by where a run stood, one row a factor.
     const rows = [
       ["X mult jokers as ante 4 began", [["none", 58.9, 2428], ["one", 70.5, 539], ["two+", 90.9, 33]]],
       ["Money as ante 3 began", [["under $8", 54.4, 985], ["$8–15", 61.0, 1245], ["$16+", 70.7, 770]]],
@@ -612,7 +1252,6 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
       el("text", { x: L - 14, y: y + 4, "text-anchor": "end", "font-family": PIX, "font-size": 14, fill: "var(--ink)" }, svg, row[0]);
       const pts = row[1];
       el("line", { x1: x(pts[0][1]), x2: x(pts[pts.length - 1][1]), y1: y, y2: y, stroke: "var(--faint)", "stroke-width": 2 }, svg);
-      // Labels sit above their dot; a label that would run into the previous one on that side goes below instead.
       const lastEnd = { above: -Infinity, below: -Infinity };
       pts.forEach((pt, j) => {
         const col = pt[1] >= 70 ? "var(--chips)" : pt[1] < 50 ? "var(--mult)" : "var(--ink)";
@@ -620,15 +1259,85 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
         const side = px - half >= lastEnd.above ? "above" : px - half >= lastEnd.below ? "below"
           : (px - lastEnd.above >= px - lastEnd.below ? "above" : "below");
         lastEnd[side] = px + half;
-        const c = el("circle", { cx: px, cy: y, r: 6, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
+        el("circle", { cx: px, cy: y, r: 6, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
         el("text", { x: px, y: side === "above" ? y - 11 : y + 20, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--muted)" }, svg, pt[0]);
-        c.addEventListener("mouseenter", () => { const k = svg.getBoundingClientRect().width / W; tip.show(`<b>${row[0]}: ${pt[0]}</b><br>${pt[1]}% won · ${fmt(pt[2])} runs`, x(pt[1]) * k, y * k); });
-        c.addEventListener("mouseleave", tip.hide);
+        const hit = el("circle", { cx: px, cy: y, r: 14, fill: "transparent" }, svg);
+        tip.bind(hit, `sw-${i}-${j}`,
+          () => `<b>${row[0]}: ${pt[0]}</b><br>${pt[1]}% won · ${fmt(pt[2])} runs`,
+          () => { const k = svg.getBoundingClientRect().width / W; return [px * k, y * k]; });
       });
     });
   })();
 
-  // The felt: our own swirling, pixelated shader behind everything (steered by the pointer, stirred by a tap).
+  // ------------------------------------------------------------------ 8. Interactive Stakes Chart
+  (function () {
+    const stakes = [
+      { name: "White",  w6: 77.1, w3: 66.8, blinds: 22.1, rule: "Base rules" },
+      { name: "Red",    w6: 61.4, w3: 52.0, blinds: 20.8, rule: "Small Blind pays $0" },
+      { name: "Green",  w6: 29.0, w3: 19.7, blinds: 17.9, rule: "Faster ante scaling" },
+      { name: "Black",  w6: 16.1, w3: 11.4, blinds: 16.6, rule: "Eternal jokers" },
+      { name: "Blue",   w6: 11.4, w3: 8.8,  blinds: 15.3, rule: "−1 discard" },
+      { name: "Purple", w6: 2.9,  w3: 1.9,  blinds: 13.5, rule: "Steeper ante scaling" },
+      { name: "Orange", w6: 1.5,  w3: 0.9,  blinds: 12.6, rule: "Perishable jokers" },
+      { name: "Gold",   w6: 0.15, w3: 0.2,  blinds: 9.8,  rule: "Rental jokers" },
+    ];
+    const box = document.getElementById("stakesChart");
+    const leg = document.getElementById("stakesLegend");
+    const bWin = document.getElementById("stWinBtn");
+    const bBlinds = document.getElementById("stBlindsBtn");
+    const tip = tipFor(box);
+    let mode = "win";
+
+    function render() {
+      const old = box.querySelector("svg");
+      if (old) old.remove();
+      tip.hide(true);
+      leg.style.display = mode === "win" ? "flex" : "none";
+
+      const W = 900, H = 310, L = 52, R = 20, T = 26, B = 42;
+      const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
+      const max = mode === "win" ? 80 : 24;
+      const step = mode === "win" ? 20 : 6;
+      const bw = (W - L - R) / stakes.length;
+      const y = (v) => T + (1 - v / max) * (H - T - B);
+
+      for (let g = 0; g <= max; g += step) {
+        el("line", { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: "var(--rule)", "stroke-width": 1 }, svg);
+        el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, mode === "win" ? g + "%" : String(g));
+      }
+
+      stakes.forEach((s, i) => {
+        const cx = L + (i + 0.5) * bw;
+        el("text", { x: cx, y: H - 14, "text-anchor": "middle", "font-family": PIX, "font-size": 13.5, fill: "var(--ink)" }, svg, s.name);
+        if (mode === "win") {
+          const w = bw * 0.30;
+          const h6 = Math.max(2, y(0) - y(s.w6));
+          const h3 = Math.max(2, y(0) - y(s.w3));
+          const r3 = el("rect", { x: cx - w - 2, y: y(0) - h3, width: w, height: h3, rx: 3, fill: "var(--faint)" }, svg);
+          const r6 = el("rect", { x: cx + 2, y: y(0) - h6, width: w, height: h6, rx: 3, fill: "var(--chips)" }, svg);
+          el("text", { x: cx + 2 + w / 2, y: y(0) - h6 - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--ink)" }, svg, s.w6 < 1 ? s.w6.toFixed(2) + "%" : s.w6.toFixed(1) + "%");
+          const hit = el("rect", { x: L + i * bw + 4, y: T, width: bw - 8, height: H - T - B, fill: "transparent" }, svg);
+          tip.bind(hit, "st-" + i,
+            () => `<b>${s.name} Stake</b> (${s.rule})<br>6 Nov: ${s.w6}% won · 3 Nov: ${s.w3}% won<br>Blinds beaten: ${s.blinds} / 24`,
+            () => { const k = svg.getBoundingClientRect().width / W; return [cx * k, (y(0) - h6) * k]; });
+        } else {
+          const w = bw * 0.54;
+          const h = Math.max(2, y(0) - y(s.blinds));
+          const r = el("rect", { x: cx - w / 2, y: y(0) - h, width: w, height: h, rx: 4, fill: "var(--gold)" }, svg);
+          el("text", { x: cx, y: y(0) - h - 7, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--ink)" }, svg, s.blinds.toFixed(1));
+          tip.bind(r, "stb-" + i,
+            () => `<b>${s.name} Stake</b> (${s.rule})<br>${s.blinds.toFixed(1)} of 24 blinds beaten/run · ${s.w6}% won`,
+            () => { const k = svg.getBoundingClientRect().width / W; return [cx * k, (y(0) - h) * k]; });
+        }
+      });
+    }
+
+    bWin.addEventListener("click", () => { mode = "win"; bWin.setAttribute("aria-pressed", "true"); bBlinds.setAttribute("aria-pressed", "false"); render(); });
+    bBlinds.addEventListener("click", () => { mode = "blinds"; bWin.setAttribute("aria-pressed", "false"); bBlinds.setAttribute("aria-pressed", "true"); render(); });
+    render();
+  })();
+
+  // ------------------------------------------------------------------ 9. Swirling Pixelated Felt Shader
   const canvas = document.getElementById("bg");
   let pulse = 0, mx = 0.5, my = 0.5, tmx = 0.5, tmy = 0.5;
   let gl = null;
@@ -702,7 +1411,7 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
         pulse = Math.min(2.5, pulse + 1.2);
         if (still && !running) { running = true; requestAnimationFrame(frame); }
       };
-      window.addEventListener("pointerdown", (e) => { if (!e.target.closest("a, summary, details, table, .chart")) stir(e); });
+      window.addEventListener("pointerdown", (e) => { if (!e.target.closest("a, button, input, summary, details, table, .chart, .theater")) stir(e); });
       document.querySelectorAll(".box").forEach((b) => {
         b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); stir(); } });
       });
@@ -713,14 +1422,12 @@ footer .wrap { padding-block: 40px 40px; font-family: var(--label); font-size: 1
     b.addEventListener("click", go);
     b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") go(); });
   });
-
-  // Cards lean towards the pointer.
   if (!still) {
     document.querySelectorAll(".tilt").forEach((c) => {
       c.addEventListener("pointermove", (e) => {
         const r = c.getBoundingClientRect();
         const dx = (e.clientX - r.left) / r.width - 0.5, dy = (e.clientY - r.top) / r.height - 0.5;
-        c.style.transform = `rotateY(${dx * 14}deg) rotateX(${-dy * 14}deg) translateY(-4px)`;
+        c.style.transform = `rotateY(${dx * 12}deg) rotateX(${-dy * 12}deg) translateY(-4px)`;
       });
       c.addEventListener("pointerleave", () => { c.style.transform = ""; });
     });

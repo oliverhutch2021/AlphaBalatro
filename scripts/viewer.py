@@ -559,10 +559,18 @@ class Analyst:
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
 
-def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress: Progress | None = None):
+def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress: Progress | None = None,
+                 policy_runs=None, play_session=None):
     """`checks` is anything with a summary() (scripts/checker.py's Checker), or None; `art` is your game's
     pictures (scripts/art.py's GameArt), or None."""
     progress = progress or Progress()
+    if policy_runs is None or play_session is None:
+        from viewer_play import PlaySession, PolicyRuns
+
+        if policy_runs is None:
+            policy_runs = PolicyRuns()
+        if play_session is None:
+            play_session = PlaySession()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # keep the terminal quiet
@@ -605,7 +613,7 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
                     with viewer.lock:
                         run = viewer.run
                         body = {
-                            "now": time.time(), "host": os.uname().nodename,
+                            "now": time.time(), "host": "PC",
                             "settings": {"paused": viewer.paused, "speed": viewer.speed, "analysis": viewer.analysis,
                                          "analysis_error": viewer.analysis_error, "pick": viewer.pick},
                             "session": dict(viewer.session),
@@ -619,6 +627,10 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
                     self.send(body)
                 elif url.path == "/api/progress":
                     self.send(progress.get())
+                elif url.path == "/api/policy":
+                    self.send(policy_runs.summary())
+                elif url.path == "/api/play/state":
+                    self.send(play_session.public_state())
                 elif url.path == "/api/view":
                     run_id, n = q.get("run", [""])[0], int(q.get("n", ["0"])[0] or 0)
                     with viewer.lock:
@@ -640,31 +652,94 @@ def make_handler(viewer: Viewer, jobs: JobFiles, checks=None, art=None, progress
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(min(n, 1 << 16)) or b"{}") if n else {}
-                if url.path != "/api/control" or not isinstance(body, dict):
-                    self.send({"error": "not found"}, code=404)
+                if not isinstance(body, dict):
+                    self.send({"error": "expected JSON object"}, code=400)
                     return
-                with viewer.lock:
-                    if "paused" in body:
-                        viewer.paused = bool(body["paused"])
-                    if body.get("speed") in SPEEDS:
-                        viewer.speed = body["speed"]
-                    if "analysis" in body:
-                        viewer.analysis = bool(body["analysis"])
-                    if body.get("pick") in PICKS and body["pick"] != viewer.pick:
-                        viewer.pick = body["pick"]
-                        viewer.next_flag = True  # show that kind of run now
-                    if body.get("play"):
-                        path = jobs.sample_path(str(body["play"]))
-                        if path is None:
-                            self.send({"error": "no such saved run"}, code=404)
-                            return
-                        viewer.request = path
-                        viewer.next_flag = True
-                        viewer.paused = False
-                    if body.get("next"):
-                        viewer.next_flag = True
-                        viewer.paused = False
-                self.send({"ok": True})
+                if url.path == "/api/control":
+                    with viewer.lock:
+                        if "paused" in body:
+                            viewer.paused = bool(body["paused"])
+                        if body.get("speed") in SPEEDS:
+                            viewer.speed = body["speed"]
+                        if "analysis" in body:
+                            viewer.analysis = bool(body["analysis"])
+                        if body.get("pick") in PICKS and body["pick"] != viewer.pick:
+                            viewer.pick = body["pick"]
+                            viewer.next_flag = True  # show that kind of run now
+                        if body.get("play"):
+                            path = jobs.sample_path(str(body["play"]))
+                            if path is None:
+                                self.send({"error": "no such saved run"}, code=404)
+                                return
+                            viewer.request = path
+                            viewer.next_flag = True
+                            viewer.paused = False
+                        if body.get("next"):
+                            viewer.next_flag = True
+                            viewer.paused = False
+                    self.send({"ok": True})
+                elif url.path == "/api/play/start":
+                    mode = str(body.get("mode") or "human")
+                    bot = body.get("bot") or None
+                    initial_moves = None
+                    if body.get("from_replay"):
+                        with viewer.lock:
+                            run = viewer.run
+                            if run is None:
+                                self.send({"ok": False, "error": "no replay run on screen"}, code=404)
+                                return
+                            seed = run.seed
+                            stake = run.stake
+                            replay_n = body.get("replay_n")
+                            if replay_n is None:
+                                initial_moves = list(run.move_list)
+                            else:
+                                take = max(0, min(int(replay_n), len(run.move_list)))
+                                initial_moves = list(run.move_list[:take])
+                            viewer.paused = True
+                    else:
+                        seed = body.get("seed") or None
+                        stake = int(body.get("stake") or 1)
+                    try:
+                        state = play_session.start(seed=seed, stake=stake, mode=mode, bot=bot,
+                                                   initial_moves=initial_moves)
+                    except ValueError as exc:
+                        self.send({"ok": False, "error": str(exc), "state": play_session.public_state()}, code=400)
+                        return
+                    self.send({"ok": True, "state": state})
+                elif url.path == "/api/play/move":
+                    if "kind" not in body:
+                        self.send({"ok": False, "error": "kind is required", "state": play_session.public_state()},
+                                  code=400)
+                        return
+                    ok, err, state = play_session.step(body["kind"], body.get("arg", 0))
+                    self.send({"ok": ok, "error": err, "state": state})
+                elif url.path == "/api/play/bot_step":
+                    try:
+                        ok, err, state = play_session.bot_step(body.get("bot"))
+                    except ValueError as exc:
+                        self.send({"ok": False, "error": str(exc), "state": play_session.public_state()}, code=400)
+                        return
+                    self.send({"ok": ok, "error": err, "state": state})
+                elif url.path == "/api/play/advice":
+                    try:
+                        adv = play_session.advice(body.get("bot"))
+                    except ValueError as exc:
+                        self.send({"ok": False, "error": str(exc), "state": play_session.public_state()}, code=400)
+                        return
+                    if adv is None:
+                        self.send({"ok": False, "error": "run is over", "advice": None,
+                                   "state": play_session.public_state()})
+                    else:
+                        self.send({"ok": True, "advice": adv, "state": play_session.public_state()})
+                elif url.path == "/api/play/undo":
+                    ok, state = play_session.undo()
+                    self.send({"ok": ok, "state": state})
+                elif url.path == "/api/play/stop":
+                    state = play_session.stop()
+                    self.send({"ok": True, "state": state})
+                else:
+                    self.send({"error": "not found"}, code=404)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as exc:  # noqa: BLE001 - report, keep serving

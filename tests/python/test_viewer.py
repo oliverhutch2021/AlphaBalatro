@@ -513,3 +513,282 @@ def test_boss_reroll_runs_come_round_in_turn_when_asked_for(tmp_path):
     seen = [jobs.next_sample("rerolls")["seed"] for _ in range(3)]
     assert seen == ["S3", "S7", "S3"], "in run order, round and round"
     assert jobs.next_sample("typical")["seed"] == "T1", "typical runs never show the reroll runs"
+
+
+# ---------------------------------------------------------------------- Live PPO dashboard & interactive play
+def post_json(port: int, path: str, body: dict | None = None) -> tuple[int, dict]:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=json.dumps(body if body is not None else {}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def _save_tiny_checkpoint(path: Path, discards: bool = True, effects: bool = True) -> Path:
+    import torch
+    import train_policy as tp
+
+    torch.manual_seed(0)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=discards, effects=effects)
+    tp.save(torch, path, model, {"state": {"spread": {"ms": [0.09, 0.04], "batches": 20}, "beta": 0.9}})
+    return path
+
+
+def test_policy_runs_parsing_downsampling_and_active_detection(tmp_path):
+    import os
+
+    from viewer_play import PolicyRuns
+
+    models_dir = tmp_path / "policy"
+    # Older inactive run with >150 updates, NaN in log, and evals with run_stages + strategy_health.
+    old_dir = models_dir / "smoke-old"
+    old_dir.mkdir(parents=True)
+    train_lines = []
+    for u in range(1, 201):
+        row = {
+            "update": u, "steps": u * 524288, "seconds": round(u * 100.0, 1),
+            "play_s": 25.0, "learn_s": 75.0, "gpu_peak_gb": 8.2, "gpu_reserved_gb": 8.6,
+            "micro": 1024, "lr": 5e-5, "beta": 0.95, "kl": 0.004, "clip": 0.03,
+            "entropy_shop": 0.4, "entropy_round": 1.1, "free_play_share": 0.02,
+            "free_discard_share": 0.001, "outliers_shop": 2, "outliers_round": 1,
+            "outliers_play_free": 1, "breaches": 0, "recent_win_rate": round(u / 1000.0, 4),
+            "recent_mean_ante": round(2.0 + u * 0.02, 3), "policy": 0.001, "value": 0.3,
+            "explained_win": float("nan") if u == 1 else 0.55, "explained_depth": 0.91,
+        }
+        train_lines.append(json.dumps(row))
+    old_tl = old_dir / "train_log.jsonl"
+    old_tl.write_text("\n".join(train_lines) + "\n")
+    old_ev = old_dir / "evals.jsonl"
+    old_ev.write_text(
+        json.dumps({
+            "updates": 100, "win_rate": 0.21, "win_ci": [0.20, 0.22], "mean_ante": 6.4,
+            "survival": [0.98, 0.95, 0.9, 0.8, 0.7, 0.55, 0.35, 0.21],
+            "run_stages": "Y" * 5000,
+            "per_run": {"vouchers": 1.2, "packs": 4.5, "rerolls": 2.3},
+            "strategy_health": {"bull_bootstraps_win_share": 0.14},
+        }) + "\n"
+        + json.dumps({
+            "updates": 200, "win_rate": 0.31, "win_ci": [0.30, 0.32], "mean_ante": 7.1,
+            "survival": [0.99, 0.97, 0.93, 0.85, 0.75, 0.62, 0.45, 0.31],
+            "run_stages": "X" * 5000,
+            "vouchers_per_run": 1.5, "packs_per_run": 5.1, "rerolls_per_run": 3.0,
+            "bull_bootstraps_win_share": 0.09,
+        }) + "\n"
+    )
+    (old_dir / "best.pt").write_bytes(b"x")
+    (old_dir / "eval-000100.pt").write_bytes(b"x")
+    (old_dir / "eval-000200.pt").write_bytes(b"x")
+    stale = time.time() - 7200
+    os.utime(old_tl, (stale, stale))
+    os.utime(old_ev, (stale, stale))
+
+    # Active run (recently modified train_log.jsonl).
+    live_dir = models_dir / "smoke-live"
+    live_dir.mkdir(parents=True)
+    (live_dir / "train_log.jsonl").write_text(
+        json.dumps({
+            "update": 5, "steps": 5 * 524288, "seconds": 500.0, "play_s": 25.0, "learn_s": 75.0,
+            "gpu_peak_gb": 6.8, "gpu_reserved_gb": 7.0, "micro": 512, "lr": 5e-5, "beta": 1.0,
+            "kl": 0.009, "clip": 0.12, "entropy_shop": 1.2, "entropy_round": 2.6,
+            "free_play_share": 0.08, "free_discard_share": 0.04, "outliers_shop": 0, "outliers_round": 0,
+            "outliers_play_free": 0, "breaches": 0, "recent_win_rate": 0.0, "recent_mean_ante": 1.35,
+            "policy": -0.005, "value": 0.7, "explained_win": None, "explained_depth": 0.3,
+        }) + "\n"
+    )
+    (live_dir / "latest.pt").write_bytes(b"y")
+
+    pr = PolicyRuns(models_dir, refresh=0.0)
+    data = pr.summary()
+    # Must be strict JSON (no NaN).
+    json.dumps(data, allow_nan=False)
+
+    assert [r["name"] for r in data["runs"]] == ["smoke-live", "smoke-old"], "active run sorts first"
+    live, old = data["runs"]
+    assert live["active"] is True and old["active"] is False
+    assert live["latest"]["update"] == 5 and live["latest"]["moves_per_s"] == 5242.9
+
+    # Check latest fields & downsampling on old run.
+    lat = old["latest"]
+    expected_latest_keys = {
+        "update", "steps", "seconds", "moves_per_s", "gpu_peak_gb", "gpu_reserved_gb", "micro",
+        "lr", "beta", "kl", "clip", "entropy_shop", "entropy_round", "free_play_share",
+        "free_discard_share", "outliers_total", "outliers_play_free", "breaches",
+        "recent_win_rate", "recent_mean_ante", "policy", "value", "explained_win", "explained_depth",
+    }
+    assert expected_latest_keys.issubset(lat.keys())
+    assert lat["update"] == 200 and lat["outliers_total"] == 3 and lat["outliers_play_free"] == 1
+    assert lat["moves_per_s"] == 5242.9
+    assert len(old["series"]) == 150
+    assert old["series"][0]["u"] == 1 and old["series"][-1]["u"] == 200
+    assert set(old["series"][0].keys()) == {"u", "ante", "win", "kl", "clip", "ent_s", "ent_r", "free_p", "out", "mps", "vram"}
+
+    # Evals strip run_stages and include strategy_health fields.
+    assert len(old["evals"]) == 2
+    assert "run_stages" not in old["evals"][0] and "run_stages" not in old["evals"][1]
+    assert old["evals"][0]["vouchers_per_run"] == 1.2 and old["evals"][0]["bull_bootstraps_win_share"] == 0.14
+    assert old["evals"][1]["vouchers_per_run"] == 1.5 and old["evals"][1]["bull_bootstraps_win_share"] == 0.09
+
+    # Checkpoints list & eval win_rate matching.
+    by_id = {c["id"]: c for c in data["checkpoints"]}
+    assert "smoke-live/latest.pt" in by_id and by_id["smoke-live/latest.pt"]["win_rate"] is None
+    assert by_id["smoke-old/eval-000200.pt"]["win_rate"] == 0.31
+    assert by_id["smoke-old/eval-000100.pt"]["win_rate"] == 0.21
+    assert by_id["smoke-old/best.pt"]["win_rate"] is None
+
+
+def test_play_session_human_undo_takeover_and_cpu_bots(tmp_path):
+    from viewer_play import BotCache, PlaySession
+
+    models_dir = tmp_path / "policy"
+    _save_tiny_checkpoint(models_dir / "tiny" / "eval-000010.pt", discards=True, effects=True)
+    _save_tiny_checkpoint(models_dir / "tiny" / "legacy.pt", discards=False, effects=False)
+
+    cache = BotCache(max_size=2)
+    sess = PlaySession(models_dir=models_dir, bot_cache=cache)
+    init = sess.public_state()
+    assert init["active"] is False and len(init["legal_kinds"]) == 21
+
+    # Human start.
+    st = sess.start(seed="PLAY1111", stake=1, mode="human")
+    assert st["active"] is True and st["seed"] == "PLAY1111" and st["stake_name"] == "White Stake"
+    assert st["view"]["state"] == "BLIND_SELECT"
+    assert st["legal_kinds"][0] is True and st["legal_kinds"][1] is True
+    assert st["sel_limits"] == {"consumables": [], "pack": []}
+
+    # Illegal move is refused without mutating state.
+    ok, err, st_bad = sess.step(3, 0)  # leave_shop in BLIND_SELECT
+    assert not ok and err and st_bad["n_moves"] == 0
+
+    # Legal step -> SELECTING_HAND.
+    ok, err, st1 = sess.step(0, 0)
+    assert ok and err is None and st1["n_moves"] == 1 and st1["view"]["state"] == "SELECTING_HAND"
+    assert len(st1["view"]["hand"]) >= 5
+
+    # Undo cleanly restores move 0.
+    ok, st0 = sess.undo()
+    assert ok and st0["n_moves"] == 0 and st0["view"]["state"] == "BLIND_SELECT"
+    ok_empty, _ = sess.undo()
+    assert not ok_empty
+
+    # Takeover from recorded moves.
+    moves, _ = greedy_run("TAKEOVR1", limit=6)
+    st_take = sess.start(seed="TAKEOVR1", stake=1, mode="human", initial_moves=[tuple(m) for m in moves[:4]])
+    assert st_take["n_moves"] == 4 and st_take["seed"] == "TAKEOVR1"
+
+    # Teacher advice does not mutate the game.
+    n_before = sess.public_state()["n_moves"]
+    t_adv = sess.advice("teacher")
+    assert t_adv is not None and t_adv["bot"] == "teacher" and isinstance(t_adv["kind"], int)
+    assert t_adv["teacher"] is not None and t_adv["teacher"]["plan"]
+    assert sess.public_state()["n_moves"] == n_before
+
+    # Greedy bot_step advances and keeps advice attached.
+    ok, err, st_g = sess.bot_step("greedy")
+    assert ok and err is None and st_g["n_moves"] == n_before + 1
+    assert st_g["advice"] is not None and st_g["advice"]["bot"] == "greedy"
+
+    # Policy checkpoint advice on CPU (both full & legacy discards=False/effects=False checkpoints).
+    sess.start(seed="POLICY11", stake=1, mode="human")
+    ok, _, _ = sess.step(0, 0)
+    assert ok
+    for ck_id in ("tiny/eval-000010.pt", "tiny/legacy.pt"):
+        adv = sess.advice(ck_id)
+        assert adv is not None and adv["bot"] == ck_id
+        assert isinstance(adv["kind"], int) and isinstance(adv["arg"], int)
+        assert isinstance(adv["cards"], list) and isinstance(adv["v_win"], float) and isinstance(adv["v_depth"], float)
+        assert 1 <= len(adv["top_moves"]) <= 5
+        assert all("what" in m and "prob" in m and 0.0 <= m["prob"] <= 1.0001 for m in adv["top_moves"])
+        assert sess.public_state()["n_moves"] == 1, "advice must not mutate the game"
+
+    # Policy bot_step advances cleanly and keeps advice attached.
+    ok, err, st_p = sess.bot_step("tiny/eval-000010.pt")
+    assert ok and err is None and st_p["n_moves"] == 2
+    assert st_p["advice"] is not None and st_p["advice"]["bot"] == "tiny/eval-000010.pt"
+
+    # Path traversal outside models_dir is rejected.
+    outside = tmp_path / "outside.pt"
+    outside.write_bytes(b"nope")
+    for bad in ("../outside.pt", "/etc/passwd", "tiny/missing.pt", "tiny/not_a_ckpt.txt"):
+        with pytest.raises(ValueError):
+            sess.advice(bad)
+
+
+def test_http_policy_and_play_routes(tmp_path):
+    from viewer_play import BotCache, PlaySession, PolicyRuns
+
+    models_dir = tmp_path / "policy"
+    run_dir = models_dir / "smoke-http"
+    run_dir.mkdir(parents=True)
+    (run_dir / "train_log.jsonl").write_text(
+        json.dumps({
+            "update": 1, "steps": 524288, "seconds": 100.0, "play_s": 25.0, "learn_s": 75.0,
+            "gpu_peak_gb": 6.5, "gpu_reserved_gb": 6.8, "micro": 512, "lr": 5e-5, "beta": 1.0,
+            "kl": 0.008, "clip": 0.1, "entropy_shop": 1.1, "entropy_round": 2.4,
+            "free_play_share": 0.05, "free_discard_share": 0.02, "outliers_shop": 0, "outliers_round": 0,
+            "outliers_play_free": 0, "breaches": 0, "recent_win_rate": 0.01, "recent_mean_ante": 2.0,
+            "policy": 0.0, "value": 0.5, "explained_win": 0.1, "explained_depth": 0.4,
+        }) + "\n"
+    )
+    _save_tiny_checkpoint(run_dir / "eval-000001.pt")
+
+    jobs, _runs = job_files(tmp_path)
+    v = viewer.Viewer("max")
+    rep = viewer.Replayer(v, jobs)
+    s, rank = rep.pick_run()
+    rep.play(threading.Event(), s["seed"], [tuple(m) for m in s["moves"]], s["label"], "job", "greedy bot",
+             s["result"], s["pick"], rank)
+
+    pr = PolicyRuns(models_dir, refresh=0.0)
+    ps = PlaySession(models_dir=models_dir, bot_cache=BotCache(max_size=2))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), viewer.make_handler(v, jobs, Checks(), None, None, pr, ps))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        # /api/state uses clean "PC" host.
+        code, st = get(port, "/api/state")
+        assert code == 200 and st["host"] == "PC"
+
+        # /api/policy returns runs and checkpoints.
+        code, pol = get(port, "/api/policy")
+        assert code == 200 and len(pol["runs"]) == 1 and pol["runs"][0]["name"] == "smoke-http"
+        assert pol["checkpoints"][0]["id"] == "smoke-http/eval-000001.pt"
+
+        # /api/play/state starts inactive.
+        code, pst = get(port, "/api/play/state")
+        assert code == 200 and pst["active"] is False
+
+        # /api/play/start with from_replay pauses replayer and copies prefix.
+        v.paused = False
+        code, res = post_json(port, "/api/play/start", {"from_replay": True, "replay_n": 3, "mode": "human"})
+        assert code == 200 and res["ok"] is True and v.paused is True
+        assert res["state"]["active"] is True and res["state"]["seed"] == "PAGEBEST" and res["state"]["n_moves"] == 3
+
+        # Direct /api/play/start, move, advice, bot_step, undo, stop.
+        code, res = post_json(port, "/api/play/start", {"seed": "HTTPPLAY", "stake": 1, "mode": "human"})
+        assert code == 200 and res["ok"] is True and res["state"]["n_moves"] == 0
+
+        code, res = post_json(port, "/api/play/move", {"kind": 0, "arg": 0})
+        assert code == 200 and res["ok"] is True and res["state"]["n_moves"] == 1
+
+        code, res = post_json(port, "/api/play/advice", {"bot": "smoke-http/eval-000001.pt"})
+        assert code == 200 and res["ok"] is True and res["advice"]["bot"] == "smoke-http/eval-000001.pt"
+        assert res["state"]["n_moves"] == 1
+
+        code, res = post_json(port, "/api/play/advice", {"bot": "../escape.pt"})
+        assert code == 400 and res["ok"] is False
+
+        code, res = post_json(port, "/api/play/bot_step", {"bot": "greedy"})
+        assert code == 200 and res["ok"] is True and res["state"]["n_moves"] == 2
+
+        code, res = post_json(port, "/api/play/undo", {})
+        assert code == 200 and res["ok"] is True and res["state"]["n_moves"] == 1
+
+        code, res = post_json(port, "/api/play/stop", {})
+        assert code == 200 and res["ok"] is True and res["state"]["active"] is False
+    finally:
+        srv.shutdown()
