@@ -132,24 +132,31 @@ header .spacer { flex: 1; }
 .jrow .jmeta { font-size: 11px; color: var(--muted); }
 .jrow .jv { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: nowrap; text-align: right; }
 .jrow .jv .c { color: var(--chips); font-weight: 700; } .jrow .jv .m { color: var(--mult); font-weight: 700; } .jrow .jv .x { color: #ff6b5e; font-weight: 700; }
-.spr-j { width: 38px; height: 51px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
-.spr-v { width: 42px; height: 56px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
-.spr-t { width: 34px; height: 34px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
-.spr-m { width: 30px; height: 40px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
-.spr-p { width: 24px; height: 32px; flex: none; image-rendering: pixelated; vertical-align: middle; margin-right: 7px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
-.spr-s { width: 26px; height: 35px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
+.spr-j { width: 48px; height: 64px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+.spr-c { width: 44px; height: 59px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+.spr-v { width: 50px; height: 67px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+.spr-t { width: 40px; height: 40px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
+.spr-m { width: 36px; height: 48px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.spr-p { width: 28px; height: 38px; flex: none; image-rendering: pixelated; vertical-align: middle; margin-right: 8px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+.spr-s { width: 34px; height: 46px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.spr-bar { width: 26px; height: 35px; flex: none; image-rendering: pixelated; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+.spr-chip { width: 22px; height: 22px; flex: none; image-rendering: pixelated; vertical-align: middle; }
+.spr-stake { width: 17px; height: 17px; display: inline-block; vertical-align: -3px; margin-right: 4px; image-rendering: pixelated; }
+.spr-ev { width: 20px; height: 27px; flex: none; image-rendering: pixelated; }
+.spr-ev.sq { width: 20px; height: 20px; }
+.barrow.with-spr { grid-template-columns: auto minmax(0, 118px) minmax(0, 1fr) 48px; }
 .vgrid { display: flex; flex-wrap: wrap; gap: 8px; }
-.vcard { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 9px;
-  background: var(--panel-2); border: 1px solid var(--line); min-width: 72px; text-align: center; }
-.vcard span.vn { font-size: 11px; color: var(--ink); font-weight: 600; line-height: 1.15; max-width: 76px; }
-.modgrid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
-.modpill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px 5px 6px; border-radius: 9px;
-  background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--ink); }
-.modpill b { font-family: var(--mono); color: var(--money); font-size: 13px; }
+.vcard { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 9px; border-radius: 10px;
+  background: var(--panel-2); border: 1px solid var(--line); min-width: 78px; text-align: center; }
+.vcard span.vn { font-size: 11.5px; color: var(--ink); font-weight: 600; line-height: 1.15; max-width: 82px; }
+.modgrid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; }
+.modpill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px 5px 6px; border-radius: 10px;
+  background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--ink); }
+.modpill b { font-family: var(--mono); color: var(--money); font-size: 14px; }
 .suitgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.suitbox { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 6px;
-  display: flex; align-items: center; justify-content: center; gap: 7px; }
-.suitbox b { font-family: var(--mono); font-size: 20px; font-weight: 700; line-height: 1; }
+.suitbox { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 6px;
+  display: flex; align-items: center; justify-content: center; gap: 8px; }
+.suitbox b { font-family: var(--mono); font-size: 22px; font-weight: 700; line-height: 1; }
 .suitbox .sym { font-size: 20px; line-height: 1; }
 .suitbox.S b, .suitbox.S .sym { color: #c9c4ff; } .suitbox.H b, .suitbox.H .sym { color: #ff7a8a; }
 .suitbox.C b, .suitbox.C .sym { color: #7fd6c8; } .suitbox.D b, .suitbox.D .sym { color: #ffb36b; }
@@ -741,11 +748,16 @@ async function tickAuto() {
 
 // ------------------------------------------------------------------ game art sprites & popover
 let ART = null;
+let ART_BY_NAME = {};
 async function loadArt() {
   try {
     const r = await fetch('/art/manifest.json', { cache: 'no-store' });
     if (!r.ok) return;
     ART = await r.json();
+    ART_BY_NAME = {};
+    for (const src of [ART.names || {}, ART.item_names || {}]) {
+      for (const [nm, k] of Object.entries(src)) ART_BY_NAME[nm.toLowerCase()] = k;
+    }
     if (ART.font) {
       const f = new FontFace('GameFont', `url(${ART.font})`);
       document.fonts.add(await f.load());
@@ -753,6 +765,24 @@ async function loadArt() {
     }
   } catch (e) {}
   render();
+}
+function keyByName(name) {
+  if (!ART || !name) return null;
+  return (ART.item_names && ART.item_names[name]) || (ART.names && ART.names[name]) || ART_BY_NAME[String(name).toLowerCase()] || null;
+}
+function itemSprHTML(name, cls = 'spr-bar') {
+  const k = keyByName(name);
+  if (!k) return '';
+  const st = layers([cell(k, true), cell(k)]);
+  if (!st) return '';
+  const sq = k.startsWith('bl_') || k.startsWith('tag_') || k.startsWith('stake_') ? ' sq' : '';
+  return `<span class="art ${cls}${sq}" style="${st}" title="${esc(name)}"></span>`;
+}
+function stakeChipHTML(stakeNum) {
+  const keys = ['stake_white', 'stake_red', 'stake_green', 'stake_black', 'stake_blue', 'stake_purple', 'stake_orange', 'stake_gold'];
+  const k = keys[(stakeNum || 1) - 1];
+  const st = ART && k && layers([cell(k)]);
+  return st ? `<span class="art spr-stake" style="${st}"></span>` : '';
 }
 function cell(key, soul) {
   const s = ART && ART.sprites[key]; if (!s) return null;
@@ -1342,11 +1372,14 @@ function renderMilestones() {
 }
 
 // ------------------------------------------------------------------ LEFT TAB 3: Batch Job (jobs.py)
-function bars(rows, total, cls) {
+function bars(rows, total, cls, spriteCls = '') {
   const max = Math.max(1, ...rows.map(r => r[1]));
-  return `<div class="bars">${rows.map(r => `<div class="barrow"><span class="nm" title="${esc(r[0])}">${esc(r[0])}</span>` +
-    `<span class="tr"><i class="${cls || ''}" style="width:${(100 * r[1] / max).toFixed(1)}%"></i></span>` +
-    `<span class="pct">${r[2] !== undefined ? r[2] : pct(r[1] / Math.max(1, total), 0)}</span></div>`).join('')}</div>`;
+  return `<div class="bars">${rows.map(r => {
+    const spr = spriteCls ? itemSprHTML(r[0], spriteCls) : '';
+    return `<div class="barrow${spr ? ' with-spr' : ''}">${spr}<span class="nm" title="${esc(r[0])}">${esc(r[0])}</span>` +
+      `<span class="tr"><i class="${cls || ''}" style="width:${(100 * r[1] / max).toFixed(1)}%"></i></span>` +
+      `<span class="pct">${r[2] !== undefined ? r[2] : pct(r[1] / Math.max(1, total), 0)}</span></div>`;
+  }).join('')}</div>`;
 }
 function renderJobTab() {
   const el = $('lpane-job'), st = S.state;
@@ -1372,8 +1405,9 @@ function renderJobTab() {
           `<span class="sw">${esc(cap(r[2]))}</span><span class="what">${esc(r[1])} &middot; best ${num(r[3])}</span></button>`).join('') + `</div>`;
     }
     const runs = p.runs || 1;
-    if ((p.lost_to || []).length) h += `<div class="sec-h">Lost to</div>` + bars(p.lost_to.slice(0, 5), runs - (p.wins || 0), 'red');
-    if ((p.jokers_in_wins || []).length) h += `<div class="sec-h">Jokers in wins</div>` + bars(p.jokers_in_wins.slice(0, 5).map(r => [r[0], r[1], pct(r[2], 0)]), p.wins || 1, 'gold');
+    if ((p.lost_to || []).length) h += `<div class="sec-h">Lost to</div>` + bars(p.lost_to.slice(0, 6), runs - (p.wins || 0), 'red', 'spr-chip');
+    if ((p.jokers_in_wins || []).length) h += `<div class="sec-h">Jokers in wins</div>` + bars(p.jokers_in_wins.slice(0, 8).map(r => [r[0], r[1], pct(r[2], 0)]), p.wins || 1, 'gold', 'spr-bar');
+    if ((p.jokers_bought || []).length) h += `<div class="sec-h">Most bought jokers <small>per run</small></div>` + bars(p.jokers_bought.slice(0, 8).map(r => [r[0], r[1], (r[2] || 0).toFixed(2)]), runs, '', 'spr-bar');
   }
   if (pc.bench && pc.bench.moves_per_s) {
     h += `<div class="kv"><b>Engine bench</b><span>${num(pc.bench.moves_per_s)} moves/s (${pc.bench.threads}t)</span></div>`;
@@ -1408,7 +1442,7 @@ function renderAbout() {
     if (!pl || !pl.active) { setHTML(el, `<div class="pinned-title"><span>${S.mode === 'watch' ? 'Watch Bot Live' : 'Play Mode'}</span><small>ready</small></div><div class="sub">Click New run below the table.</div>`); return; }
     const sn = STAKE_NAMES[(pl.stake || 1) - 1] || 'White';
     setHTML(el, `<div class="pinned-title"><span>${S.mode === 'watch' ? esc(pl.bot || 'Bot') : 'Interactive Run'}</span><small>${pl.over ? (pl.won ? 'Won!' : 'Over') : 'Active'}</small></div>` +
-      `<div class="pinned-meta"><span>Seed <b>${esc(pl.seed)}</b></span><span>${esc(sn)} Stake</span><span>Moves <b>${pl.n_moves || 0}</b></span></div>`);
+      `<div class="pinned-meta"><span>Seed <b>${esc(pl.seed)}</b></span><span>${stakeChipHTML(pl.stake)}${esc(sn)} Stake</span><span>Moves <b>${pl.n_moves || 0}</b></span></div>`);
     return;
   }
   const run = S.run;
@@ -1417,7 +1451,7 @@ function renderAbout() {
   const title = run.pick === 'best' && run.rank ? `Best #${run.rank}` : cap(run.label);
   const end = run.result || (run.expected && run.pick === 'best' ? run.expected : '');
   setHTML(el, `<div class="pinned-title"><span>${esc(title)}</span><small>${esc(run.bot)}</small></div>` +
-    `<div class="pinned-meta"><span>Seed <b>${esc(run.seed)}</b></span><span>${esc(sn)} Stake</span>${end ? `<span>${esc(end)}</span>` : ''}</div>`);
+    `<div class="pinned-meta"><span>Seed <b>${esc(run.seed)}</b></span><span>${stakeChipHTML(run.stake)}${esc(sn)} Stake</span>${end ? `<span>${esc(end)}</span>` : ''}</div>`);
 }
 
 function renderChecks(c) {
@@ -1466,10 +1500,20 @@ function renderLevels() {
       const vals = [j.chips && `<span class="c">+${num(j.chips)}</span>`, j.mult && `<span class="m">+${num(j.mult)}</span>`,
         j.x_mult && j.x_mult !== 1 && `<span class="x">X${+j.x_mult.toFixed(2)}</span>`].filter(Boolean).join('<br>');
       const meta = [j.edition && cap(j.edition.toLowerCase()), j.hand, j.eternal && 'Eternal', j.rental && 'Rental', j.debuff && 'Debuffed', j.sell != null && `sells $${j.sell}`].filter(Boolean).join(' · ');
-      return `<div class="jrow r${j.rarity || 1}">${jIcon}<div class="jinfo"><span class="jn">${esc(j.face_down ? 'Face down' : j.name)}</span>` +
+      const pop = regPop(jokerPop(j));
+      return `<div class="jrow r${j.rarity || 1}"${pop}>${jIcon}<div class="jinfo"><span class="jn">${esc(j.face_down ? 'Face down' : j.name)}</span>` +
         `${meta ? `<span class="jmeta">${esc(meta)}</span>` : ''}</div><span class="jv">${vals || ''}</span></div>`;
     }).join('') + `</div>`;
   } else bd += `<div class="empty">No jokers held yet.</div>`;
+
+  const cons = v.consumables || [];
+  if (cons.length) {
+    bd += `<div class="sec-h">Consumables <small>${cons.length}/${v.consumable_slots ?? 2}</small></div><div class="vgrid">` +
+      cons.map(c => {
+        const cst = ART && layers([cell(c.key, true), cell(c.key)]);
+        return `<div class="vcard" title="${esc(c.name || c.key)}">${cst ? `<span class="art spr-c${c.edition ? ' ed-' + c.edition : ''}" style="${cst}"></span>` : ''}<span class="vn">${esc(c.name || c.key)}</span></div>`;
+      }).join('') + `</div>`;
+  }
 
   const vou = v.vouchers || [], vkeys = v.voucher_keys || [], tags = v.tags || [];
   if (vou.length || tags.length) {
@@ -1590,13 +1634,30 @@ async function select(k) {
 function chipColour(kind) {
   return ({6: '#4697f5', 7: '#8c96a4', 2: '#42c77d', 12: '#f2bc42', 14: '#d49a24', 15: '#a87bf0', 18: '#a87bf0', 17: '#3fc2b0', 10: '#f05d52', 16: '#f05d52', 11: '#f2bc42'})[kind] || '#7d8594';
 }
+function eventSpr(m) {
+  if (!ART || !m) return '';
+  const w = String(m.what || '');
+  // Extract item/blind name after common action verbs: buy X, sell X, use X, open X, redeem X, take X, select X
+  const match = w.match(/^(?:buy|sell|use|open|redeem|take|choose|select|skip)\s+(.+?)(?:\s+\(\$\d+\)|\s+on\s+.+)?$/i);
+  if (match) {
+    const spr = itemSprHTML(match[1].trim(), 'spr-ev');
+    if (spr) return spr;
+  }
+  if (m.kind === 0 && m.blind) {
+    const spr = itemSprHTML(m.blind, 'spr-ev');
+    if (spr) return spr;
+  }
+  return '';
+}
 function renderEvents() {
   const list = inPlay() ? ((S.play && S.play.moves) || []) : S.moves, n = list.length;
   $('nmoves').textContent = n ? `${n} moves` : '';
   const items = [];
   for (let i = n - 1; i >= Math.max(0, n - 200); i--) {
     const m = list[i];
-    items.push(`<li data-k="${m.n}" class="${!inPlay() && S.sel === m.n ? 'sel' : ''}"><span class="t">M${m.n}</span><span class="chip" style="background:${chipColour(m.kind)}"></span>` +
+    const spr = eventSpr(m);
+    const marker = spr || `<span class="chip" style="background:${chipColour(m.kind)}"></span>`;
+    items.push(`<li data-k="${m.n}" class="${!inPlay() && S.sel === m.n ? 'sel' : ''}"><span class="t">M${m.n}</span>${marker}` +
       `<span><b>${esc(cap(m.what))}</b>${m.detail ? ' &middot; ' + esc(m.detail) : ''}</span></li>`);
     const prevAnte = i > 0 ? list[i - 1].ante : m.ante;
     if (m.ante !== prevAnte) items.push(`<li class="sep">Ante ${m.ante}</li>`);

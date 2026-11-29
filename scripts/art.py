@@ -55,6 +55,7 @@ def parse(game_lua: str) -> dict:
     atlases = {m[1]: [m[2], int(m[3]), int(m[4]), int(m[5] or 1)] for m in _ATLAS.finditer(game_lua)}
     sprites: dict[str, list] = {}
     names: dict[str, str] = {}
+    item_names: dict[str, str] = {}
     cards = block(game_lua, "self.P_CARDS")
     blinds = block(game_lua, "self.P_BLINDS")
     for line in game_lua.splitlines():
@@ -83,15 +84,18 @@ def parse(game_lua: str) -> dict:
             cell += [int(soul[1]), int(soul[2])]
         sprites[key] = cell
         name = _NAME.search(rest)
-        if name and key.startswith(("bl_", "tag_")):
-            names[name[1]] = key
+        if name:
+            if key.startswith(("bl_", "tag_")):
+                names[name[1]] = key
+            if key.startswith(("bl_", "tag_", "j_", "v_", "c_", "p_", "stake_")):
+                item_names[name[1]] = key
     for prefix, start in (("seal_", "shared_seals"), ("sticker_", "shared_stickers")):
         for m in _SPRITE.finditer(block(game_lua, start)):
             sprites[prefix + m[1]] = [m[2], int(m[3]), int(m[4])]
     for m in re.finditer(r"shared_sticker_(\w+)\s*=\s*Sprite\([^)]*ASSET_ATLAS\[[\"'](\w+)[\"']\]\s*,\s*"
                          r"\{\s*x\s*=\s*(\d+)\s*,\s*y\s*=\s*(\d+)\s*\}\s*\)", game_lua):
         sprites["sticker_" + m[1]] = [m[2], int(m[3]), int(m[4])]
-    return {"atlases": atlases, "sprites": sprites, "names": names}
+    return {"atlases": atlases, "sprites": sprites, "names": names, "item_names": item_names}
 
 
 class GameArt:
@@ -109,6 +113,7 @@ class GameArt:
         self.atlases = {k: v for k, v in self.atlases.items() if k in used}
         self.sprites = {k: s for k, s in layout["sprites"].items() if s[0] in self.atlases}
         self.names = layout["names"]
+        self.item_names = {n: k for n, k in layout["item_names"].items() if k in self.sprites}
         self.cache: dict[str, bytes] = {}
         if not self.sprites:
             raise ValueError("no sprites found in the game's definitions")
@@ -120,7 +125,8 @@ class GameArt:
             w, h = self.size(name)
             out[name] = {"url": f"/art/sheet/{name}.png", "w": w, "h": h, "px": px * SCALE, "py": py * SCALE,
                          "cols": max(1, w // (px * SCALE)), "rows": max(1, h // (py * SCALE)), "frames": frames}
-        return {"atlases": out, "sprites": self.sprites, "names": self.names, "font": "/art/font.ttf"}
+        return {"atlases": out, "sprites": self.sprites, "names": self.names, "item_names": self.item_names,
+                "font": "/art/font.ttf"}
 
     def sheet(self, name: str) -> bytes | None:
         if name not in self.atlases:
