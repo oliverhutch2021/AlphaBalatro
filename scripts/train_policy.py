@@ -101,8 +101,10 @@ CUT = "Too many moves"  # what ends a run cut short (the engine's tally::CUT)
 
 
 def shown(path) -> str:
-    """A path as reports show it: the home folder as ~ (reports are committed and the repo can be public)."""
+    """A path (or comma-separated paths) as reports show it: the home folder as ~ (reports may be committed)."""
     s, home = str(path), str(Path.home())
+    if "," in s:
+        return ",".join(shown(p.strip()) for p in s.split(","))
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
 
 
