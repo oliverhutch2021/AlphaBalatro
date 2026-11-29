@@ -824,17 +824,52 @@ def write_json(path: Path, obj) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- imitation
-def load_moves(folder: Path, max_runs: int | None):
+def load_moves(folder: Path | str, max_runs: int | None):
     import train_value as tv
 
-    if not (folder / "manifest.json").exists():
-        raise SystemExit(f"{folder} has no finished recording of the teacher's moves: run make teacher-moves first.")
-    data = tv.load_data(folder, max_runs)
-    if data.manifest.get("input") != "screen":
-        raise SystemExit(f"{folder} is not a recording of moves (baseline --record-moves).")
-    chunks = sorted(p.name[: -len("-ptr.npy")] for p in folder.glob("chunk-*-ptr.npy"))
-    mov = np.concatenate([np.load(folder / f"{c}-mov.npy") for c in chunks])[: data.rows]
+    raw = str(folder)
+    folders = [Path(p.strip()).expanduser() for p in raw.split(",") if p.strip()]
+    for f in folders:
+        if not (f / "manifest.json").exists():
+            raise SystemExit(f"{f} has no finished recording of the teacher's moves: run make teacher-moves first.")
+    data = tv.load_data(folders, max_runs)
+    if data.manifest.get("input") not in ("screen", "policy"):
+        raise SystemExit(f"{folders[0]} is not a recording of moves (baseline --record-moves or --record-policy).")
+    mov_parts = []
+    for k, f in enumerate(folders):
+        n_k = int((data.source == k).sum())
+        chunks = sorted(p.name[: -len("-ptr.npy")] for p in f.glob("chunk-*-ptr.npy"))
+        m_k = np.concatenate([np.load(f / f"{c}-mov.npy") for c in chunks])[:n_k]
+        mov_parts.append(m_k)
+    mov = np.concatenate(mov_parts, axis=0) if len(mov_parts) > 1 else mov_parts[0]
+    assert len(mov) == data.rows, f"moves ({len(mov)}) != rows ({data.rows})"
     return data, mov
+
+
+def match_candidate_slots(torch, model, x, kind, slot, cards):
+    """Map PLAY/DISCARD free-pick targets onto matching candidate slots (0..PLAY_CANDS-1 / 0..DISCARD_CANDS-1)
+    whenever `x` carries candidate tokens whose card bitmask matches `cards` exactly."""
+    out = slot
+    for k_id, group, n_cands, col, free_s in (
+        (PLAY, "cands", PLAY_CANDS, CAND_CARDS, FREE_SLOT),
+        (DISCARD, "dcands", DISCARD_CANDS, DCAND_CARDS, D_FREE),
+    ):
+        if k_id == DISCARD and not getattr(model, "discards", True):
+            continue
+        s, n, w = model.lay[group]
+        if x.shape[1] < s + n * w:
+            continue
+        is_k = (kind == k_id) & (out == free_s)
+        if not bool(is_k.any().item()):
+            continue
+        rows = x[:, s:s + n * w].reshape(x.shape[0], n, w)[:, :n_cands]
+        present = rows[..., 0] > 0.5
+        cand_cards = rows[..., col:col + MAX_HAND] > 0.5
+        eq = present & (cand_cards == cards[:, None, :]).all(-1)
+        any_eq = eq.any(1)
+        best_c = eq.long().argmax(1)
+        out = torch.where(is_k & any_eq, best_c, out)
+    return out
 
 
 def returns(lab: np.ndarray, gamma: float) -> np.ndarray:
@@ -863,7 +898,7 @@ def imitate(a) -> dict:
     t0 = time.time()
     torch.manual_seed(a.seed)
     device = device_of(torch, a.cpu)
-    data, mov = load_moves(Path(a.data).expanduser(), a.max_runs)
+    data, mov = load_moves(a.data, a.max_runs)
     keep = ~np.isin(mov[:, 0], NEVER)
     part = tv.split(data.lab[:, tv.RUN])
     train_rows = np.flatnonzero(keep & (part == 0))
@@ -872,69 +907,125 @@ def imitate(a) -> dict:
         raise SystemExit("Too few runs to keep some apart.")
     parts = to_parts(mov[:, 0], mov[:, 1])
     legal = ((mov[:, 2:3] >> np.arange(N_KINDS)[None, :]) & 1).astype(bool)
-    g = returns(data.lab, a.gamma)
-    b = tv.Batches(torch, data, device)
-    T = lambda v: torch.from_numpy(v).to(device)
+    won_np = data.lab[:, tv.WON].astype(np.float32)
+    depth_np = (np.maximum(data.lab[:, tv.END_STAGE] - data.lab[:, tv.STAGE], 0.0) * W_BLIND).astype(np.float32)
+    # Keep large sparse datasets in CPU RAM so VRAM stays dedicated to model weights and activations.
+    sparse_bytes = data.idx.nbytes + data.val.nbytes + data.ptr.nbytes
+    if device.type == "cuda" and sparse_bytes > 1_500_000_000:
+        b = tv.Batches(torch, data, torch.device("cpu"))
+        b.device = device
+    else:
+        b = tv.Batches(torch, data, device)
+    store_dev = b.store
+    T = lambda v: torch.from_numpy(v).to(store_dev)
     kind_t, slot_t, to_t = T(parts["kind"]), T(parts["slot"]), T(parts["to"])
-    cards_t, legal_t, g_t = T(parts["cards"]), T(legal), T(g)
-    model = build_model(torch, a.width, a.layers, a.heads, a.width * 3).to(device)
+    cards_t, legal_t = T(parts["cards"]), T(legal)
+    won_t, depth_t = T(won_np), T(depth_np)
+    discards = not getattr(a, "no_discard_cands", False)
+    effects = not getattr(a, "no_effects", False)
+    model = build_model(torch, a.width, a.layers, a.heads, a.width * 3,
+                        discards=discards, effects=effects).to(device)
     pp = Parts(torch, model)
+    micro = a.micro if getattr(a, "micro", 0) and a.micro < a.batch else a.batch
+    win_weight = float(getattr(a, "win_weight", 1.0))
+    if getattr(a, "compile", False) and device.type == "cuda":
+        t_c = time.time()
+        sample_x = b.x(torch.from_numpy(train_rows[:micro]).to(store_dev))
+        how = compile_encode(torch, model, device, sample_x, micro)
+        print(f"The network: {how} ({time.time() - t_c:.0f} s).", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     per_epoch = max(1, math.ceil(len(train_rows) / a.batch))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.epochs * per_epoch, pct_start=0.05)
     gen = torch.Generator().manual_seed(a.seed)
-    tr = torch.from_numpy(train_rows).to(device)
-    ju = torch.from_numpy(judge_rows[:a.judge_rows]).to(device)
-    print(f"Imitating {len(train_rows):,} teacher moves ({len(judge_rows):,} kept apart) on {device}; "
-          f"{sum(p.numel() for p in model.parameters()):,} weights.", flush=True)
+    tr = torch.from_numpy(train_rows).to(store_dev)
+    ju = torch.from_numpy(judge_rows[:a.judge_rows]).to(store_dev)
+    print(f"Imitating {len(train_rows):,} teacher moves ({len(judge_rows):,} kept apart, input={data.manifest.get('input')}) "
+          f"on {device}; {sum(p.numel() for p in model.parameters()):,} weights "
+          f"(batch={a.batch}, micro={micro}, win_w={win_weight:.2f}).", flush=True)
 
     def judge():
         model.eval()
         tot = n = right = right_kind = 0.0
+        play_n = play_c = disc_n = disc_c = 0.0
         with torch.no_grad():
-            for k in range(0, len(ju), a.batch):
-                rows = ju[k:k + a.batch]
+            for k in range(0, len(ju), micro):
+                rows = ju[k:k + micro]
                 x = b.x(rows)
+                leg = legal_t[rows].to(device)
+                ki = kind_t[rows].to(device)
+                si = slot_t[rows].to(device)
+                ti = to_t[rows].to(device)
+                ci = cards_t[rows].to(device)
+                si_m = match_candidate_slots(torch, model, x, ki, si, ci)
+                play_n += float((ki == PLAY).sum())
+                play_c += float(((ki == PLAY) & (si_m < FREE_SLOT)).sum())
+                disc_n += float((ki == DISCARD).sum())
+                disc_c += float(((ki == DISCARD) & (si_m < D_FREE)).sum())
                 with autocast(torch, device):
-                    lp, _, _ = pp.evaluate(x, legal_t[rows], kind_t[rows], slot_t[rows], to_t[rows], cards_t[rows])
-                    kind, slot, to, cards, _, _ = pp.act(x, legal_t[rows], greedy=True)
-                same = (kind == kind_t[rows]) & (slot == slot_t[rows]) & (to == to_t[rows]) \
-                    & (cards == cards_t[rows]).all(1)
+                    lp, _, _ = pp.evaluate(x, leg, ki, si_m, ti, ci)
+                    kind, slot, to, cards, _, _ = pp.act(x, leg, greedy=True)
+                same = (kind == ki) & (slot == si_m) & (to == ti) & (cards == ci).all(1)
                 tot += float(-lp.sum())
                 n += len(rows)
                 right += float(same.sum())
-                right_kind += float((kind == kind_t[rows]).sum())
+                right_kind += float((kind == ki).sum())
         model.train()
-        return tot / max(n, 1), right / max(n, 1), right_kind / max(n, 1)
+        pm = play_c / max(play_n, 1.0)
+        dm = disc_c / max(disc_n, 1.0)
+        return tot / max(n, 1), right / max(n, 1), right_kind / max(n, 1), pm, dm
 
     history = []
     best = (math.inf, None)
     step = 0
     for epoch in range(a.epochs):
-        perm = tr[torch.randperm(len(tr), generator=gen).to(device)]
+        t_ep = time.time()
+        perm = tr[torch.randperm(len(tr), generator=gen).to(store_dev)]
         run_loss = seen = 0.0
         for k in range(0, len(perm), a.batch):
-            rows = perm[k:k + a.batch]
-            x = b.x(rows)
-            with autocast(torch, device):
-                lp, _, v = pp.evaluate(x, legal_t[rows], kind_t[rows], slot_t[rows], to_t[rows], cards_t[rows])
-            # (A teacher move the network can't express, say a slot it doesn't see, would swamp the batch: capped.)
-            loss = -lp.clamp(min=-30).mean() + a.value_coef * ((v.sum(-1) - g_t[rows]) ** 2).mean()
+            batch_rows = perm[k:k + a.batch]
             opt.zero_grad(set_to_none=True)
-            loss.backward()
+            b_loss = 0.0
+            bn = len(batch_rows)
+            for c in range(0, bn, micro):
+                rows = batch_rows[c:c + micro]
+                w_chunk = len(rows) / bn
+                x = b.x(rows)
+                leg = legal_t[rows].to(device)
+                ki = kind_t[rows].to(device)
+                si = slot_t[rows].to(device)
+                ti = to_t[rows].to(device)
+                ci = cards_t[rows].to(device)
+                si_m = match_candidate_slots(torch, model, x, ki, si, ci)
+                wt = won_t[rows].to(device)
+                dt = depth_t[rows].to(device)
+                with autocast(torch, device):
+                    lp, _, v = pp.evaluate(x, leg, ki, si_m, ti, ci)
+                # (A teacher move the network can't express, say a slot it doesn't see, would swamp the batch: capped.)
+                if win_weight != 1.0:
+                    row_w = torch.where(wt > 0.5, torch.full_like(wt, win_weight), torch.ones_like(wt))
+                    p_loss = (-lp.clamp(min=-30) * row_w).sum() / row_w.sum().clamp(min=1.0)
+                else:
+                    p_loss = -lp.clamp(min=-30).mean()
+                v_loss = ((v[:, WIN] - wt) ** 2 + (v[:, DEPTH] - dt) ** 2).mean()
+                loss = p_loss + a.value_coef * v_loss
+                (loss * w_chunk).backward()
+                b_loss += float(loss.detach()) * w_chunk
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
             step += 1
-            run_loss += float(loss.detach()) * len(rows)
-            seen += len(rows)
+            run_loss += b_loss * bn
+            seen += bn
             if step % a.report_every == 0:
-                print(f"  step {step}: loss {run_loss / seen:.4f}", flush=True)
-        jl, acc, kacc = judge()
+                rate = seen / max(time.time() - t_ep, 1e-6)
+                print(f"  ep {epoch + 1} step {step}/{a.epochs * per_epoch}: loss {run_loss / seen:.4f} "
+                      f"({rate:,.0f} moves/s)", flush=True)
+        jl, acc, kacc, pm, dm = judge()
         history.append({"epoch": epoch + 1, "train_loss": round(run_loss / max(seen, 1), 5),
-                        "judge_nll": round(jl, 5), "same_move": round(acc, 4), "same_kind": round(kacc, 4)})
-        print(f"epoch {epoch + 1}: judged -log p {jl:.4f}, same move as the teacher {acc:.1%} "
-              f"(kind {kacc:.1%})", flush=True)
+                        "judge_nll": round(jl, 5), "same_move": round(acc, 4), "same_kind": round(kacc, 4),
+                        "play_cand_match": round(pm, 4), "discard_cand_match": round(dm, 4)})
+        print(f"epoch {epoch + 1}: judged -log p {jl:.4f}, same move {acc:.1%} (kind {kacc:.1%}), "
+              f"cand match play={pm:.1%}/disc={dm:.1%} ({time.time() - t_ep:.0f}s)", flush=True)
         if jl < best[0]:
             best = (jl, {k2: v2.detach().clone() for k2, v2 in model.state_dict().items()})
     model.load_state_dict(best[1])
@@ -2346,9 +2437,16 @@ def main() -> None:
     i.add_argument("--report")
     i.add_argument("--epochs", type=int, default=4)
     i.add_argument("--batch", type=int, default=1024)
+    i.add_argument("--micro", type=int, default=0,
+                   help="micro-batch chunk size for gradient accumulation (0: full --batch)")
     i.add_argument("--lr", type=float, default=5e-4)
     i.add_argument("--value-coef", type=float, default=0.5)
     i.add_argument("--gamma", type=float, default=0.999)
+    i.add_argument("--win-weight", type=float, default=1.0,
+                   help="policy loss weight multiplier for winning runs (default 1.0)")
+    i.add_argument("--compile", action="store_true", help="torch.compile the encoder for faster GPU imitation")
+    i.add_argument("--no-discard-cands", action="store_true")
+    i.add_argument("--no-effects", action="store_true")
     i.add_argument("--max-runs", type=int)
     i.add_argument("--judge-rows", type=int, default=100_000)
     i.add_argument("--report-every", type=int, default=500)

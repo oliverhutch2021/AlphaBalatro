@@ -124,3 +124,30 @@ def test_play_one_seed_matches_vecenv_parity():
     cfg = ps.SearchConfig(skips=False, shop_cap=tp.SHOP_CAP)
     rows = [ps.play_one_seed(torch, pp, e, s, cfg, 1.0, 0.25, use_search=False, seed_idx=i) for i, s in enumerate(seeds)]
     assert [r["stage"] for r in rows] == stages_vec
+
+
+def test_match_candidate_slots_maps_exact_plays_and_discards():
+    e = tp.engine()
+    if not hasattr(e.Game, "policy_obs"):
+        pytest.skip("installed _engine lacks Game.policy_obs")
+
+    torch = tp.need_torch()
+    torch.manual_seed(0)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
+    g = e.Game("CANDTEST", 1)
+    g.auto_step(False)
+    obs = np.asarray(g.policy_obs(g.position, True), dtype=np.float32)
+    x = torch.from_numpy(obs[None, :])
+    pp = tp.Parts(torch, model)
+    # Grab candidate 0's exact card bitmask for Play and Discard, then verify FREE_SLOT/D_FREE maps back to 0.
+    p_cards = pp.candidate_cards(x, torch.tensor([tp.PLAY]), torch.tensor([0]))
+    d_cards = pp.candidate_cards(x, torch.tensor([tp.DISCARD]), torch.tensor([0]))
+    assert bool(p_cards.any().item())
+    assert bool(d_cards.any().item())
+    x2 = x.repeat(3, 1)
+    kind = torch.tensor([tp.PLAY, tp.DISCARD, tp.PLAY])
+    slot = torch.tensor([tp.FREE_SLOT, tp.D_FREE, tp.FREE_SLOT])
+    unmatched = torch.zeros(1, tp.MAX_HAND, dtype=torch.bool)
+    cards = torch.cat([p_cards, d_cards, unmatched], dim=0)
+    mapped = tp.match_candidate_slots(torch, model, x2, kind, slot, cards)
+    assert mapped.tolist() == [0, 0, tp.FREE_SLOT]

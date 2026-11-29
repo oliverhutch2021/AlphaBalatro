@@ -95,7 +95,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bm_core::blinds::BlindKind;
 use bm_core::bots::greedy_move;
-use bm_core::env::{apply, legal_kinds, run_seed, MoveKind};
+use bm_core::env::{
+    apply, learner_kinds_for, legal_kinds, next_auto_move, observe_run, position, run_seed,
+    MoveKind, POLICY_OBS_LEN,
+};
 use bm_core::forks::{fork, Fork};
 use bm_core::joker_data::{JokerKind, N_JOKERS};
 use bm_core::learned::{self, le_bytes, npy_bytes, Rows};
@@ -276,8 +279,15 @@ fn play(
         recorded: RECORD.load(Ordering::Relaxed).then(Recorded::default),
         ..RunSummary::default()
     };
-    let mut input = Vec::with_capacity(VALUE_LEN);
-    let moves = RECORD_MODE.load(Ordering::Relaxed) == 2;
+    let rec_mode = RECORD_MODE.load(Ordering::Relaxed);
+    let moves = rec_mode == 2;
+    let policy_moves = rec_mode == 3;
+    let mut input = Vec::with_capacity(if policy_moves {
+        POLICY_OBS_LEN
+    } else {
+        VALUE_LEN
+    });
+    let mut high = 0i32;
     let endless = ENDLESS.load(Ordering::Relaxed);
     // `--endless`: the run at its win and what the summary had counted by then (the reports count up to the win).
     let mut at_win: Option<(Run, WinCounts)> = None;
@@ -429,8 +439,11 @@ fn play(
             }
         }
         prev_phase = run.phase;
+        high = high.max(position(&run));
         let keep_this = match s.recorded.as_mut() {
-            Some(r) if at_win.is_none() && (moves || learned::values_here(&run)) => {
+            Some(r)
+                if at_win.is_none() && !policy_moves && (moves || learned::values_here(&run)) =>
+            {
                 if moves {
                     encode(&screen(&run), &mut input);
                 } else {
@@ -523,6 +536,26 @@ fn play(
                 .fold(0i64, |m, (i, &ok)| m | (i64::from(ok) << i));
             if let Some(r) = s.recorded.as_mut() {
                 r.moves.push([k as i64, a as i64, legal]);
+            }
+        } else if policy_moves && at_win.is_none() && next_auto_move(&run, false).is_none() {
+            let lk = learner_kinds_for(&run, true, false);
+            if lk[k as usize] {
+                if let Some(r) = s.recorded.as_mut() {
+                    input.clear();
+                    observe_run(&run, high, true, &mut input);
+                    r.rows.push(&input);
+                    r.at.push([
+                        step as f32,
+                        phase_code(run.phase),
+                        run.ante as f32,
+                        stage_now(&run),
+                    ]);
+                    let legal = lk
+                        .iter()
+                        .enumerate()
+                        .fold(0i64, |m, (i, &ok)| m | (i64::from(ok) << i));
+                    r.moves.push([k as i64, a as i64, legal]);
+                }
             }
         }
         match k {
@@ -1833,7 +1866,7 @@ impl Recorder {
         }
         if self.forks {
             // Forked options' positions: no moves to keep.
-        } else if RECORD_MODE.load(Ordering::Relaxed) == 2 {
+        } else if matches!(RECORD_MODE.load(Ordering::Relaxed), 2 | 3) {
             assert_eq!(mov.len(), 3 * n, "a move for every recorded position");
             files.push((
                 "mov.npy",
@@ -1915,17 +1948,18 @@ impl Recorder {
             return;
         }
         let labels: Vec<String> = LABELS.iter().map(|l| esc(l)).collect();
-        let (input, inputs) = if RECORD_MODE.load(Ordering::Relaxed) == 2 {
-            ("screen", OBS_LEN)
-        } else {
-            ("value", VALUE_LEN)
+        let rec_mode = RECORD_MODE.load(Ordering::Relaxed);
+        let (input, inputs) = match rec_mode {
+            2 => ("screen", OBS_LEN),
+            3 => ("policy", POLICY_OBS_LEN),
+            _ => ("value", VALUE_LEN),
         };
-        let moves_kept = RECORD_MODE.load(Ordering::Relaxed) == 1;
+        let moves_kept = rec_mode == 1;
         // The input layouts the rows hold (`VALUE_LAYOUTS`: each one's floats start the next one's), so the trainer
-        // can read them as an older layout too. The screen's encoding is the same in every layout.
+        // can read them as an older layout too. Screen/policy recordings hold their own fixed input length.
         let layouts: Vec<String> = VALUE_LAYOUTS
             .iter()
-            .map(|&(v, n)| format!("[{v}, {}]", if input == "screen" { OBS_LEN } else { n }))
+            .map(|&(v, n)| format!("[{v}, {}]", if input == "value" { n } else { inputs }))
             .collect();
         let text = format!(
             "{{\n \"format\": 1,\n \"input\": \"{input}\",\n \"input_version\": {VALUE_INPUT_VERSION},\n \
@@ -2664,9 +2698,14 @@ fn main() {
     // `--offsets-into DIR`: DIR's runs played again by their moves, for their positions' offsets alone.
     let offsets_into = opt("--offsets-into");
     if offsets_into.is_some()
-        && [opt("--replay"), opt("--record"), opt("--record-moves")]
-            .iter()
-            .any(Option::is_some)
+        && [
+            opt("--replay"),
+            opt("--record"),
+            opt("--record-moves"),
+            opt("--record-policy"),
+        ]
+        .iter()
+        .any(Option::is_some)
     {
         panic!("--offsets-into DIR plays DIR's runs again and writes beside them: no --replay or --record with it");
     }
@@ -2938,12 +2977,18 @@ fn main() {
     let endless_marks: Option<Mutex<Vec<u8>>> = (target <= 50_000
         && ENDLESS.load(Ordering::Relaxed))
     .then(|| Mutex::new(vec![b'?'; target as usize]));
-    let (record_dir, mode) = match (opt("--record"), opt("--record-moves"), &offsets_into) {
-        (Some(d), None, None) => (Some(d), 1),
-        (None, Some(d), None) => (Some(d), 2),
-        (None, None, Some(d)) => (Some(d.clone()), 1),
-        (None, None, None) => (None, 0),
-        _ => panic!("--record or --record-moves, not both"),
+    let (record_dir, mode) = match (
+        opt("--record"),
+        opt("--record-moves"),
+        opt("--record-policy"),
+        &offsets_into,
+    ) {
+        (Some(d), None, None, None) => (Some(d), 1),
+        (None, Some(d), None, None) => (Some(d), 2),
+        (None, None, Some(d), None) => (Some(d), 3),
+        (None, None, None, Some(d)) => (Some(d.clone()), 1),
+        (None, None, None, None) => (None, 0),
+        _ => panic!("--record, --record-moves, or --record-policy, not more than one"),
     };
     assert!(
         !OFFSETS.load(Ordering::Relaxed) || mode == 1,
@@ -3018,7 +3063,10 @@ fn main() {
                                     || s.moves != r.moves.len() as u64
                                     || s.won != r.won
                                     || s.stage != r.end_stage
-                                    || s.recorded.as_ref().is_some_and(|rec| rec.at.len() != r.rows)
+                                    || (RECORD_MODE.load(Ordering::Relaxed) == 1
+                                        && s.recorded
+                                            .as_ref()
+                                            .is_some_and(|rec| rec.at.len() != r.rows))
                                 {
                                     other_way = true;
                                     diverged.lock().unwrap().push((i, format!(
