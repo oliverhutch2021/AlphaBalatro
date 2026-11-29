@@ -1944,7 +1944,7 @@ def ppo(a) -> dict:
     value_params = list(model.value_head.parameters())
     value_ids = {id(q) for q in value_params}
     policy_params = [q for q in model.parameters() if id(q) not in value_ids]
-    state.setdefault("beta", 1.0)
+    state.setdefault("beta", float(getattr(a, "init_beta", 1.0)))
     last_eval = state.get("last_eval")
     # The potential: each run's high-water mark of position and its last potential (lab #38).
     high = np.zeros(N, np.int64)
@@ -2487,6 +2487,8 @@ def main() -> None:
     p.add_argument("--max-grad", type=float, default=0.5)
     p.add_argument("--save-minutes", type=float, default=10.0)
     p.add_argument("--value-warmup", type=int, default=20, help="updates that train only the value, from --init")
+    p.add_argument("--init-beta", type=float, default=1.0,
+                   help="initial depth-head weight beta when starting a fresh or warm-started PPO run (default 1.0)")
     p.add_argument("--judge-runs", type=int, default=2000, help="runs the best network and collapses are judged on")
     p.add_argument("--rollback-drop", type=float, default=1.0,
                    help="a fall in final ante below the best that counts as a collapse (back to the best network)")
