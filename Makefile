@@ -157,11 +157,11 @@ cloud-w256:  ## Rented 24GB+ GPU scale-up: 256-wide 6-layer transformer, 3,000 u
 cloud-w384:  ## Rented 40GB+ GPU scale-up: 384-wide 6-layer transformer, 4,000 updates (~2.1B moves), annealed Ante 3-7 snapshots (0.20 -> 0.05), eval every 200 updates
 	$(PY) scripts/train_policy.py ppo --dir models/policy/cloud-w384 --width 384 --layers 6 --heads 8 --max-updates 4000 --hours 96 --eval-every 200 --report results/policy/cloud-w384.json --snapshot-prob 0.20 --snapshot-prob-end 0.05 --snapshot-min-ante 3 --snapshot-max-ante 7 --micro $(or $(MICRO),1024)
 
-diagnose-policy:  ## Policy post-mortem: paired eval diff + strategy health + Round-vs-Shop bottleneck decomposition (MODEL=models/policy/smoke-5/eval-000600.pt)
-	$(PY) scripts/diagnose_policy.py $(if $(MODEL),--model $(MODEL),--model models/policy/smoke-5/eval-000600.pt) $(if $(BASE),--compare $(BASE),) $(if $(RUNS),--runs $(RUNS),)
+diagnose-policy:  ## Policy post-mortem: paired eval diff + strategy health + Round-vs-Shop bottleneck decomposition (MODEL=models/policy/smoke-6/eval-000600.pt)
+	$(PY) scripts/diagnose_policy.py $(if $(MODEL),--model $(MODEL),--model models/policy/smoke-6/eval-000600.pt) $(if $(BASE),--compare $(BASE),) $(if $(RUNS),--runs $(RUNS),)
 
-policy-search:  ## Fair-play policy-guided lookahead search benchmark on a trained policy checkpoint (MODEL=... RUNS=200)
-	$(PY) scripts/policy_search.py $(if $(MODEL),--model $(MODEL),--model models/policy/smoke-5/eval-000600.pt) $(if $(RUNS),--runs $(RUNS),)
+policy-search:  ## Fair-play policy-guided lookahead search benchmark on a trained policy checkpoint (MODEL=... RUNS=100)
+	$(PY) scripts/policy_search.py $(if $(MODEL),--model $(MODEL),--model models/policy/smoke-6/eval-000600.pt) $(if $(RUNS),--runs $(RUNS),)
 
 smoke-learner-5:  ## The fifth smoke run (lab #38): smoke-3's recipe (discard candidates shown) with the brake fix (dual clip, clamped KL), 600 updates, in models/policy/smoke-5; resumable
 	$(PY) scripts/train_policy.py ppo --dir models/policy/smoke-5 --max-updates 600 --hours 96 --report results/policy/smoke-5.json

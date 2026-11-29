@@ -35,7 +35,6 @@ sys.path.insert(0, str(SCRIPTS))
 import compare_runs
 import train_policy as tp
 
-
 U64_MASK = 0xFFFFFFFFFFFFFFFF
 
 
@@ -54,9 +53,10 @@ class SearchConfig:
     conf_thresh: float = 0.85
     phases: str = "all"  # all | shop | shop+pack | round | boss
     prior_weight: float = 0.08
-    depth_weight: float = 1.0
-    skips: bool = True
-    shop_cap: int = 40
+    depth_weight: float | None = None  # None -> use checkpoint's beta (or 0.5 fallback)
+    skips: bool = False
+    shop_cap: int = tp.SHOP_CAP
+    gamma_blind: float = tp.GAMMA_BLIND
 
 
 def _phase_matches_from_legal(leg: np.ndarray, mode: str, game=None) -> bool:
@@ -79,6 +79,35 @@ def _phase_matches_from_legal(leg: np.ndarray, mode: str, game=None) -> bool:
             return (game.view().get("blinds") or {}).get("boss", {}).get("status") == "CURRENT"
         return False
     return True
+
+
+def _game_progress(game, in_round_hint: bool = False) -> float:
+    """Match `bm_core::env::progress`: chips / blind_score in Round or GameOver (loss), 0 elsewhere."""
+    if not in_round_hint and not game.over:
+        return 0.0
+    v = game.view()
+    if v.get("won"):
+        return 0.0
+    st = v.get("state")
+    if st not in ("SELECTING_HAND", "GAME_OVER"):
+        return 0.0
+    target = float(v.get("blind_score") or 0.0)
+    if target <= 0.0:
+        return 0.0
+    chips = float(v.get("chips") or 0.0)
+    return max(0.0, min(1.0, chips / target))
+
+
+def _phi(high: int, progress: float) -> float:
+    return tp.W_BLIND * high + tp.W_SCORE * progress
+
+
+def _copy_guard(guard: tp.Guard) -> tp.Guard:
+    g = tp.Guard(1, skips=guard.skips, shop_cap=guard.shop_cap)
+    g.free[:] = guard.free
+    g.blocked[:] = guard.blocked
+    g.shop_moves[:] = guard.shop_moves
+    return g
 
 
 def _extract_top_k_moves(torch, pp: tp.Parts, x_1, legal_1, k: int) -> tuple[list[tuple[int, int, float]], float]:
@@ -176,74 +205,128 @@ def _extract_top_k_moves(torch, pp: tp.Parts, x_1, legal_1, k: int) -> tuple[lis
 def _combined_value(torch, model, x_batch, sig_win: float, sig_depth: float, depth_weight: float) -> np.ndarray:
     """Calibrated scalar state value from PPO's dual value head:
        V(s) = sig_win * V_win(s) + depth_weight * sig_depth * V_depth(s)."""
-    with torch.no_grad():
+    with torch.no_grad(), tp.autocast(torch, x_batch.device):
         _, _, cls = model.encode(x_batch)
         v = model.value(cls).float().cpu().numpy()
     return v[:, tp.WIN] * sig_win + depth_weight * v[:, tp.DEPTH] * sig_depth
 
 
-def _legal_for_game(game, skips: bool, shop_moves: int, shop_cap: int,
-                    refused_kinds: set[int]) -> np.ndarray:
-    leg = np.array(game.learner_kinds(True, skips), dtype=bool)
-    if shop_moves >= shop_cap and leg[tp.LEAVE_SHOP]:
-        leg[:] = False
-        leg[tp.LEAVE_SHOP] = True
-    for rk in refused_kinds:
-        if 0 <= rk < len(leg):
-            leg[rk] = False
-    if not leg.any():
-        leg = np.array(game.learner_kinds(True, skips), dtype=bool)
-    return leg
+def _masked_legal(game, guard: tp.Guard, skips: bool) -> np.ndarray:
+    raw = np.asarray(game.learner_kinds(True, skips), dtype=bool)[None, :]
+    return guard.mask(raw)[0]
+
+
+def _step_env_parity(game, ki: int, ai: int, obs_before: np.ndarray, screen_len: int,
+                     high: int, discards: bool, skips: bool, in_round_before: bool) -> tuple[bool, bool, bool, int, float]:
+    """Apply `(ki, ai)` matching `bm_core::env::Env::step` with `auto=True`:
+    refuses invalid moves AND no-op moves that leave the screen encoding unchanged.
+
+    Returns `(refused, cleared, won, high_after, progress_after)`.
+    """
+    applied = bool(game.step(ki, ai))
+    refused = not applied
+    if applied and ki in tp.FREE:
+        # Match Env::step's screen-unchanged no-op check (only reorder/sort moves can succeed without changing state).
+        obs_check = np.asarray(game.policy_obs(high, discards), dtype=np.float32)
+        if np.array_equal(obs_check[:screen_len], obs_before[:screen_len]):
+            refused = True
+    over = bool(game.over)
+    won = bool(game.view().get("won")) if over else False
+    pos_after = int(game.position)
+    high_after = max(high, pos_after)
+    # Match Env::step: cleared = in_round && (won || phase == RoundEval)
+    # After a round-ending Play, phase is RoundEval (where CashOut is legal) or won.
+    cleared = False
+    if in_round_before and not refused:
+        if won:
+            cleared = True
+        elif not over:
+            leg_now = game.learner_kinds(False, skips)
+            cleared = bool(leg_now[tp.CASH_OUT])
+    prog_after = _game_progress(game, in_round_hint=in_round_before and not cleared and not over)
+    if not over:
+        game.auto_step(skips)
+        high_after = max(high_after, int(game.position))
+    return refused, cleared, won, high_after, prog_after
 
 
 def choose_move_search(torch, pp: tp.Parts, game, high: int, cfg: SearchConfig,
                        sig_win: float, sig_depth: float, salt_base: int,
-                       shop_moves: int, refused_kinds: set[int]) -> tuple[int, int, bool]:
+                       shop_moves: int = 0, refused_kinds: set[int] | None = None,
+                       guard: tp.Guard | None = None, obs_root: np.ndarray | None = None,
+                       screen_len: int | None = None) -> tuple[int, int, bool]:
     """Choose one move for `game`, triggering fair-copy policy-guided search when uncertain.
 
     Returns `(kind, arg, searched)`.
     """
     dev = next(pp.m.parameters()).device
     discards = getattr(pp.m, "discards", True)
-    obs = np.asarray(game.policy_obs(high, discards), dtype=np.float32)
-    leg = _legal_for_game(game, cfg.skips, shop_moves, cfg.shop_cap, refused_kinds)
+    s_len = int(screen_len if screen_len is not None else tp.engine().SCREEN_LEN)
+    d_weight = 0.5 if cfg.depth_weight is None else float(cfg.depth_weight)
+
+    if guard is None:
+        guard = tp.Guard(1, skips=cfg.skips, shop_cap=cfg.shop_cap)
+        guard.shop_moves[0] = shop_moves
+        for rk in (refused_kinds or ()):
+            if 0 <= rk < tp.N_KINDS:
+                guard.blocked[0, rk] = True
+
+    obs = obs_root if obs_root is not None else np.asarray(game.policy_obs(high, discards), dtype=np.float32)
+    leg = _masked_legal(game, guard, cfg.skips)
     x_1 = torch.from_numpy(obs[None, :]).to(dev)
     legal_1 = torch.from_numpy(leg[None, :]).to(dev)
 
-    cands, p1 = _extract_top_k_moves(torch, pp, x_1, legal_1, cfg.top_k)
-    if len(cands) <= 1 or p1 >= cfg.conf_thresh or cfg.copies <= 0:
+    # Fast path: skip candidate enumeration entirely on phases excluded from search (or when copies <= 0).
+    if cfg.copies <= 0 or not _phase_matches_from_legal(leg, cfg.phases, game):
+        with torch.no_grad(), tp.autocast(torch, dev):
+            kind, slot, to, cards, _, _ = pp.act(x_1, legal_1, greedy=True)
+        ki = int(kind[0].item())
+        ai = int(tp.to_moves(kind.cpu().numpy(), slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy())[0])
+        return ki, ai, False
+
+    with tp.autocast(torch, dev):
+        cands, p1 = _extract_top_k_moves(torch, pp, x_1, legal_1, cfg.top_k)
+    if len(cands) <= 1 or p1 >= cfg.conf_thresh:
         return cands[0][0], cands[0][1], False
 
-    if not _phase_matches_from_legal(leg, cfg.phases, game):
-        return cands[0][0], cands[0][1], False
+    in_round_root = bool(leg[tp.PLAY] or leg[tp.DISCARD])
+    phi_root = _phi(high, _game_progress(game, in_round_hint=in_round_root))
+    leg_root_row = leg[None, :]
 
-    in_shop_root = bool(leg[tp.LEAVE_SHOP])
-    # Build K * M fair-copied branches (100% fair play: hidden deck/RNG resampled on every copy)
-    branches = []  # (cand_idx, game_copy, b_high, b_shop_moves, terminal_val | None)
+    # Branch record: [cand_idx, game_copy, guard_copy, high, phi, r_acc, gamma_acc, done]
+    branches: list[list] = []
     valid_cands = []
     for ci, (ki, arg_i, prob) in enumerate(cands):
-        # Quick feasibility check on one fair copy first so refused moves are dropped cleanly
+        # Quick feasibility check on one fair copy first so refused/no-op moves are dropped cleanly
         probe = game.fair_copy(_mix_salt(salt_base, ci + 1, 0))
-        if not probe.step(ki, arg_i):
+        refused, cleared, won, b_high, b_prog = _step_env_parity(
+            probe, ki, arg_i, obs, s_len, high, discards, cfg.skips, in_round_root,
+        )
+        if refused:
             continue
         valid_cands.append((ci, ki, arg_i, prob))
-        probe.auto_step(cfg.skips)
-        b_high = max(high, probe.position)
-        b_sm = shop_moves + 1 if in_shop_root else 0
-        term = _terminal_value(probe, sig_win, sig_depth, cfg.depth_weight)
-        branches.append([len(valid_cands) - 1, probe, b_high, b_sm, term])
-        for m_i in range(1, cfg.copies):
-            g_c = game.fair_copy(_mix_salt(salt_base, ci + 1, m_i))
-            if not g_c.step(ki, arg_i):
-                continue
-            g_c.auto_step(cfg.skips)
-            branches.append([
-                len(valid_cands) - 1,
-                g_c,
-                max(high, g_c.position),
-                b_sm,
-                _terminal_value(g_c, sig_win, sig_depth, cfg.depth_weight),
-            ])
+        cand_slot = len(valid_cands) - 1
+        for m_i in range(cfg.copies):
+            if m_i == 0:
+                g_c = probe
+                ref_m, clr_m, won_m, h_m, prog_m = refused, cleared, won, b_high, b_prog
+            else:
+                g_c = game.fair_copy(_mix_salt(salt_base, ci + 1, m_i))
+                ref_m, clr_m, won_m, h_m, prog_m = _step_env_parity(
+                    g_c, ki, arg_i, obs, s_len, high, discards, cfg.skips, in_round_root,
+                )
+                if ref_m:
+                    continue
+            done_m = bool(g_c.over)
+            g_step = cfg.gamma_blind if (clr_m or done_m) else 1.0
+            phi_m = _phi(h_m, prog_m)
+            r_win = tp.WIN_REWARD if won_m else 0.0
+            r_depth = g_step * phi_m - phi_root
+            r_acc = r_win + d_weight * r_depth
+            bg = _copy_guard(guard)
+            bg.after(np.array([ki], dtype=np.int64), np.array([False]), np.array([done_m]))
+            bg.count_shop(leg_root_row, np.array([done_m]))
+            branches.append([cand_slot, g_c, bg, h_m, phi_m, r_acc, g_step, done_m])
 
     if not valid_cands:
         return cands[0][0], cands[0][1], False
@@ -253,46 +336,55 @@ def choose_move_search(torch, pp: tp.Parts, game, high: int, cfg: SearchConfig,
 
     # Batched greedy policy rollouts for `cfg.depth` additional plies across all live branches
     for _ply in range(cfg.depth):
-        live = [b for b in branches if b[4] is None]
+        live = [b for b in branches if not b[7]]
         if not live:
             break
-        obs_b = np.stack([np.asarray(b[1].policy_obs(b[2], discards), dtype=np.float32) for b in live], axis=0)
-        leg_b = np.stack([_legal_for_game(b[1], cfg.skips, b[3], cfg.shop_cap, set()) for b in live], axis=0)
+        obs_list = [np.asarray(b[1].policy_obs(b[3], discards), dtype=np.float32) for b in live]
+        obs_b = np.stack(obs_list, axis=0)
+        leg_b = np.stack([_masked_legal(b[1], b[2], cfg.skips) for b in live], axis=0)
         xb = torch.from_numpy(obs_b).to(dev)
         lb = torch.from_numpy(leg_b).to(dev)
-        with torch.no_grad():
+        with torch.no_grad(), tp.autocast(torch, dev):
             kind_t, slot_t, to_t, cards_t, _, _ = pp.act(xb, lb, greedy=True)
         k_np = kind_t.cpu().numpy()
         a_np = tp.to_moves(k_np, slot_t.cpu().numpy(), to_t.cpu().numpy(), cards_t.cpu().numpy())
         for bi, (b, ki, ai) in enumerate(zip(live, k_np, a_np)):
             g_c = b[1]
-            in_shop = bool(leg_b[bi, tp.LEAVE_SHOP])
-            if not g_c.step(int(ki), int(ai)):
-                # Fallback if greedy rollout move refused: leave shop or terminate branch valuation here
-                if in_shop and g_c.step(tp.LEAVE_SHOP, 0):
-                    g_c.auto_step(cfg.skips)
-                else:
-                    continue
-            else:
-                g_c.auto_step(cfg.skips)
-            b[2] = max(b[2], g_c.position)
-            b[3] = b[3] + 1 if in_shop else 0
-            b[4] = _terminal_value(g_c, sig_win, sig_depth, cfg.depth_weight)
+            bg = b[2]
+            in_round = bool(leg_b[bi, tp.PLAY] or leg_b[bi, tp.DISCARD])
+            ref_m, clr_m, won_m, h_m, prog_m = _step_env_parity(
+                g_c, int(ki), int(ai), obs_list[bi], s_len, b[3], discards, cfg.skips, in_round,
+            )
+            if ref_m:
+                bg.after(np.array([int(ki)], dtype=np.int64), np.array([True]), np.array([False]))
+                continue
+            done_m = bool(g_c.over)
+            g_step = cfg.gamma_blind if (clr_m or done_m) else 1.0
+            phi_m = _phi(h_m, prog_m)
+            r_win = tp.WIN_REWARD if won_m else 0.0
+            r_depth = g_step * phi_m - b[4]
+            b[5] += b[6] * (r_win + d_weight * r_depth)
+            b[6] *= g_step
+            b[3] = h_m
+            b[4] = phi_m
+            b[7] = done_m
+            bg.after(np.array([int(ki)], dtype=np.int64), np.array([False]), np.array([done_m]))
+            bg.count_shop(leg_b[bi:bi + 1], np.array([done_m]))
 
-    # Evaluate all remaining live leaves in ONE batched forward pass
-    live = [b for b in branches if b[4] is None]
+    # Evaluate all remaining live leaves in ONE batched forward pass and add discounted Bellman bootstrap
+    live = [b for b in branches if not b[7]]
     if live:
-        obs_b = np.stack([np.asarray(b[1].policy_obs(b[2], discards), dtype=np.float32) for b in live], axis=0)
-        vals = _combined_value(torch, pp.m, torch.from_numpy(obs_b).to(dev), sig_win, sig_depth, cfg.depth_weight)
+        obs_b = np.stack([np.asarray(b[1].policy_obs(b[3], discards), dtype=np.float32) for b in live], axis=0)
+        vals = _combined_value(torch, pp.m, torch.from_numpy(obs_b).to(dev), sig_win, sig_depth, d_weight)
         for b, val in zip(live, vals):
-            b[4] = float(val)
+            b[5] += b[6] * float(val)
 
     # Aggregate mean fair-copy Q-value per candidate + small policy prior regularizer
     sums = [0.0] * len(valid_cands)
     cnts = [0] * len(valid_cands)
-    for ci, _, _, _, val in branches:
-        sums[ci] += float(val)
-        cnts[ci] += 1
+    for b in branches:
+        sums[b[0]] += float(b[5])
+        cnts[b[0]] += 1
 
     best_score = -1e18
     best_move = (valid_cands[0][1], valid_cands[0][2])
@@ -305,44 +397,35 @@ def choose_move_search(torch, pp: tp.Parts, game, high: int, cfg: SearchConfig,
     return best_move[0], best_move[1], True
 
 
-def _terminal_value(game, sig_win: float, sig_depth: float, depth_weight: float) -> float | None:
-    if not game.over:
-        return None
-    v = game.view()
-    won = bool(v.get("won"))
-    if won:
-        return tp.WIN_REWARD + depth_weight * (tp.W_BLIND * 24.0)
-    # Loss: 0 win reward, depth return is 0 future blinds from here
-    return 0.0
-
-
 def play_one_seed(torch, pp: tp.Parts, e, seed: str, cfg: SearchConfig,
                   sig_win: float, sig_depth: float, use_search: bool, seed_idx: int) -> dict:
     """Play a single seed to completion with either zero-search PPO or fair-copy policy-guided search."""
     game = e.Game(seed, 1)
     game.auto_step(cfg.skips)
-    high = game.position
+    high = int(game.position)
     moves = 0
     searched = 0
-    shop_moves = 0
-    refused_kinds: set[int] = set()
+    blinds = 0
     discards = getattr(pp.m, "discards", True)
     dev = next(pp.m.parameters()).device
+    s_len = int(e.SCREEN_LEN)
+    guard = tp.Guard(1, skips=cfg.skips, shop_cap=cfg.shop_cap)
 
     while not game.over and moves < tp.MAX_MOVES:
-        in_shop_now = bool(game.learner_kinds(True, cfg.skips)[tp.LEAVE_SHOP])
+        obs = np.asarray(game.policy_obs(high, discards), dtype=np.float32)
+        leg = _masked_legal(game, guard, cfg.skips)
+        in_round = bool(leg[tp.PLAY] or leg[tp.DISCARD])
+
         if use_search:
             ki, ai, did_search = choose_move_search(
                 torch, pp, game, high, cfg, sig_win, sig_depth,
                 salt_base=_mix_salt(seed_idx + 1, moves),
-                shop_moves=shop_moves, refused_kinds=refused_kinds,
+                guard=guard, obs_root=obs, screen_len=s_len,
             )
             if did_search:
                 searched += 1
         else:
-            obs = np.asarray(game.policy_obs(high, discards), dtype=np.float32)
-            leg = _legal_for_game(game, cfg.skips, shop_moves, cfg.shop_cap, refused_kinds)
-            with torch.no_grad():
+            with torch.no_grad(), tp.autocast(torch, dev):
                 kind, slot, to, cards, _, _ = pp.act(
                     torch.from_numpy(obs[None, :]).to(dev),
                     torch.from_numpy(leg[None, :]).to(dev),
@@ -351,27 +434,24 @@ def play_one_seed(torch, pp: tp.Parts, e, seed: str, cfg: SearchConfig,
             ki = int(kind[0].item())
             ai = int(tp.to_moves(kind.cpu().numpy(), slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy())[0])
 
-        ok = game.step(ki, ai)
+        refused, cleared, _won, high, _prog = _step_env_parity(
+            game, ki, ai, obs, s_len, high, discards, cfg.skips, in_round,
+        )
         moves += 1
-        if ok:
-            refused_kinds.clear()
-            game.auto_step(cfg.skips)
-            high = max(high, game.position)
-            shop_moves = shop_moves + 1 if in_shop_now else 0
-        else:
-            refused_kinds.add(ki)
-            if len(refused_kinds) >= 6:
-                break
+        blinds += int(cleared)
+        ended = bool(game.over)
+        guard.after(np.array([ki], dtype=np.int64), np.array([refused]), np.array([ended]))
+        guard.count_shop(leg[None, :], np.array([ended]))
 
     v = game.view()
     won = bool(v.get("won"))
     ante = 9 if won else min(max(int(v.get("ante", 1)), 1), 8)
-    pos = 24 if won else min(max(int(game.position), 0), 23)
+    stage = 24 if won else tp.ended_stage(blinds, ante)
     return {
         "seed": seed,
         "won": won,
         "ante": ante,
-        "stage": chr(65 + pos),
+        "stage": chr(65 + stage),
         "moves": moves,
         "searched": searched,
     }
@@ -412,10 +492,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--phases", choices=("all", "shop", "shop+pack", "round", "boss"), default="shop+pack",
                     help="which phases trigger lookahead search (default shop+pack)")
     ap.add_argument("--prior-weight", type=float, default=0.08, help="policy log-prob tie-breaker weight")
-    ap.add_argument("--depth-weight", type=float, default=1.0, help="weight on depth value head relative to win head")
+    ap.add_argument("--depth-weight", type=float, default=None,
+                    help="weight on depth value head relative to win head (default: checkpoint beta)")
     ap.add_argument("--benchmark", action="store_true", help="also run zero-search PPO on identical seeds for A/B diff")
     ap.add_argument("--exam", action="store_true", help="use EXAM_BASE seeds instead of EVAL_BASE")
-    ap.add_argument("--no-skips", action="store_true")
+    ap.add_argument("--skips", action="store_true", help="allow SkipBlind (off by default to match PPO training)")
+    ap.add_argument("--shop-cap", type=int, default=tp.SHOP_CAP)
     ap.add_argument("--cpu", action="store_true", help="force CPU inference (safe while GPU is training)")
     ap.add_argument("--torch-threads", type=int, default=4, help="PyTorch CPU intra-op threads (default 4)")
     ap.add_argument("--out", type=Path, default=None, help="optional JSON output path")
@@ -434,24 +516,26 @@ def main(argv: list[str] | None = None) -> int:
     model, ck = tp.load_model(torch, a.model, device)
     model.eval()
     pp = tp.Parts(torch, model, value_detached=True)
-    spread_state = (ck.get("state") or {}).get("spread")
+    ck_state = ck.get("state") or {}
+    spread_state = ck_state.get("spread")
     spread = tp.Spread(state=spread_state)
     sig_win, sig_depth = spread.sigma()
     # When a checkpoint has no spread saved (older eval.pt), fall back to standard return scale (WIN=1.0, DEPTH=0.25)
     if spread_state is None:
         sig_win, sig_depth = 1.0, 0.25
+    depth_weight = float(a.depth_weight) if a.depth_weight is not None else float(ck_state.get("beta", 0.5))
 
     cfg = SearchConfig(
         top_k=a.top_k, copies=a.copies, depth=a.depth, conf_thresh=a.conf_thresh,
-        phases=a.phases, prior_weight=a.prior_weight, depth_weight=a.depth_weight,
-        skips=not a.no_skips,
+        phases=a.phases, prior_weight=a.prior_weight, depth_weight=depth_weight,
+        skips=bool(a.skips), shop_cap=a.shop_cap,
     )
     base = tp.EXAM_BASE if a.exam else tp.EVAL_BASE
     seeds = tp.eval_seeds(e, base, a.runs)
 
     print(f"Policy-Guided Fair-Copy Search | model={a.model} | runs={a.runs} | "
-          f"K={cfg.top_k}, M={cfg.copies}, D={cfg.depth}, conf<{cfg.conf_thresh}, phases={cfg.phases} | "
-          f"sigma=({sig_win:.3f}, {sig_depth:.3f})", flush=True)
+          f"K={cfg.top_k}, M={cfg.copies}, D={cfg.depth}, conf<{cfg.conf_thresh}, phases={cfg.phases}, "
+          f"depth_w={depth_weight:.3f}, skips={cfg.skips} | sigma=({sig_win:.3f}, {sig_depth:.3f})", flush=True)
 
     t0 = time.time()
     search_rows = []
@@ -475,16 +559,32 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.benchmark:
         t1 = time.time()
-        base_rows = [
-            play_one_seed(torch, pp, e, s, cfg, sig_win, sig_depth, use_search=False, seed_idx=i)
-            for i, s in enumerate(seeds)
-        ]
-        b_sum = _summarise_runs(base_rows, time.time() - t1)
+        b_stats, b_stages, _ = tp.play_seeds(
+            torch, pp, device, e, seeds, n_envs=min(128, a.runs), threads=max(a.torch_threads, 4),
+            skips=cfg.skips, shop_cap=cfg.shop_cap, greedy=True,
+        )
+        b_elapsed = time.time() - t1
+        b_runs = max(int(b_stats["runs"]), 1)
+        b_wins = int(b_stats["wins"])
+        b_lo, b_hi = tp.wilson(b_wins, b_runs)
+        b_hist = list(b_stats["ante_hist"])
+        b_sum = {
+            "runs": b_runs,
+            "wins": b_wins,
+            "win_rate": b_wins / b_runs,
+            "win_ci": [b_lo, b_hi],
+            "mean_ante": round(sum((i + 1) * c for i, c in enumerate(b_hist)) / b_runs, 3),
+            "survival_pct": [round(100.0 * s, 2) for s in tp.survival(b_hist)],
+            "moves_per_run": round(b_stats["moves"] / b_runs, 1),
+            "search_trigger_pct": 0.0,
+            "ms_per_run": round(1000.0 * b_elapsed / b_runs, 1),
+            "elapsed_s": round(b_elapsed, 1),
+        }
         report["zero_search"] = b_sum
         # Paired stats
-        sa = [r["stage"] for r in base_rows]
+        sa = b_stages
         sb = [r["stage"] for r in search_rows]
-        wa = [r["won"] for r in base_rows]
+        wa = [c == compare_runs.WIN for c in sa]
         wb = [r["won"] for r in search_rows]
         only_a = sum(x and not y for x, y in zip(wa, wb))
         only_b = sum(y and not x for x, y in zip(wa, wb))

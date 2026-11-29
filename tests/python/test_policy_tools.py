@@ -92,9 +92,11 @@ def test_policy_search_tiny_model_runs_cleanly():
     model.eval()
     pp = tp.Parts(torch, model, value_detached=True)
     g = e.Game("SRCHTEST", 1)
-    g.auto_step(True)
+    g.auto_step(False)
 
     cfg = ps.SearchConfig(top_k=3, copies=2, depth=1, conf_thresh=1.01, phases="all")
+    assert cfg.skips is False
+    assert cfg.shop_cap == tp.SHOP_CAP
     k, arg, searched = ps.choose_move_search(
         torch, pp, g, g.position, cfg, sig_win=1.0, sig_depth=0.25,
         salt_base=42, shop_moves=0, refused_kinds=set(),
@@ -102,3 +104,23 @@ def test_policy_search_tiny_model_runs_cleanly():
     assert isinstance(k, int) and isinstance(arg, int)
     assert isinstance(searched, bool)
     assert g.step(k, arg)
+
+
+def test_play_one_seed_matches_vecenv_parity():
+    e = tp.engine()
+    if not hasattr(e.Game, "fair_copy") or not hasattr(e.Game, "policy_obs"):
+        pytest.skip("installed _engine predates Game.fair_copy / Game.policy_obs")
+
+    torch = tp.need_torch()
+    torch.manual_seed(7)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
+    model.eval()
+    pp = tp.Parts(torch, model, value_detached=True)
+    seeds = ["PARITY01", "PARITY02"]
+    _, stages_vec, _ = tp.play_seeds(
+        torch, pp, torch.device("cpu"), e, seeds, n_envs=2, threads=1,
+        skips=False, shop_cap=tp.SHOP_CAP, greedy=True,
+    )
+    cfg = ps.SearchConfig(skips=False, shop_cap=tp.SHOP_CAP)
+    rows = [ps.play_one_seed(torch, pp, e, s, cfg, 1.0, 0.25, use_search=False, seed_idx=i) for i, s in enumerate(seeds)]
+    assert [r["stage"] for r in rows] == stages_vec

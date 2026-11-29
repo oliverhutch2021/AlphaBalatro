@@ -103,6 +103,21 @@ FALLBACK_POLICY_RUNS: list[dict[str, Any]] = [
             {"u": 600, "steps": 314572800, "won": 29.53, "ante": 7.06},
         ],
     },
+    {
+        "id": "smoke-6",
+        "label": "smoke-6 (audit + Phase B)",
+        "color": "#3987e5",
+        "dashed": False,
+        "notes": "Boss reward fix, float64 card head, exact targets, item-effect features, and fair-copied Ante 3-7 snapshots; 35.81% on 10k eval (36.54% on 10k untouched exam, mean ante 7.32).",
+        "points": [
+            {"u": 100, "steps": 52428800, "won": 6.84, "ante": 5.71},
+            {"u": 200, "steps": 104857600, "won": 14.96, "ante": 6.33},
+            {"u": 300, "steps": 157286400, "won": 26.23, "ante": 6.93},
+            {"u": 400, "steps": 209715200, "won": 28.30, "ante": 6.94},
+            {"u": 500, "steps": 262144000, "won": 33.00, "ante": 7.18},
+            {"u": 600, "steps": 314572800, "won": 35.81, "ante": 7.32},
+        ],
+    },
 ]
 
 RUN_META: dict[str, dict[str, Any]] = {
@@ -140,7 +155,7 @@ RUN_META: dict[str, dict[str, Any]] = {
         "label": "smoke-6 (audit + Phase B)",
         "color": "#3987e5",
         "dashed": False,
-        "notes": "Boss reward fix, float64 card head, exact targets, item-effect features, and fair-copied Ante 3-7 snapshot restarts.",
+        "notes": "Boss reward fix, float64 card head, exact targets, item-effect features, and fair-copied Ante 3-7 snapshots; 35.81% on 10k eval (36.54% on 10k untouched exam, mean ante 7.32).",
     },
 }
 

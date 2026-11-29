@@ -220,8 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exam", action="store_true", help="use EXAM_BASE seeds instead of EVAL_BASE")
     ap.add_argument("--envs", type=int, default=128, help="parallel VecEnv slots (default 128)")
     ap.add_argument("--threads", type=int, default=8, help="Rust worker threads (default 8)")
-    ap.add_argument("--shop-cap", type=int, default=40)
-    ap.add_argument("--no-skips", action="store_true")
+    ap.add_argument("--shop-cap", type=int, default=tp.SHOP_CAP)
+    ap.add_argument("--skips", action="store_true", help="allow SkipBlind (off by default to match PPO training)")
     ap.add_argument("--cpu", action="store_true", help="force CPU inference (safe while GPU is training)")
     ap.add_argument("--out", type=Path, default=None, help="optional JSON output path")
     a = ap.parse_args(argv)
@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     device = tp.device_of(torch, a.cpu)
     e = tp.engine()
     base = tp.EXAM_BASE if a.exam else tp.EVAL_BASE
-    skips = not a.no_skips
+    skips = bool(a.skips)
 
     report: dict = {"kind": "policy_diagnosis", "seed_base": base, "device": str(device)}
 
