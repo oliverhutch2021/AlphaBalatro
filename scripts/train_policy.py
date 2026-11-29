@@ -902,6 +902,9 @@ def imitate(a) -> dict:
     device = device_of(torch, a.cpu)
     data, mov = load_moves(a.data, a.max_runs)
     keep = ~np.isin(mov[:, 0], NEVER)
+    if data.manifest.get("input") == "policy":
+        # Env(auto=True) always auto-steps CashOut; drop it from imitation so 100% of capacity goes to real decisions.
+        keep &= mov[:, 0] != CASH_OUT
     part = tv.split(data.lab[:, tv.RUN])
     train_rows = np.flatnonzero(keep & (part == 0))
     judge_rows = np.flatnonzero(keep & (part != 0))
