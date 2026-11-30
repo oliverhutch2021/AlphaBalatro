@@ -8,8 +8,8 @@ use bm_core::blinds::{BlindSlot, SlotState};
 use bm_core::card::{Edition, Enhancement, Seal};
 use bm_core::content::BOOSTERS;
 use bm_core::env::{
-    apply, learner_kinds_for, legal_kinds, next_auto_move, observe_run, policy_layout, position,
-    random_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
+    apply, learner_kinds_full, legal_kinds, next_auto_move_full, observe_run, policy_layout,
+    position, random_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
 };
 use bm_core::observe::{encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
 use bm_core::packs::PackCard;
@@ -122,9 +122,9 @@ struct VecEnv {
 #[pymethods]
 impl VecEnv {
     #[new]
-    /// `auto` and `skips` (lab #38, Stage 0): the learner's engine (`Env::auto`: moves with no decision made by the
-    /// engine, a move that changes nothing refused) and whether blind skips are offered.
-    #[pyo3(signature = (n, seed = 0, stake = 1, threads = 0, auto = false, skips = true))]
+    /// `auto`, `skips`, and `full_actions`: the learner's engine (`Env::auto`: zero-decision moves applied by the
+    /// engine), whether blind skips are offered, and whether `BuyAndUse` + `RerollBoss` are unlocked.
+    #[pyo3(signature = (n, seed = 0, stake = 1, threads = 0, auto = false, skips = true, full_actions = false))]
     fn new(
         n: usize,
         seed: u64,
@@ -132,6 +132,7 @@ impl VecEnv {
         threads: usize,
         auto: bool,
         skips: bool,
+        full_actions: bool,
     ) -> PyResult<Self> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -142,6 +143,7 @@ impl VecEnv {
                 let mut e = Env::new(seed.wrapping_mul(1_000_003).wrapping_add(i as u64), stake);
                 e.auto = auto;
                 e.skips = skips;
+                e.full_actions = full_actions;
                 e.auto_steps();
                 e
             })
@@ -412,6 +414,19 @@ impl VecEnv {
             .map(|e| bm_core::env::position(&e.run))
             .collect();
         buffer::<i32>(out, self.envs.len(), "out")?.copy_from_slice(py, &v)
+    }
+
+    /// Assign stakes round-robin across the envs (e.g. `[1, 3, 5, 8]` for multi-stake curriculum) and restart.
+    fn set_stakes(&mut self, stakes: Vec<u8>) -> PyResult<()> {
+        if stakes.is_empty() || stakes.iter().any(|&s| !(1..=8).contains(&s)) {
+            return Err(PyValueError::new_err(
+                "stakes must be a non-empty list of integers in 1..=8",
+            ));
+        }
+        for (i, e) in self.envs.iter_mut().enumerate() {
+            e.set_stake(stakes[i % stakes.len()]);
+        }
+        Ok(())
     }
 
     /// Start run `i` again on this seed (to play chosen seeds, such as another bot's).
@@ -808,18 +823,18 @@ impl Game {
     }
 
     /// The policy network's legal move kinds mask (`N_MOVE_KINDS` bools).
-    #[pyo3(signature = (auto = true, skips = true))]
-    fn learner_kinds(&self, auto: bool, skips: bool) -> Vec<bool> {
-        learner_kinds_for(&self.run, auto, skips).to_vec()
+    #[pyo3(signature = (auto = true, skips = true, full_actions = false))]
+    fn learner_kinds(&self, auto: bool, skips: bool, full_actions: bool) -> Vec<bool> {
+        learner_kinds_full(&self.run, auto, skips, full_actions).to_vec()
     }
 
     /// Advance zero-decision moves (cash-out, between-round joker ordering, forced single-choice phases),
     /// matching `VecEnv(..., auto=True)`. Returns the number of moves applied.
-    #[pyo3(signature = (skips = true))]
-    fn auto_step(&mut self, skips: bool) -> usize {
+    #[pyo3(signature = (skips = true, full_actions = false))]
+    fn auto_step(&mut self, skips: bool, full_actions: bool) -> usize {
         let mut made = 0;
         while made < 32 {
-            let Some((kind, arg)) = next_auto_move(&self.run, skips) else {
+            let Some((kind, arg)) = next_auto_move_full(&self.run, skips, full_actions) else {
                 break;
             };
             if apply(&mut self.run, kind, arg).is_err() {

@@ -364,6 +364,8 @@ pub struct Env {
     pub auto: bool,
     /// Whether the learner may skip blinds (off from Stage 0: `learner_kinds`).
     pub skips: bool,
+    /// Unlock `BuyAndUse` and `RerollBoss` in `learner_kinds` (keeping only cosmetic sorts masked).
+    pub full_actions: bool,
     /// Seeds a new run never takes (the evaluator's and the exam's, so training never plays them: B, lab #38).
     pub reject: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     /// Every move the run has made, the engine's own (`auto`) among them, as (kind, argument): a saved run replays
@@ -388,6 +390,11 @@ pub const LEARNER_NEVER: [MoveKind; 4] = [
     MoveKind::BuyAndUse,
     MoveKind::RerollBoss,
 ];
+/// Cosmetic-only kinds masked when `full_actions` is enabled (unlocking `BuyAndUse` and `RerollBoss`).
+pub const LEARNER_NEVER_FULL: [MoveKind; 2] = [MoveKind::SortRank, MoveKind::SortSuit];
+/// Column offsets inside `LEARNER_FEATURES` for boss-reroll availability and stake-rules encoding (Red..Gold).
+pub const LEARNER_CAN_REROLL_BOSS: usize = 24;
+pub const LEARNER_STAKE_START: usize = 25;
 /// Moves the engine makes by itself in a row at most (a guard; a few are ever needed).
 const AUTO_MAX: usize = 32;
 
@@ -499,6 +506,7 @@ impl Env {
             high: 0,
             auto: false,
             skips: true,
+            full_actions: false,
             reject: None,
             log: Vec::new(),
             ended_log: Vec::new(),
@@ -528,10 +536,10 @@ impl Env {
         }
     }
 
-    /// The kinds the learner may choose here: the game's legal kinds less `LEARNER_NEVER`; with `auto`, less joker
-    /// moves (the engine orders the jokers); without `skips`, less a blind skip.
+    /// The kinds the learner may choose here: the game's legal kinds less `LEARNER_NEVER` (or `LEARNER_NEVER_FULL`
+    /// when `full_actions` is true); with `auto`, less joker moves; without `skips`, less a blind skip.
     pub fn learner_kinds(&self) -> [bool; N_MOVE_KINDS] {
-        learner_kinds_for(&self.run, self.auto, self.skips)
+        learner_kinds_full(&self.run, self.auto, self.skips, self.full_actions)
     }
 
     /// With `auto`: make the moves that hold no decision, in a row, until the learner has one: cash-out; the jokers
@@ -597,6 +605,12 @@ impl Env {
         self.log.clear();
         self.is_snapshot = false;
         self.auto_steps();
+    }
+
+    /// Switch this env's stake (1 White .. 8 Gold) and restart on a fresh seed.
+    pub fn set_stake(&mut self, stake: u8) {
+        self.stake = stake.clamp(1, 8);
+        self.reset();
     }
 
     /// Start a new run on this seed (to play chosen seeds, such as another bot's).
@@ -704,10 +718,26 @@ impl Env {
 
 /// The kinds the learner may choose on `run` directly, without constructing an `Env`.
 pub fn learner_kinds_for(run: &Run, auto: bool, skips: bool) -> [bool; N_MOVE_KINDS] {
+    learner_kinds_full(run, auto, skips, false)
+}
+
+/// Like `learner_kinds_for`, with optional `full_actions` unlocking `BuyAndUse` and `RerollBoss`.
+pub fn learner_kinds_full(
+    run: &Run,
+    auto: bool,
+    skips: bool,
+    full_actions: bool,
+) -> [bool; N_MOVE_KINDS] {
     let mut k = legal_kinds(run);
     if auto {
-        for m in LEARNER_NEVER {
-            k[m as usize] = false;
+        if full_actions {
+            for m in LEARNER_NEVER_FULL {
+                k[m as usize] = false;
+            }
+        } else {
+            for m in LEARNER_NEVER {
+                k[m as usize] = false;
+            }
         }
         k[MoveKind::MoveJoker as usize] = false;
     }
@@ -719,6 +749,11 @@ pub fn learner_kinds_for(run: &Run, auto: bool, skips: bool) -> [bool; N_MOVE_KI
 
 /// The next zero-decision automatic move on `run` (cash-out, joker reorder between rounds, or a single forced move).
 pub fn next_auto_move(run: &Run, skips: bool) -> Option<(MoveKind, u64)> {
+    next_auto_move_full(run, skips, false)
+}
+
+/// Like `next_auto_move`, respecting `full_actions` (`BuyAndUse` / `RerollBoss`).
+pub fn next_auto_move_full(run: &Run, skips: bool, full_actions: bool) -> Option<(MoveKind, u64)> {
     if run.phase == Phase::GameOver || run.won {
         return None;
     }
@@ -732,7 +767,7 @@ pub fn next_auto_move(run: &Run, skips: bool) -> Option<(MoveKind, u64)> {
     {
         return Some(m);
     }
-    let k = learner_kinds_for(run, true, skips);
+    let k = learner_kinds_full(run, true, skips, full_actions);
     let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();
     match open.as_slice() {
         [i] if matches!(
@@ -764,6 +799,11 @@ pub fn observe_run(run: &Run, high: i32, discards: bool, out: &mut Vec<f32>) {
         &mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS],
         cap.as_ref(),
     );
+    // Unused tail of LEARNER_FEATURES: boss-reroll availability + stake rules in force (Red..Gold, 0 on White).
+    out[start + LEARNER_CAN_REROLL_BOSS] = f32::from(run.can_reroll_boss());
+    for (k, rule) in (2..=8u8).enumerate() {
+        out[start + LEARNER_STAKE_START + k] = f32::from(run.cfg.stake >= rule);
+    }
     let at = out.len();
     out.resize(
         at + crate::learner::PLAY_SLOTS * crate::learner::CAND_FEATURES,
@@ -1090,6 +1130,7 @@ mod learner_tests {
                         high: e.high,
                         auto: true,
                         skips: false,
+                        full_actions: false,
                         reject: None,
                         log: Vec::new(),
                         ended_log: Vec::new(),
@@ -1115,6 +1156,7 @@ mod learner_tests {
                         high: e.high,
                         auto: false,
                         skips: false,
+                        full_actions: false,
                         reject: None,
                         log: Vec::new(),
                         ended_log: Vec::new(),
@@ -1200,5 +1242,39 @@ mod learner_tests {
             expected_pos, 6,
             "cleared two full antes including both bosses"
         );
+    }
+
+    #[test]
+    fn learner_tail_encodes_stake_and_boss_reroll_and_full_actions_unlocks_moves() {
+        // White Stake fresh run: stake rules all 0, can_reroll_boss = 0.
+        let white = Env::new(9, 1);
+        let mut obs = Vec::new();
+        white.observe(&mut obs);
+        assert_eq!(obs[OBS_LEN + LEARNER_CAN_REROLL_BOSS], 0.0);
+        assert_eq!(
+            &obs[OBS_LEN + LEARNER_STAKE_START..OBS_LEN + LEARNER_STAKE_START + 7],
+            &[0.0; 7]
+        );
+
+        // Gold Stake (8): all 7 stake-rule floats are 1.0; Director's Cut with $10 sets can_reroll_boss = 1.0.
+        let mut gold = Env::new(9, 8);
+        gold.run.vouchers[crate::content::VoucherKind::DirectorsCut.index()] = true;
+        gold.run.money = 15;
+        gold.run.phase = Phase::BlindSelect;
+        obs.clear();
+        gold.observe(&mut obs);
+        assert_eq!(obs[OBS_LEN + LEARNER_CAN_REROLL_BOSS], 1.0);
+        assert_eq!(
+            &obs[OBS_LEN + LEARNER_STAKE_START..OBS_LEN + LEARNER_STAKE_START + 7],
+            &[1.0; 7]
+        );
+
+        // full_actions=false masks RerollBoss; full_actions=true unlocks it while still masking sorts.
+        let k_stage0 = learner_kinds_full(&gold.run, true, false, false);
+        let k_full = learner_kinds_full(&gold.run, true, false, true);
+        assert!(!k_stage0[MoveKind::RerollBoss as usize]);
+        assert!(k_full[MoveKind::RerollBoss as usize]);
+        assert!(!k_full[MoveKind::SortRank as usize]);
+        assert!(!k_full[MoveKind::SortSuit as usize]);
     }
 }

@@ -46,11 +46,17 @@ assert len(MOVE_KINDS) == _engine.N_MOVE_KINDS
 
 class VecEnv:
     def __init__(self, n: int, seed: int = 0, stake: int = 1, threads: int = 0, auto: bool = False,
-                 skips: bool = True) -> None:
+                 skips: bool = True, full_actions: bool = False) -> None:
         """`auto` (lab #38): the engine makes the moves with no decision in them (cash-out, the jokers' order, the only
-        kind left) and refuses a move that changes nothing; `skips`: whether blind skips are offered."""
+        kind left) and refuses a move that changes nothing; `skips`: whether blind skips are offered;
+        `full_actions`: unlock `BuyAndUse` and `RerollBoss`."""
         self.n = n
-        self._env = _engine.VecEnv(n, seed, stake, threads, auto, skips)
+        try:
+            self._env = _engine.VecEnv(n, seed, stake, threads, auto, skips, full_actions)
+        except TypeError:
+            if full_actions:
+                raise RuntimeError("installed balatro_meta._engine predates full_actions: rebuild (make build)") from None
+            self._env = _engine.VecEnv(n, seed, stake, threads, auto, skips)
         self._obs = np.zeros((n, OBS_LEN), np.float32)
         self._legal = np.zeros((n, len(MOVE_KINDS)), np.uint8)
         self._reward = np.zeros(n, np.float32)
@@ -145,6 +151,10 @@ class VecEnv:
     def set_snapshots(self, prob: float, min_ante: int = 3, max_ante: int = 7, cap: int = 2048) -> None:
         """Enable ante-start snapshot restarts with fair-copy hidden-state resampling."""
         self._env.set_snapshots(float(prob), int(min_ante), int(max_ante), int(cap))
+
+    def set_stakes(self, stakes: list[int] | tuple[int, ...]) -> None:
+        """Assign stakes (1 White .. 8 Gold) round-robin across envs for multi-stake curriculum training."""
+        self._env.set_stakes([int(s) for s in stakes])
 
     def is_snapshot(self) -> np.ndarray:
         """bool (n,): whether each env's current episode started from a mid-run snapshot."""

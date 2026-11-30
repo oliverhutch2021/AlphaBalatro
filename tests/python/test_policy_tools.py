@@ -151,3 +151,83 @@ def test_match_candidate_slots_maps_exact_plays_and_discards():
     cards = torch.cat([p_cards, d_cards, unmatched], dim=0)
     mapped = tp.match_candidate_slots(torch, model, x2, kind, slot, cards)
     assert mapped.tolist() == [0, 0, tp.FREE_SLOT]
+
+
+def test_scheduled_lr_constant_and_cosine():
+    # Constant when end is None or total_updates is None
+    assert tp.scheduled_lr(5e-5, None, 0, 1000) == pytest.approx(5e-5)
+    assert tp.scheduled_lr(5e-5, None, 500, 1000) == pytest.approx(5e-5)
+    assert tp.scheduled_lr(5e-5, 1e-5, 500, None) == pytest.approx(5e-5)
+    # Half-cosine from 5e-5 -> 1e-5 over 101 updates (0..100)
+    assert tp.scheduled_lr(5e-5, 1e-5, 0, 101) == pytest.approx(5e-5)
+    assert tp.scheduled_lr(5e-5, 1e-5, 50, 101) == pytest.approx(3e-5)
+    assert tp.scheduled_lr(5e-5, 1e-5, 100, 101) == pytest.approx(1e-5)
+    # Clamped past end
+    assert tp.scheduled_lr(5e-5, 1e-5, 250, 101) == pytest.approx(1e-5)
+
+
+def test_parse_stakes_valid_and_invalid():
+    assert tp.parse_stakes(1, None) == [1]
+    assert tp.parse_stakes(8, None) == [8]
+    assert tp.parse_stakes(1, "2, 4, 6, 8") == [2, 4, 6, 8]
+    with pytest.raises(ValueError):
+        tp.parse_stakes(0, None)
+    with pytest.raises(ValueError):
+        tp.parse_stakes(9, None)
+    with pytest.raises(ValueError):
+        tp.parse_stakes(1, "1,9")
+
+
+def test_full_actions_unlocks_buy_and_use_and_reroll_boss():
+    torch = tp.need_torch()
+    torch.manual_seed(0)
+    # Default Stage-0 model masks BUY_AND_USE and REROLL_BOSS
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
+    assert not model.full_actions
+    assert not bool(model.allowed[tp.BUY_AND_USE].item())
+    assert not bool(model.allowed[tp.REROLL_BOSS].item())
+    assert not bool(model.allowed[tp.SORT_RANK].item())
+    # Dynamic unlock (used when resuming a White Stake checkpoint into full-w256)
+    model.set_full_actions(True)
+    assert model.full_actions
+    assert bool(model.allowed[tp.BUY_AND_USE].item())
+    assert bool(model.allowed[tp.REROLL_BOSS].item())
+    assert not bool(model.allowed[tp.SORT_RANK].item())
+    assert not bool(model.allowed[tp.SORT_SUIT].item())
+    # BUY_AND_USE maps to shop_row slot and round-trips through to_parts / to_moves
+    assert tp.SLOT_GROUP[tp.BUY_AND_USE] == "shop_row"
+    kinds = np.array([tp.BUY_AND_USE, tp.REROLL_BOSS], dtype=np.int64)
+    slots = np.array([2, 0], dtype=np.int64)
+    tos = np.array([0, 0], dtype=np.int64)
+    cards = np.zeros((2, tp.MAX_HAND), dtype=bool)
+    args = tp.to_moves(kinds, slots, tos, cards)
+    assert args.tolist() == [2, 0]
+    parts = tp.to_parts(kinds, args)
+    assert parts["slot"].tolist() == [2, -1]
+    assert parts["to"].tolist() == [-1, -1]
+    assert not bool(parts["cards"].any())
+    # Guard.allowed gates none_left fallback: if BUY_AND_USE is the only unblocked action,
+    # Stage-0 Guard treats it as disallowed (falls back to full legal), whereas full_actions Guard keeps it.
+    legal = np.zeros((1, tp.N_KINDS), dtype=bool)
+    legal[0, [tp.BUY_AND_USE, tp.LEAVE_SHOP]] = True
+    g_stage0 = tp.Guard(1, skips=False, full_actions=False)
+    g_stage0.blocked[0, tp.LEAVE_SHOP] = True
+    m0 = g_stage0.mask(legal)
+    assert not g_stage0.allowed[tp.BUY_AND_USE] and not g_stage0.allowed[tp.REROLL_BOSS]
+    assert bool(m0[0, tp.LEAVE_SHOP])  # fell back because BUY_AND_USE is disallowed in Stage 0
+    g_full = tp.Guard(1, skips=False, full_actions=True)
+    g_full.blocked[0, tp.LEAVE_SHOP] = True
+    m1 = g_full.mask(legal)
+    assert g_full.allowed[tp.BUY_AND_USE] and g_full.allowed[tp.REROLL_BOSS] and not g_full.allowed[tp.SORT_RANK]
+    assert bool(m1[0, tp.BUY_AND_USE]) and not bool(m1[0, tp.LEAVE_SHOP])
+    # Model kind_logits masks BUY_AND_USE / REROLL_BOSS only when full_actions=False
+    cls = torch.zeros(1, 32)
+    leg_t = torch.zeros(1, tp.N_KINDS, dtype=torch.bool)
+    leg_t[0, [tp.BUY_AND_USE, tp.REROLL_BOSS, tp.LEAVE_SHOP]] = True
+    model.set_full_actions(False)
+    kl0 = model.kind_logits(cls, leg_t)
+    assert kl0[0, tp.BUY_AND_USE].item() < -1e8 and kl0[0, tp.REROLL_BOSS].item() < -1e8
+    assert kl0[0, tp.LEAVE_SHOP].item() > -1e4
+    model.set_full_actions(True)
+    kl1 = model.kind_logits(cls, leg_t)
+    assert kl1[0, tp.BUY_AND_USE].item() > -1e4 and kl1[0, tp.REROLL_BOSS].item() > -1e4

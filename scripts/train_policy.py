@@ -44,7 +44,8 @@ N_KINDS = 21
 SELECT_BLIND, SKIP_BLIND, CASH_OUT, LEAVE_SHOP, SORT_RANK, SORT_SUIT, PLAY, DISCARD, MOVE_CARD, MOVE_JOKER, \
     SELL_JOKER, REROLL, BUY, BUY_AND_USE, REDEEM_VOUCHER, OPEN_BOOSTER, SELL_CONSUMABLE, USE_CONSUMABLE, \
     PACK_CHOOSE, PACK_SKIP, REROLL_BOSS = range(N_KINDS)
-NEVER = (SORT_RANK, SORT_SUIT, BUY_AND_USE, REROLL_BOSS)  # not chosen by the network
+NEVER = (SORT_RANK, SORT_SUIT, BUY_AND_USE, REROLL_BOSS)  # Stage-0 masked kinds
+NEVER_FULL = (SORT_RANK, SORT_SUIT)  # Cosmetic-only masked kinds when --full-actions unlocks BuyAndUse + RerollBoss
 FREE = (MOVE_CARD, MOVE_JOKER)  # moves that change nothing but order
 MAX_HAND = 24
 N_JOKER_TOKENS = 152  # joker kinds + empty + face down (observe.rs: joker_token)
@@ -52,8 +53,9 @@ GROUPS = ("hand", "jokers", "consumables", "shop_row", "shop_vouchers", "booster
 GLOBAL_PARTS = ("global", "hand_levels", "deck", "vouchers", "pack_booster", "tail", "learner")
 # Which group a kind's slot points into; kinds with a target "to" (moves) and with cards to pick.
 SLOT_GROUP = {MOVE_CARD: "hand", MOVE_JOKER: "jokers", SELL_JOKER: "jokers", BUY: "shop_row",
-              REDEEM_VOUCHER: "shop_vouchers", OPEN_BOOSTER: "boosters", SELL_CONSUMABLE: "consumables",
-              USE_CONSUMABLE: "consumables", PACK_CHOOSE: "pack", PLAY: "cands", DISCARD: "dcands"}
+              BUY_AND_USE: "shop_row", REDEEM_VOUCHER: "shop_vouchers", OPEN_BOOSTER: "boosters",
+              SELL_CONSUMABLE: "consumables", USE_CONSUMABLE: "consumables", PACK_CHOOSE: "pack",
+              PLAY: "cands", DISCARD: "dcands"}
 # Play candidates (lab #38, after the exchange evaluation: the teacher's play took ante-1 deaths from 17% to 2%): in a
 # round the engine offers its PLAY_CANDS best plays (learner::play_candidates, best first) as tokens, then a free pick.
 # A play points at one: a candidate plays its cards (no card term); the free pick (slot FREE_SLOT), or no candidates
@@ -152,7 +154,7 @@ def to_moves(kind: np.ndarray, slot: np.ndarray, to: np.ndarray, cards: np.ndarr
     arg = np.zeros(len(kind), np.uint64)
     arg = np.where(np.isin(kind, (PLAY, DISCARD)), bits, arg)
     arg = np.where(np.isin(kind, HAS_TO), s | (t << np.uint64(8)), arg)
-    arg = np.where(np.isin(kind, (SELL_JOKER, BUY, REDEEM_VOUCHER, OPEN_BOOSTER, SELL_CONSUMABLE)), s, arg)
+    arg = np.where(np.isin(kind, (SELL_JOKER, BUY, BUY_AND_USE, REDEEM_VOUCHER, OPEN_BOOSTER, SELL_CONSUMABLE)), s, arg)
     arg = np.where(np.isin(kind, (USE_CONSUMABLE, PACK_CHOOSE)), s | (bits << np.uint64(8)), arg)
     return arg
 
@@ -195,7 +197,7 @@ def hand_features(torch, raw):
 
 
 def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True,
-                effects: bool = True):
+                effects: bool = True, full_actions: bool = False):
     nn = torch.nn
     lay = layout()
     e = engine()
@@ -209,11 +211,12 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
         def __init__(self):
             super().__init__()
             self.cfg = {"d": d, "layers": layers, "heads": heads, "ff": ff, "discards": discards,
-                        "effects": use_effects}
+                        "effects": use_effects, "full_actions": bool(full_actions)}
             # With discards off (S, lab #38: smoke-2's recipe on the layout-4 code, `--no-discard-cands`), the discard
             # candidates' tokens are never present: a discard picks its cards with the card head, as before them.
             self.discards = discards
             self.effects = use_effects
+            self.full_actions = bool(full_actions)
             self.lay = lay
             self.proj = nn.ModuleDict({g: nn.Linear(lay[g][2] + (HAND_EXTRA if g == "hand" else 0), d)
                                        for g in GROUPS})
@@ -264,8 +267,14 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
                 group_of[k, a:b] = True
             self.register_buffer("group_of", group_of, persistent=False)
             allowed = torch.ones(N_KINDS, dtype=torch.bool)
-            allowed[list(NEVER)] = False
+            allowed[list(NEVER_FULL if full_actions else NEVER)] = False
             self.register_buffer("allowed", allowed, persistent=False)
+
+        def set_full_actions(self, on: bool) -> None:
+            self.full_actions = bool(on)
+            self.cfg["full_actions"] = self.full_actions
+            self.allowed.fill_(True)
+            self.allowed[list(NEVER_FULL if self.full_actions else NEVER)] = False
 
         def encode(self, x):
             """Tokens (B, T, d), their presence (B, T) and the global token's output (B, d)."""
@@ -690,6 +699,7 @@ def load_model(torch, path: Path, device):
                          "inputs scrambled; train afresh")
     cfg = dict(ck["cfg"])
     cfg.setdefault("effects", False)  # older checkpoints trained without fixed item-effect projections
+    cfg.setdefault("full_actions", False)  # older checkpoints masked BuyAndUse and RerollBoss
     model = build_model(torch, **cfg).to(device)
     if upgraded:
         upgrade_v3(torch, ck, model)
@@ -1126,16 +1136,17 @@ class Guard:
     goes through, and so is reordering after FREE_STREAK reorders in a row. (The network sees the narrower list
     of kinds, so what it learns matches what it could choose.)"""
 
-    def __init__(self, n: int, skips: bool = True, shop_cap: int = 0):
+    def __init__(self, n: int, skips: bool = True, shop_cap: int = 0, full_actions: bool = False):
         self.free = np.zeros(n, np.int64)
         self.blocked = np.zeros((n, N_KINDS), bool)
         self.allowed = np.ones(N_KINDS, bool)
-        self.allowed[list(NEVER)] = False
+        self.allowed[list(NEVER_FULL if full_actions else NEVER)] = False
         # Stage 0 (lab #38): blind skips off (a skip's tag is a reward the learner could farm; antezero's first
         # cheat), and a cap on moves in one shop, its packs included, after which only leaving is offered (with time
         # counted by blinds, a shop's moves are otherwise free).
         self.skips = skips
         self.shop_cap = shop_cap
+        self.full_actions = bool(full_actions)
         self.shop_moves = np.zeros(n, np.int64)
 
     @staticmethod
@@ -1439,15 +1450,16 @@ def survival(ante_hist: list[int]) -> list[float]:
 def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int, skips: bool, shop_cap: int,
                greedy: bool = True, watch=None, block_runs: int = 0,
                engine_rounds: bool = False, measure_order: bool = False,
-               intervene=None) -> tuple[dict, list[str], "RunBook"]:
+               intervene=None, stake: int = 1, full_actions: bool | None = None) -> tuple[dict, list[str], "RunBook"]:
     """Play each of `seeds` once with the network (likeliest moves unless `greedy` is False), under training's own
     rules; returns (stats, each seed's ending stage letter, the RunBook). With `engine_rounds` the teacher plays the
     rounds and the network everything else (S, lab #38: the exchange evaluation, how much of the wall is play)."""
     from balatro_meta.env import VecEnv
 
+    fa = bool(getattr(pp.m, "full_actions", False) if full_actions is None else full_actions)
     runs = len(seeds)
     n = min(n_envs, runs)
-    env = VecEnv(n, seed=0, threads=threads, auto=True, skips=skips)
+    env = VecEnv(n, seed=0, stake=stake, threads=threads, auto=True, skips=skips, full_actions=fa)
     env.discard_candidates(getattr(pp.m, "discards", True))  # not worked out for a network that hides them
     if measure_order:
         env.measure_order(True)  # B's hand-order gap (lab #38): the eval subcommand's, costly
@@ -1462,7 +1474,7 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
     blinds = [0] * n
     stats = new_stats()
     book = RunBook(e.HAND_NAMES, block_runs=block_runs or BLOCK_RUNS)
-    guard = Guard(n, skips=skips, shop_cap=shop_cap)
+    guard = Guard(n, skips=skips, shop_cap=shop_cap, full_actions=fa)
     t0 = time.time()
     finished = 0
     while finished < runs:
@@ -1531,10 +1543,14 @@ def eval_policy(a) -> dict:
     seeds = eval_seeds(e, base, a.runs)
     watch = Watch(Path(os.environ["BM_WATCH_DIR"]) if os.environ.get("BM_WATCH_DIR") else None,
                   "network", a.runs, a.threads)
+    fa = bool(getattr(a, "full_actions", False) or getattr(model, "full_actions", False))
+    if fa and not getattr(model, "full_actions", False):
+        model.set_full_actions(True)
+    stake = int(getattr(a, "stake", 1))
     stats, stages, book = play_seeds(torch, pp, device, e, seeds, a.envs, a.threads, getattr(a, "skips", False),
                                      getattr(a, "shop_cap", SHOP_CAP), greedy=not a.sample, watch=watch,
                                      block_runs=a.block_runs, engine_rounds=a.engine_rounds,
-                                     measure_order=not a.no_order)
+                                     measure_order=not a.no_order, stake=stake, full_actions=fa)
     runs, wins = stats["runs"], stats["wins"]
     lo, hi = wilson(wins, runs)
     mean = sum((i + 1) * k for i, k in enumerate(stats["ante_hist"])) / max(runs, 1)
@@ -1762,6 +1778,27 @@ def scheduled_snapshot_prob(start: float, end: float | None, update: int, total_
     return s + (e - s) * frac
 
 
+def scheduled_lr(lr_start: float, lr_end: float | None, update: int, total_updates: int | None) -> float:
+    """Half-cosine LR annealing from `lr_start` to `lr_end` across `[0, total_updates - 1]`.
+
+    Returns `lr_start` when `lr_end is None` or `total_updates` is unset/<=1."""
+    if lr_end is None or total_updates is None or total_updates <= 1:
+        return float(lr_start)
+    frac = max(0.0, min(1.0, float(update) / float(total_updates - 1)))
+    return float(lr_end) + 0.5 * (float(lr_start) - float(lr_end)) * (1.0 + math.cos(math.pi * frac))
+
+
+def parse_stakes(stake: int = 1, stakes_spec: str | None = None) -> list[int]:
+    """Parse `--stake` / `--stakes` into a validated non-empty list of stake numbers in 1..=8."""
+    if stakes_spec:
+        vals = [int(p.strip()) for p in str(stakes_spec).split(",") if p.strip()]
+    else:
+        vals = [int(stake)]
+    if not vals or any(s < 1 or s > 8 for s in vals):
+        raise ValueError(f"stakes must be integers in 1..8, got {vals!r}")
+    return vals
+
+
 def cap_gpu_memory(torch, device, fraction: float) -> int:
     """The cap on the GPU's memory (B, lab #38) for `device`, which may name no index ("cuda": the current GPU;
     `set_per_process_memory_fraction` takes only an index). Returns the index capped."""
@@ -1872,16 +1909,27 @@ def ppo(a) -> dict:
                       "candidates; --no-discard-cands does not change that.", flush=True)
         else:
             model = build_model(torch, a.width, a.layers, a.heads, a.width * 3,
-                                discards=not a.no_discard_cands, effects=not a.no_effects).to(device)
+                                discards=not a.no_discard_cands, effects=not a.no_effects,
+                                full_actions=bool(getattr(a, "full_actions", False))).to(device)
             print("Starting from scratch." + (" Discard candidates hidden." if a.no_discard_cands else "")
-                  + (" Item effects off." if a.no_effects else ""), flush=True)
+                  + (" Item effects off." if a.no_effects else "")
+                  + (" Full actions (BuyAndUse + RerollBoss) enabled." if getattr(a, "full_actions", False) else ""),
+                  flush=True)
         ck = None
         state = {"updates": 0, "steps": 0, "seconds": 0.0, "stats": new_stats(), "history": [], "recent": [],
                  "book": None}
         if "spread" in init_state:
             state["spread"] = init_state["spread"]
-        if "beta" in init_state:
+        if getattr(a, "init_beta", None) is not None:
+            state["beta"] = float(a.init_beta)
+        elif "beta" in init_state:
             state["beta"] = init_state["beta"]
+    if getattr(a, "full_actions", False) and not getattr(model, "full_actions", False):
+        model.set_full_actions(True)
+        print("Unlocked full actions (BuyAndUse + RerollBoss) on loaded checkpoint.", flush=True)
+    full_actions = bool(getattr(model, "full_actions", False))
+    stakes = parse_stakes(getattr(a, "stake", 1), getattr(a, "stakes", None))
+    eval_stake = stakes[-1]
     torch.manual_seed(a.seed * 1_000_003 + state["updates"])  # a resumed run samples the same from the same checkpoint
     opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
     if ck and "opt" in ck:
@@ -1889,7 +1937,13 @@ def ppo(a) -> dict:
     pp = Parts(torch, model, value_detached=True)
     N, T = a.envs, a.steps
     # The learner's engine (lab #38): the engine makes the moves with no decision in them and refuses a null move.
-    env = VecEnv(N, seed=a.seed * 1_000_003 + state["updates"], threads=a.threads, auto=True, skips=a.skips)
+    env = VecEnv(N, seed=a.seed * 1_000_003 + state["updates"], stake=stakes[0], threads=a.threads,
+                 auto=True, skips=a.skips, full_actions=full_actions)
+    if len(stakes) > 1:
+        env.set_stakes(stakes)
+        print(f"Multi-stake training across stakes {stakes} (evaluator on stake {eval_stake}).", flush=True)
+    elif eval_stake != 1:
+        print(f"Training and evaluating at stake {eval_stake}.", flush=True)
     env.discard_candidates(model.discards)  # smoke-4 hides them: the engine skips the work
     snap_active = a.snapshot_prob > 0 or (a.snapshot_prob_end is not None and a.snapshot_prob_end > 0)
     cur_snap_prob = scheduled_snapshot_prob(a.snapshot_prob, a.snapshot_prob_end, state["updates"], a.max_updates)
@@ -1964,12 +2018,12 @@ def ppo(a) -> dict:
         state["book"] = book.state()
         save(torch, latest, model, {"opt": opt.state_dict(), "state": state})
 
-    guard = Guard(N, skips=a.skips, shop_cap=a.shop_cap)
+    guard = Guard(N, skips=a.skips, shop_cap=a.shop_cap, full_actions=full_actions)
     spread = Spread(state=state.get("spread"))
     value_params = list(model.value_head.parameters())
     value_ids = {id(q) for q in value_params}
     policy_params = [q for q in model.parameters() if id(q) not in value_ids]
-    state.setdefault("beta", float(getattr(a, "init_beta", 1.0)))
+    state.setdefault("beta", 1.0 if getattr(a, "init_beta", None) is None else float(a.init_beta))
     last_eval = state.get("last_eval")
     # The potential: each run's high-water mark of position and its last potential (lab #38).
     high = np.zeros(N, np.int64)
@@ -2134,11 +2188,12 @@ def ppo(a) -> dict:
         losses = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "clip": 0.0, "kl": 0.0, "kl_brake": 0.0,
                   "entropy_shop": 0.0, "entropy_round": 0.0}
         nb = 0
-        # A small steady learning rate (lab #38; antezero's later segments ran flat), halved at each fall back to the
-        # best network; --lr-fall restores the old fall to a tenth over the run.
+        # A small steady learning rate (lab #38), halved at each fall back to the best network; --lr-end adds smooth
+        # cosine decay across --max-updates, while --lr-fall restores the legacy wall-clock fall to a tenth.
         done_frac = min(1.0, (seconds0 + time.time() - t_start) / max(a.hours * 3600, 1.0))
+        base_step_lr = scheduled_lr(a.lr, getattr(a, "lr_end", None), state["updates"], a.max_updates)
         for group in opt.param_groups:
-            group["lr"] = a.lr * state.get("lr_scale", 1.0) * (1.0 - 0.9 * done_frac if a.lr_fall else 1.0)
+            group["lr"] = base_step_lr * state.get("lr_scale", 1.0) * (1.0 - 0.9 * done_frac if a.lr_fall else 1.0)
         # The first updates from a copied network train its value head only, on the network's own runs: how it
         # plays stays exactly the copy until the value can judge its moves.
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
@@ -2338,7 +2393,8 @@ def ppo(a) -> dict:
             model.eval()
             t_ev = time.time()
             ev_stats, ev_stages, ev_book = play_seeds(torch, pp, device, e, eval_seeds(e, EVAL_BASE, a.eval_runs),
-                                                      a.eval_envs, a.threads, a.skips, a.shop_cap)
+                                                      a.eval_envs, a.threads, a.skips, a.shop_cap,
+                                                      stake=eval_stake, full_actions=full_actions)
             lo_e, hi_e = wilson(ev_stats["wins"], ev_stats["runs"])
             ev_f = ev_book.fields()
             ev_pr = ev_f.get("per_run") or {}
@@ -2493,12 +2549,19 @@ def main() -> None:
     p.add_argument("--no-compile", dest="compile", action="store_false",
                    help="don't have PyTorch compile the network (it falls back by itself if compiling fails)")
     p.add_argument("--lr", type=float, default=5e-5)
+    p.add_argument("--lr-end", type=float, default=None,
+                   help="optional final LR for half-cosine annealing across --max-updates (None: constant)")
     p.add_argument("--lr-fall", action="store_true", help="the old schedule: the rate falls to a tenth over the run")
     p.add_argument("--gamma-blind", type=float, default=0.98,
                    help="the discount of a transition that ends a blind or the run (every other: 1)")
     # 0.99 a move (lab #38, A's default pending B): about 100 moves, an ante, where 0.95 reached a single blind.
     p.add_argument("--lam", type=float, default=0.99)
     p.add_argument("--skips", action="store_true", help="offer blind skips (off from Stage 0, lab #38)")
+    p.add_argument("--full-actions", action="store_true",
+                   help="unlock BuyAndUse and RerollBoss in addition to Stage-0 actions")
+    p.add_argument("--stake", type=int, default=1, help="stake to train/eval on (1 White .. 8 Gold, default 1)")
+    p.add_argument("--stakes", type=str, default=None,
+                   help="comma-separated stakes for multi-stake curriculum (e.g. 1,3,5,8; evaluator uses last)")
     p.add_argument("--shop-cap", type=int, default=SHOP_CAP, help="moves in one shop before only leaving is offered")
     p.add_argument("--shop-ent-mult", type=float, default=3.0, help="entropy's weight on shop and pack decisions")
     p.add_argument("--lr-rule-at", type=int, default=50, help="the update B's rate rule is applied at (0: never)")
@@ -2512,8 +2575,8 @@ def main() -> None:
     p.add_argument("--max-grad", type=float, default=0.5)
     p.add_argument("--save-minutes", type=float, default=10.0)
     p.add_argument("--value-warmup", type=int, default=20, help="updates that train only the value, from --init")
-    p.add_argument("--init-beta", type=float, default=1.0,
-                   help="initial depth-head weight beta when starting a fresh or warm-started PPO run (default 1.0)")
+    p.add_argument("--init-beta", type=float, default=None,
+                   help="initial depth-head weight beta (overrides --init checkpoint beta; default: inherit or 1.0)")
     p.add_argument("--judge-runs", type=int, default=2000, help="runs the best network and collapses are judged on")
     p.add_argument("--rollback-drop", type=float, default=1.0,
                    help="a fall in final ante below the best that counts as a collapse (back to the best network)")
@@ -2563,6 +2626,9 @@ def main() -> None:
     v.add_argument("--envs", type=int, default=1024)
     v.add_argument("--out")
     v.add_argument("--sample", action="store_true", help="sample moves instead of taking the likeliest")
+    v.add_argument("--skips", action="store_true", help="allow blind skips during evaluation")
+    v.add_argument("--full-actions", action="store_true", help="unlock BuyAndUse and RerollBoss during evaluation")
+    v.add_argument("--stake", type=int, default=1, help="stake to evaluate on (1 White .. 8 Gold, default 1)")
     v.add_argument("--no-order", action="store_true",
                    help="skip B's hand-order gap (each hand's joker orders scored: the slowest readout)")
     v.add_argument("--block-runs", type=int, default=BLOCK_RUNS, help="runs per block in the live numbers")
