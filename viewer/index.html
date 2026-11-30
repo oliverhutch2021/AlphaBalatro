@@ -1261,10 +1261,15 @@ function renderTraining() {
   const ser = cur.series || [];
   const evals = cur.evals || [];
   const lastEv = evals.length ? evals[evals.length - 1] : null;
-  const refRun = runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6') && (r.series || []).length >= 2)
+  const refPref = cur.name.startsWith('full-') || cur.name.startsWith('gold-') ? 'ppo-w256-v11'
+    : (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6');
+  const refRun = runs.find(r => r.kind !== 'imitate' && r.name === refPref && (r.series || []).length >= 2)
+    || runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6') && (r.series || []).length >= 2)
     || runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
   const targetU = (cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
-    : (cur.name.startsWith('ppo-') ? 1000 : (cur.name.startsWith('cloud-') ? 3000 : 600));
+    : (cur.name.startsWith('gold-') ? 1500
+      : ((cur.name.startsWith('ppo-') || cur.name.startsWith('full-')) ? 1000
+        : (cur.name.startsWith('cloud-') ? 3000 : 600)));
   const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
   const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
   const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
