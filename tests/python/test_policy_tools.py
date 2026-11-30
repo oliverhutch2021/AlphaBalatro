@@ -231,3 +231,25 @@ def test_full_actions_unlocks_buy_and_use_and_reroll_boss():
     model.set_full_actions(True)
     kl1 = model.kind_logits(cls, leg_t)
     assert kl1[0, tp.BUY_AND_USE].item() > -1e4 and kl1[0, tp.REROLL_BOSS].item() > -1e4
+
+
+def test_no_move_card_and_ent_coef_schedule():
+    # Entropy annealing schedule
+    assert tp.scheduled_ent_coef(0.002, None, 50, 101) == pytest.approx(0.002)
+    assert tp.scheduled_ent_coef(0.002, 0.0005, 0, 101) == pytest.approx(0.002)
+    assert tp.scheduled_ent_coef(0.002, 0.0005, 50, 101) == pytest.approx(0.00125)
+    assert tp.scheduled_ent_coef(0.002, 0.0005, 100, 101) == pytest.approx(0.0005)
+    assert tp.scheduled_ent_coef(0.002, 0.0005, 200, 101) == pytest.approx(0.0005)
+    # no_move_card masks MOVE_CARD in both model.allowed and Guard
+    torch = tp.need_torch()
+    torch.manual_seed(0)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True, full_actions=True)
+    assert bool(model.allowed[tp.MOVE_CARD].item())
+    model.set_no_move_card(True)
+    assert model.no_move_card and not bool(model.allowed[tp.MOVE_CARD].item())
+    assert bool(model.allowed[tp.BUY_AND_USE].item())  # full_actions preserved
+    g = tp.Guard(1, skips=True, full_actions=True, no_move_card=True)
+    leg = np.zeros((1, tp.N_KINDS), dtype=bool)
+    leg[0, [tp.PLAY, tp.DISCARD, tp.MOVE_CARD]] = True
+    masked = g.mask(leg)
+    assert not bool(masked[0, tp.MOVE_CARD]) and bool(masked[0, tp.PLAY]) and bool(masked[0, tp.DISCARD])
