@@ -166,6 +166,11 @@ full-w256:  ## Phase 2b full-game White Stake PPO (fp32+TF32 for zero act/learn 
 gold-transfer-w256:  ## Higher-stake multi-stake transfer (Green..Gold, fp32+TF32) with full actions, skips, MoveCard masked, stake conditioning, cosine LR + entropy decay
 	$(PY) scripts/train_policy.py ppo --dir models/policy/gold-w256 --init $(or $(INIT),models/policy/full-w256/eval-000200.pt) --full-actions --no-move-card --skips --stakes $(or $(STAKES),3,4,5,6,7,8) --init-beta 1.0 --value-warmup 15 --lr 3e-5 --lr-end 1e-5 --ent-coef 0.002 --ent-coef-end 0.0006 --shop-ent-mult 2.0 --lr-rule-at 0 --gamma-blind 0.99 --rollback-drop 2.5 --max-updates $(or $(UPDATES),1500) --hours 72 --eval-every 100 --report results/policy/gold-w256.json --snapshot-prob 0.15 --snapshot-prob-end 0.05 --snapshot-min-ante 3 --snapshot-max-ante 7 --micro $(or $(MICRO),256)
 
+rft-gold:  ## Fair-play Rejection-Sampled Self-Imitation (RFT): harvest winning 400k runs, KL-regularized fine-tune, and paired Gold A/B gate (MODEL=models/policy/gold-p2-w256/latest.pt)
+	$(PY) scripts/rft_policy.py harvest --model $(or $(MODEL),models/policy/gold-p2-w256/latest.pt) --out $$HOME/.cache/balatro-meta/rft/gold-r1 --stakes $(or $(STAKES),6,7,8,8) --target-wins $(or $(WINS),3000) --max-runs $(or $(MAX_RUNS),60000) --temp $(or $(TEMP),1.05) --full-actions --no-move-card --skips
+	$(PY) scripts/rft_policy.py train --init $(or $(MODEL),models/policy/gold-p2-w256/latest.pt) --data $$HOME/.cache/balatro-meta/rft/gold-r1 --out models/policy/gold-rft-r1.pt --report results/policy/gold-rft-r1.json --epochs 2 --lr 2e-5 --lr-end 5e-6 --kl-coef 0.5 --stake-weights 6:1.0,7:1.5,8:2.5
+	$(PY) scripts/rft_policy.py compare --base $(or $(MODEL),models/policy/gold-p2-w256/latest.pt) --cand models/policy/gold-rft-r1.pt --stake 8 --runs 1000 --full-actions --no-move-card --skips --out results/policy/gold-rft-r1-ab.json
+
 cloud-w384:  ## Rented 40GB+ GPU scale-up: 384-wide 6-layer transformer, 4,000 updates (~2.1B moves), annealed Ante 3-7 snapshots (0.20 -> 0.05), eval every 200 updates
 	$(PY) scripts/train_policy.py ppo --dir models/policy/cloud-w384 --width 384 --layers 6 --heads 8 --max-updates 4000 --hours 96 --eval-every 200 --report results/policy/cloud-w384.json --snapshot-prob 0.20 --snapshot-prob-end 0.05 --snapshot-min-ante 3 --snapshot-max-ante 7 --micro $(or $(MICRO),1024)
 
