@@ -183,6 +183,22 @@ header .spacer { flex: 1; }
 .kcard .kv-big.gold { color: var(--money); }
 .kcard .kv-big.chips { color: #6eb3ff; }
 .kcard .kv-big.good { color: var(--good); }
+.rpill .stag { margin-left: 5px; padding: 1px 5px; border-radius: 999px; font-size: 9.5px; font-family: var(--mono);
+  background: rgba(255,255,255,.08); color: var(--muted); }
+.rpill.on .stag { background: rgba(242,188,66,.22); color: var(--money); }
+.ststrip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; }
+.stpill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px;
+  background: rgba(255,255,255,.05); border: 1px solid var(--line); color: var(--ink); font-family: var(--mono); }
+.stpill b { color: var(--muted); font-weight: 600; font-family: var(--sans, inherit); text-transform: uppercase; font-size: 9.5px; letter-spacing: .05em; }
+.stpill.gold { border-color: rgba(242,188,66,.45); background: rgba(242,188,66,.09); color: var(--money); }
+.stpill.mix { border-color: rgba(169,122,255,.45); background: rgba(169,122,255,.10); color: #d5beff; }
+.ladtbl { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; margin-top: 4px; }
+.ladtbl th, .ladtbl td { padding: 4px 6px; text-align: right; border-bottom: 1px solid rgba(255,255,255,.06); }
+.ladtbl th { color: var(--muted); font-weight: 600; font-size: 10.5px; }
+.ladtbl th:first-child, .ladtbl td:first-child { text-align: left; color: var(--ink); font-weight: 600; }
+.ladtbl td.up { color: var(--good); font-weight: 700; }
+.ladtbl td.dn { color: var(--mult); }
+.ladtbl tr.hi td:first-child { color: var(--money); }
 .kcard .kd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .kcard .kd.up { color: var(--good); font-weight: 600; }
 .kcard .kd.dn { color: #ff7e75; font-weight: 600; }
@@ -1159,10 +1175,12 @@ function renderTraining() {
   const cur = runs.find(r => r.name === S.ppoRun) || runs[0];
   S.ppoRun = cur.name;
 
-  // 1. Run selector pills
-  let h = `<div class="run-pills">` + runs.map(r =>
-    `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
-    `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}</button>`).join('') + `</div>`;
+  // 1. Run selector pills (with stake badge so White vs Mixed vs Gold runs are immediately clear)
+  let h = `<div class="run-pills">` + runs.map(r => {
+    const st = r.meta && r.meta.short_stake ? `<span class="stag">${esc(r.meta.short_stake)}</span>` : '';
+    return `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
+      `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}</button>`;
+  }).join('') + `</div>`;
 
   // Imitation warm-start view (when an imitation run is selected)
   if (cur.kind === 'imitate') {
@@ -1260,21 +1278,27 @@ function renderTraining() {
   const l = cur.latest || {};
   const ser = cur.series || [];
   const evals = cur.evals || [];
+  const meta = cur.meta || { train_stakes: [1], eval_stake: 1, stake_sig: '1', is_mixed: false,
+    train_label: 'White Stake', eval_label: 'White Stake', eval_short: 'White', short_stake: 'White' };
   const lastEv = evals.length ? evals[evals.length - 1] : null;
-  const refPref = cur.name.startsWith('full-') || cur.name.startsWith('gold-') ? 'ppo-w256-v11'
+  // Strict apples-to-apples reference: ONLY compare Live curves with the EXACT same train_stakes signature.
+  const sameMix = runs.filter(r => r.kind !== 'imitate' && r.name !== cur.name
+    && (r.series || []).length >= 2 && ((r.meta && r.meta.stake_sig) || '1') === meta.stake_sig);
+  const refPref = cur.name.startsWith('full-') ? 'ppo-w256-v11'
     : (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6');
-  const refRun = runs.find(r => r.kind !== 'imitate' && r.name === refPref && (r.series || []).length >= 2)
-    || runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6') && (r.series || []).length >= 2)
-    || runs.find(r => r.kind !== 'imitate' && r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5') && (r.series || []).length >= 2);
-  const targetU = (cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
+  const refRun = sameMix.find(r => r.name === refPref)
+    || sameMix.find(r => r.name === (cur.name === 'smoke-6' ? 'smoke-5' : 'smoke-6'))
+    || sameMix.find(r => r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5'))
+    || sameMix[0] || null;
+  const targetU = meta.target_updates || ((cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
     : (cur.name.startsWith('gold-') ? 1500
       : ((cur.name.startsWith('ppo-') || cur.name.startsWith('full-')) ? 1000
-        : (cur.name.startsWith('cloud-') ? 3000 : 600)));
+        : (cur.name.startsWith('cloud-') ? 3000 : 600))));
   const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
   const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
   const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
 
-  // 2. Clear Progress Bar card
+  // 2. Clear Progress Bar card + Stake Context strip
   const elapsedH = l.seconds != null ? (l.seconds / 3600) : null;
   const etaH = (cur.active && elapsedH != null && curU > 0 && curU < targetU)
     ? elapsedH * ((targetU - curU) / curU) : null;
@@ -1282,37 +1306,64 @@ function renderTraining() {
     ? `${l.moves_per_s ? num(l.moves_per_s) + ' moves/s' : 'running'}`
     : (elapsedH != null ? `Finished in ${elapsedH.toFixed(1)}h` : 'Completed');
   const footRight = cur.active
-    ? (etaH != null ? `~${etaH.toFixed(1)}h left · next eval u${nextEvalU}` : `next eval u${nextEvalU}`)
-    : `${evals.length} eval checkpoint${evals.length === 1 ? '' : 's'}`;
+    ? (etaH != null ? `~${etaH.toFixed(1)}h left · next ${meta.eval_short} eval u${nextEvalU}` : `next ${meta.eval_short} eval u${nextEvalU}`)
+    : `${evals.length} ${meta.eval_short} eval${evals.length === 1 ? '' : 's'}`;
   const ticks = targetU === 300 ? [0, 100, 200, 300]
+    : (targetU === 1500 ? [0, 300, 600, 900, 1200, 1500]
     : (targetU === 1000 ? [0, 200, 400, 600, 800, 1000]
-    : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000] : [0, 100, 200, 300, 400, 500, 600]));
+    : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000] : [0, 100, 200, 300, 400, 500, 600])));
+  const trainCls = meta.is_mixed ? ' mix' : (meta.eval_stake === 8 ? ' gold' : '');
+  const evalCls = meta.eval_stake === 8 ? ' gold' : '';
+  const evalBadge = lastEv
+    ? `<span class="stpill${evalCls}"><b>10k ${esc(meta.eval_short)}</b> ${pct(lastEv.win_rate, lastEv.win_rate < 0.1 ? 2 : 1)} @ u${lastEv.updates}</span>`
+    : `<span class="stpill${evalCls}"><b>10k Eval</b> ${esc(meta.eval_label)} @ u${nextEvalU}</span>`;
   h += `<div class="tprog${cur.active ? ' live' : ''}">` +
     `<div class="tprog-top"><b>${esc(cur.name)} · u${curU} / ${targetU}</b><span>${progPct.toFixed(curU < targetU ? 1 : 0)}%</span></div>` +
+    `<div class="ststrip">` +
+    `<span class="stpill${trainCls}"><b>Train</b> ${esc(meta.train_label)}</span>` +
+    `${evalBadge}` +
+    `</div>` +
     `<div class="tbar"><i class="${cur.active ? '' : 'done'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
     `<div class="tticks">${ticks.map(t => `<span class="${curU >= t ? 'hit' : ''}">u${t}</span>`).join('')}</div>` +
     `<div class="tprog-foot"><span>${footLeft}</span><span>${footRight}</span></div></div>`;
 
-  // 3. Two big primary KPIs: Win Rate (GOLD) + Mean Final Ante (BLUE) — strict semantic color match with charts below
+  // 3. Two big primary KPIs: Win Rate (GOLD) + Mean Final Ante (BLUE) — strict apples-to-apples deltas
   const refAtU = refRun ? refRun.series.filter(p => (p.u || 0) <= curU).slice(-1)[0] : null;
   const liveWin = l.recent_win_rate != null ? l.recent_win_rate : (ser.length ? ser[ser.length - 1].win : null);
   const showWin = (!cur.active && lastEv) ? lastEv.win_rate : liveWin;
-  const winLabel = (!cur.active && lastEv) ? `Eval win rate (u${lastEv.updates})` : 'Live win rate';
-  let winSub = (!cur.active && lastEv) ? '10,000 unseen seeds' : 'rolling last 2,000 runs';
+  const winLabel = (!cur.active && lastEv)
+    ? `10k ${esc(meta.eval_short)} eval (u${lastEv.updates})`
+    : (meta.is_mixed ? `Live mix win (${esc(meta.short_stake)})` : `Live ${esc(meta.eval_short)} win`);
+  // Self-baseline after initial warmup (for unique stake mixes with no matching refRun)
+  const warmBase = ser.find(p => (p.u || 0) >= 12 && p.win != null && p.win > 0)
+    || ser.find(p => (p.u || 0) >= 2 && p.win != null && p.win > 0) || null;
+  let winSub = (!cur.active && lastEv)
+    ? `10,000 unseen ${esc(meta.eval_label)} seeds`
+    : (meta.is_mixed ? `${esc(meta.train_label)} · last 2k` : 'rolling last 2,000 runs');
   let winCls = '';
   if (cur.active && liveWin != null && refAtU && refAtU.win != null) {
     const dw = (liveWin - refAtU.win) * 100;
     winSub = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs ${esc(refRun.name)} @ u${refAtU.u}`;
     winCls = dw >= 0 ? ' up' : ' dn';
+  } else if (cur.active && liveWin != null && warmBase && curU > warmBase.u) {
+    const dw = (liveWin - warmBase.win) * 100;
+    winSub = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts since u${warmBase.u} (same mix)`;
+    winCls = dw >= 0 ? ' up' : ' dn';
+  } else if (cur.active && curU <= 15 && l.kl === 0) {
+    winSub = `value warmup (actor frozen)`;
   }
   const showAnte = (!cur.active && lastEv && lastEv.mean_ante != null)
     ? lastEv.mean_ante
     : (l.recent_mean_ante != null ? l.recent_mean_ante : (ser.length ? ser[ser.length - 1].ante : null));
-  let anteSub = 'out of 9 (win)';
+  let anteSub = meta.is_mixed ? `across ${esc(meta.short_stake)} · out of 9` : 'out of 9 (win)';
   let anteCls = '';
   if (showAnte != null && refAtU && refAtU.ante != null) {
     const da = showAnte - refAtU.ante;
     anteSub = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs ${esc(refRun.name)} @ u${refAtU.u}`;
+    anteCls = da >= 0 ? ' up' : ' dn';
+  } else if (cur.active && showAnte != null && warmBase && warmBase.ante != null && curU > warmBase.u) {
+    const da = showAnte - warmBase.ante;
+    anteSub = `${da >= 0 ? '+' : ''}${da.toFixed(2)} since u${warmBase.u} (same mix)`;
     anteCls = da >= 0 ? ' up' : ' dn';
   }
   h += `<div class="kpi2">` +
@@ -1367,10 +1418,12 @@ function renderTraining() {
   }
 
   // 5. FULL-WIDTH Chart 2: Win Rate Progression (GOLD, matching Win Rate KPI)
-  const withEvals = runs.filter(r => (r.evals || []).length > 0);
+  // Filter 10k eval runs strictly to those evaluated on the SAME eval_stake as `cur` (never mix White 91% with Gold 2.5%!)
+  const withEvals = runs.filter(r => (r.evals || []).length > 0
+    && ((r.meta && r.meta.eval_stake) || 1) === meta.eval_stake);
   const winMode = S.ppoWinMode || (cur.active && !evals.length ? 'live' : 'eval');
-  const winToggle = `<div class="seg"><button data-ppowin="live" class="${winMode === 'live' ? 'on' : ''}">Live</button>` +
-    `<button data-ppowin="eval" class="${winMode === 'eval' ? 'on' : ''}">10k Eval</button></div>`;
+  const winToggle = `<div class="seg"><button data-ppowin="live" class="${winMode === 'live' ? 'on' : ''}">${meta.is_mixed ? 'Live Mix' : 'Live'}</button>` +
+    `<button data-ppowin="eval" class="${winMode === 'eval' ? 'on' : ''}">10k ${esc(meta.eval_short)}</button></div>`;
   if (winMode === 'live' && ser.length >= 2) {
     const curPts = ser.filter(p => p.win != null);
     const maxU = Math.max(10, curPts.length ? curPts[curPts.length - 1].u : 10);
@@ -1418,39 +1471,83 @@ function renderTraining() {
     const W = 400, H = 186, L = 38, R = 14, T = 14, B = 24;
     const allEv = withEvals.flatMap(r => r.evals);
     const maxU = Math.max(100, ...allEv.map(e => e.updates || 0));
-    const maxW = Math.max(0.32, ...allEv.map(e => (e.win_rate || 0) * 1.15));
-    const topW = Math.min(1, Math.ceil(maxW * 10) / 10);
+    const rawMaxW = Math.max(...allEv.map(e => e.win_rate || 0), meta.eval_stake === 8 ? 0.03 : 0.32);
+    const maxW = rawMaxW * 1.2;
+    const topW = Math.min(1, maxW <= 0.12 ? Math.ceil(maxW * 100) / 100 : Math.ceil(maxW * 10) / 10);
     const X = u => L + (W - L - R) * (u / maxU);
     const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / topW)));
     let g = '';
     for (let i = 0; i <= 4; i++) {
       const v = topW * i / 4;
+      const lbl = topW <= 0.12 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
       g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
-        `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${Math.round(v * 100)}%</text>`;
+        `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${lbl}</text>`;
     }
     [0, Math.round(maxU / 2), maxU].forEach(u => {
       g += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
+    // Reference benchmark line for the active eval_stake (Teacher)
+    const teachBench = meta.eval_stake === 8 ? 0.0067 : (meta.eval_stake === 1 ? 0.756 : null);
+    if (teachBench != null && teachBench <= topW) {
+      g += `<line x1="${L}" x2="${W - R}" y1="${Y(teachBench).toFixed(1)}" y2="${Y(teachBench).toFixed(1)}" stroke="#8a9ab5" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.8"/>`;
+    }
     const leg = [], evalSeries = [];
     withEvals.slice(0, 6).forEach((r, idx) => {
-      const col = r.name === cur.name || (cur.active && r.name === 'smoke-5') ? '#f2bc42' : PPO_COLORS[(idx + 1) % PPO_COLORS.length];
-      const hi = r.name === cur.name || (cur.active && r.name === 'smoke-5');
+      const col = r.name === cur.name ? '#f2bc42' : PPO_COLORS[(idx + 1) % PPO_COLORS.length];
+      const hi = r.name === cur.name;
       const pts = r.evals.map(e => `${X(e.updates).toFixed(1)},${Y(e.win_rate || 0).toFixed(1)}`).join(' ');
       g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 3 : 1.8}" opacity="${hi ? 1 : 0.72}" stroke-linejoin="round"/>`;
       r.evals.forEach(e => {
         g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}"/>`;
       });
       const last = r.evals[r.evals.length - 1];
-      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 1)}</span>`);
+      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, last.win_rate < 0.1 ? 2 : 1)}</span>`);
       evalSeries.push({ name: r.name, col, evals: r.evals });
     });
+    if (teachBench != null && teachBench <= topW) {
+      leg.push(`<span><i style="background:#8a9ab5"></i>Teacher ${pct(teachBench, teachBench < 0.1 ? 2 : 1)}</span>`);
+    }
     g += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/></g>`;
     tcharts.eval = { kind: 'eval', W, H, L, R, T, B, maxU, topW, evalSeries };
-    h += `<div class="chartcard"><div class="chartcard-h"><b>Win rate (10k eval)</b>${winToggle}</div>` +
+    h += `<div class="chartcard"><div class="chartcard-h"><b>10k ${esc(meta.eval_short)} Stake eval</b>${winToggle}</div>` +
       `<div class="chartwrap" data-tchart="eval"><svg class="pchart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ctip"></div></div>` +
       `<div class="ppo-leg">${leg.join('')}</div></div>`;
   }
   S._tcharts = tcharts;
+
+  // 5b. Stake 1 -> 8 Ladder Comparison (exact apples-to-apples per-stake win rates)
+  const ladders = (S.ppo && S.ppo.ladders) || [];
+  if (ladders.length) {
+    const showLads = ladders.slice(-2);
+    const teachMap = { 1: 0.7705, 2: 0.6135, 3: 0.329, 4: 0.161, 5: 0.1135, 6: 0.0285, 7: 0.015, 8: 0.0067 };
+    const stNames = { 1: '1 White', 2: '2 Red', 3: '3 Green', 4: '4 Black', 5: '5 Blue', 6: '6 Purple', 7: '7 Orange', 8: '8 Gold' };
+    const maps = showLads.map(ld => Object.fromEntries((ld.rows || []).map(r => [r.stake, r])));
+    const hasDiff = showLads.length >= 2;
+    let rowsHtml = '';
+    for (let st = 1; st <= 8; st++) {
+      const cells = maps.map(mp => {
+        const r = mp[st];
+        return `<td>${r && r.win_rate != null ? pct(r.win_rate, r.win_rate < 0.1 ? 1 : 1) : '—'}</td>`;
+      }).join('');
+      let dCell = '';
+      if (hasDiff) {
+        const a = maps[0][st], b = maps[1][st];
+        if (a && b && a.win_rate != null && b.win_rate != null) {
+          const d = (b.win_rate - a.win_rate) * 100;
+          const cls = d >= 0.5 ? 'up' : (d <= -0.5 ? 'dn' : '');
+          dCell = `<td class="${cls}">${d >= 0 ? '+' : ''}${d.toFixed(1)}</td>`;
+        } else {
+          dCell = `<td>—</td>`;
+        }
+      }
+      rowsHtml += `<tr class="${st === meta.eval_stake ? 'hi' : ''}"><td>${stNames[st]}</td><td>${pct(teachMap[st], 1)}</td>${cells}${dCell}</tr>`;
+    }
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Stake 1–8 ladder (500 unseen seeds each)</b><small>apples-to-apples</small></div>` +
+      `<table class="ladtbl"><thead><tr><th>Stake</th><th>Teacher</th>` +
+      showLads.map(ld => `<th>${esc(ld.label)}</th>`).join('') +
+      (hasDiff ? `<th>Δ pp</th>` : '') +
+      `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  }
 
   // 6. Collapsible Diagnostics & Live Log (superfluous RL internals hidden unless opened)
   const klNow = l.kl ?? 0;

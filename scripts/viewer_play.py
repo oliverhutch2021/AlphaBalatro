@@ -18,10 +18,141 @@ import numpy as np
 from watch import MOVE_NAMES, ROOT, STAKE_NAMES, card_name, describe, fresh_seed
 
 DEFAULT_MODELS_DIR = ROOT / "models" / "policy"
+DEFAULT_RESULTS_DIR = ROOT / "results" / "policy"
 ACTIVE_WINDOW_S = 360.0
 SERIES_MAX_POINTS = 150
 EVAL_PT_RE = re.compile(r"^eval-(\d+)\.pt$")
 CHECKPOINT_NAME_RE = re.compile(r"^(?:best|latest|eval-\d+)\.pt$")
+MULTI_STAKE_RE = re.compile(r"Multi-stake training across stakes \[([0-9,\s]+)\]\s*\(evaluator on stake (\d+)\)")
+SINGLE_STAKE_RE = re.compile(r"Training and evaluating at stake (\d+)")
+START_FROM_RE = re.compile(r"Starting from ([^\s]+?)\.?$")
+SHORT_STAKE_NAMES = {
+    1: "White", 2: "Red", 3: "Green", 4: "Black",
+    5: "Blue", 6: "Purple", 7: "Orange", 8: "Gold",
+}
+
+
+def _describe_stakes(train_stakes: list[int], eval_stake: int) -> dict[str, Any]:
+    """Human-readable labels + canonical comparison keys for a run's stake configuration."""
+    if not train_stakes:
+        train_stakes = [eval_stake or 1]
+    uniq = sorted(set(train_stakes))
+    is_mixed = len(uniq) > 1
+    eval_name = SHORT_STAKE_NAMES.get(eval_stake, f"Stake {eval_stake}")
+    if not is_mixed:
+        st = uniq[0]
+        nm = SHORT_STAKE_NAMES.get(st, f"Stake {st}")
+        train_label = f"Pure {nm} Stake" if st > 1 else "White Stake"
+        short_stake = nm
+    else:
+        counts = collections.Counter(train_stakes)
+        tot = len(train_stakes)
+        if len(set(counts.values())) == 1 and uniq == list(range(uniq[0], uniq[-1] + 1)):
+            lo_nm = SHORT_STAKE_NAMES.get(uniq[0], str(uniq[0]))
+            hi_nm = SHORT_STAKE_NAMES.get(uniq[-1], str(uniq[-1]))
+            train_label = f"{lo_nm} -> {hi_nm} equal mix ({uniq[0]}-{uniq[-1]})"
+            short_stake = f"{uniq[0]}-{uniq[-1]} mix"
+        else:
+            parts = [f"{SHORT_STAKE_NAMES.get(s, str(s))} {round(counts[s] * 100 / tot)}%" for s in uniq]
+            train_label = " · ".join(parts)
+            short_parts = [f"{s}×{counts[s]}" if counts[s] > 1 else str(s) for s in uniq]
+            short_stake = "/".join(short_parts)
+    return {
+        "train_stakes": list(train_stakes),
+        "eval_stake": int(eval_stake),
+        "stake_sig": ",".join(str(s) for s in train_stakes),
+        "is_mixed": is_mixed,
+        "train_label": train_label,
+        "eval_label": f"Pure {eval_name} Stake" if eval_stake > 1 else "White Stake",
+        "eval_short": eval_name,
+        "short_stake": short_stake,
+    }
+
+
+def _parse_run_meta(run_name: str, log_path: Path, cmdlines: list[list[str]]) -> dict[str, Any]:
+    """Extract stake mix, eval stake, init lineage, and target updates from process cmdline / log header."""
+    train_stakes: list[int] | None = None
+    eval_stake: int | None = None
+    init_from: str | None = None
+    target_updates: int | None = None
+
+    # 1. Check active command line first (most authoritative when running)
+    for argv in cmdlines:
+        matched = False
+        for i, arg in enumerate(argv):
+            norm = arg.rstrip("/").replace("\\", "/")
+            if norm.endswith(f"/{run_name}") or (norm == run_name and i > 0 and argv[i - 1] in ("--dir", "-d")):
+                matched = True
+                break
+        if not matched:
+            continue
+        for i, arg in enumerate(argv[:-1]):
+            val = argv[i + 1]
+            if arg == "--stakes":
+                try:
+                    vals = [int(x.strip()) for x in val.split(",") if x.strip()]
+                    if vals:
+                        train_stakes = vals
+                        eval_stake = vals[-1]
+                except ValueError:
+                    pass
+            elif arg == "--stake" and train_stakes is None:
+                try:
+                    st = int(val)
+                    train_stakes = [st]
+                    eval_stake = st
+                except ValueError:
+                    pass
+            elif arg == "--max-updates":
+                try:
+                    target_updates = int(val)
+                except ValueError:
+                    pass
+            elif arg == "--init":
+                p = Path(val)
+                init_from = f"{p.parent.name}/{p.name}" if p.parent.name else p.name
+        break
+
+    # 2. Fall back to reading the first 40 lines of .sync/logs/<run_name>.log
+    if log_path.is_file():
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                head = [fh.readline() for _ in range(40)]
+            for ln in head:
+                if not ln:
+                    continue
+                if train_stakes is None:
+                    m = MULTI_STAKE_RE.search(ln)
+                    if m:
+                        vals = [int(x.strip()) for x in m.group(1).split(",") if x.strip()]
+                        if vals:
+                            train_stakes = vals
+                            eval_stake = int(m.group(2))
+                            continue
+                    m2 = SINGLE_STAKE_RE.search(ln)
+                    if m2:
+                        st = int(m2.group(1))
+                        train_stakes = [st]
+                        eval_stake = st
+                        continue
+                if init_from is None:
+                    m3 = START_FROM_RE.search(ln.strip())
+                    if m3:
+                        p = Path(m3.group(1))
+                        init_from = f"{p.parent.name}/{p.name}" if p.parent.name else p.name
+        except OSError:
+            pass
+
+    if train_stakes is None:
+        train_stakes = [1]
+    if eval_stake is None:
+        eval_stake = train_stakes[-1]
+    meta = _describe_stakes(train_stakes, eval_stake)
+    if init_from:
+        meta["init_from"] = init_from
+    if target_updates:
+        meta["target_updates"] = target_updates
+    return meta
 
 
 def _finite(val: Any) -> Any:
@@ -343,6 +474,48 @@ class PolicyRuns:
             self._proc_cache = (now, _running_python_cmdlines())
         return self._proc_cache[1]
 
+    def _load_ladders(self) -> list[dict]:
+        """Load saved Stake 1..8 ladder evaluations from results/policy/*-stakes-*.json."""
+        if not DEFAULT_RESULTS_DIR.is_dir():
+            return []
+        ladders: list[tuple[float, dict]] = []
+        try:
+            files = sorted(DEFAULT_RESULTS_DIR.glob("*-stakes-*.json"))
+        except OSError:
+            return []
+        for p in files:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            sig = (st.st_mtime_ns, st.st_size)
+            hit = self._file_cache.get(p)
+            if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+                parsed = hit[2]
+            else:
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(raw, list) or not raw:
+                    continue
+                rows = []
+                for item in raw:
+                    if not isinstance(item, dict) or "stake" not in item or "win_rate" not in item:
+                        continue
+                    rows.append({
+                        "stake": int(item["stake"]),
+                        "name": str(item.get("name") or SHORT_STAKE_NAMES.get(int(item["stake"]), "")),
+                        "win_rate": _opt_float(item.get("win_rate")),
+                        "mean_ante": _opt_float(item.get("mean_ante")),
+                        "runs": int(item.get("runs") or 0),
+                    })
+                parsed = {"id": p.stem, "label": p.stem.replace("-stakes-", " u"), "rows": rows}
+                self._file_cache[p] = (sig[0], sig[1], parsed)
+            ladders.append((st.st_mtime, parsed))
+        ladders.sort(key=lambda x: x[0])
+        return [item for _, item in ladders]
+
     def summary(self) -> dict:
         with self.lock:
             now = time.time()
@@ -400,15 +573,17 @@ class PolicyRuns:
                     (tl_mtime is not None and (now - tl_mtime) <= ACTIVE_WINDOW_S)
                     or _process_references_dir(cmdlines, d)
                 )
+                log_path = ROOT / ".sync" / "logs" / f"{d.name}.log"
                 runs.append({
                     "name": d.name,
                     "kind": "ppo",
                     "active": active,
                     "updated": round(updated, 3),
+                    "meta": _parse_run_meta(d.name, log_path, cmdlines),
                     "latest": latest,
                     "series": series,
                     "evals": evals,
-                    "log": _tail_log(ROOT / ".sync" / "logs" / f"{d.name}.log", 8),
+                    "log": _tail_log(log_path, 8),
                 })
                 run_order[d.name] = (0 if active else 1, -updated, d.name)
 
@@ -451,7 +626,7 @@ class PolicyRuns:
             checkpoints.sort(key=lambda c: c["_sort"])
             for c in checkpoints:
                 del c["_sort"]
-            return {"runs": runs, "checkpoints": checkpoints}
+            return {"runs": runs, "checkpoints": checkpoints, "ladders": self._load_ladders()}
 
 
 # ---------------------------------------------------------------------- CPU-only policy cache
