@@ -1929,6 +1929,7 @@ def ppo(a) -> dict:
     if latest.exists():
         model, ck = load_model(torch, latest, device)
         state = ck["state"]
+        resume_grace_until = int(state["updates"]) + 2  # fresh VecEnvs finish short losses before full 8-ante wins
         print(f"Resuming from {latest}: {state['updates']} updates, {state['stats']['runs']:,} runs.", flush=True)
         if a.no_discard_cands and model.discards:
             print("Warning: --no-discard-cands is ignored on a resume; the checkpoint shows the discard candidates.",
@@ -1957,6 +1958,7 @@ def ppo(a) -> dict:
                   + (" MoveCard masked." if getattr(a, "no_move_card", False) else ""),
                   flush=True)
         ck = None
+        resume_grace_until = 0
         state = {"updates": 0, "steps": 0, "seconds": 0.0, "stats": new_stats(), "history": [], "recent": [],
                  "book": None}
         if "spread" in init_state:
@@ -2475,10 +2477,12 @@ def ppo(a) -> dict:
                   f"each ante {ev['survival']} ({ev['seconds']:.0f} s)", flush=True)
             state.setdefault("evals", []).append({k: v for k, v in ev.items() if k != "run_stages"})
         # Keep the best network so far; if play collapses, go back to it and learn more slowly.
+        # Skip judging for 2 updates after resuming while fresh VecEnvs complete their first full-length wins.
         judged = recent[-a.judge_runs:]
-        verdict = judge_progress(state.get("best"), sum(w for w, _ in judged) / max(len(judged), 1),
-                                 sum(an for _, an in judged) / max(len(judged), 1), len(judged), a.judge_runs,
-                                 a.rollback_drop)
+        verdict = ("" if state["updates"] <= resume_grace_until
+                   else judge_progress(state.get("best"), sum(w for w, _ in judged) / max(len(judged), 1),
+                                       sum(an for _, an in judged) / max(len(judged), 1), len(judged), a.judge_runs,
+                                       a.rollback_drop))
         if verdict == "best":
             state["best"] = {"win": sum(w for w, _ in judged) / len(judged),
                              "ante": sum(an for _, an in judged) / len(judged), "update": state["updates"],
