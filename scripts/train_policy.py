@@ -1202,13 +1202,22 @@ class Guard:
         self.shop_moves = np.where(self.in_shop(legal) & ~ended, self.shop_moves + 1, 0)
 
 
-def shaped(high, phi, position, progress, cleared, done, won, gamma_blind: float):
+def depth_potential(high_pos, depth_power: float = 1.0):
+    """High-water-mark blind potential: linear `W_BLIND * pos` at depth_power=1.0, or normalized convex
+    `W_BLIND * 24 * (pos / 24)^p` for `depth_power > 1.0` (pays more for Ante 6-8 400k scaling blinds)."""
+    if abs(float(depth_power) - 1.0) < 1e-9:
+        return W_BLIND * high_pos
+    frac = np.maximum(0.0, np.asarray(high_pos, dtype=np.float64) / 24.0)
+    return (W_BLIND * 24.0) * (frac ** float(depth_power))
+
+
+def shaped(high, phi, position, progress, cleared, done, won, gamma_blind: float, depth_power: float = 1.0):
     """One step's reward under the potential (lab #38): the win, plus g * Phi(after) - Phi(before), where Phi is
-    W_BLIND x the high-water mark of position plus W_SCORE x the round's progress, kept at the run's end, and g is
-    `gamma_blind` on a transition that ends a blind or the run, 1 on every other. Returns (reward, g, the high-water
-    mark after, Phi after); the caller zeroes the last two for runs that ended."""
+    `depth_potential(high_water_mark, depth_power)` plus `W_SCORE` x the round's progress, kept at the run's end,
+    and g is `gamma_blind` on a transition that ends a blind or the run, 1 on every other. Returns (reward, g,
+    the high-water mark after, Phi after); the caller zeroes the last two for runs that ended."""
     high_now = np.maximum(high, position)
-    phi_now = W_BLIND * high_now + W_SCORE * progress
+    phi_now = depth_potential(high_now, depth_power) + W_SCORE * progress
     g = np.where(cleared | done, gamma_blind, 1.0)
     return won * WIN_REWARD + g * phi_now - phi, g, high_now, phi_now
 
@@ -2120,7 +2129,9 @@ def ppo(a) -> dict:
             # The potential after the move (before a finished run is replaced): the high-water mark of position,
             # and the round's progress. Discounted by blinds: --gamma-blind on a transition that ends a blind or the
             # run, 1 on every other.
-            r, g, high_now, phi_now = shaped(high, phi, env.position, env.progress, cleared, done, won, a.gamma_blind)
+            depth_power = float(getattr(a, "depth_power", 1.0))
+            r, g, high_now, phi_now = shaped(high, phi, env.position, env.progress, cleared, done, won,
+                                             a.gamma_blind, depth_power=depth_power)
             r_win = won * WIN_REWARD
             r_depth = r - r_win - refused * REFUSED_COST - np.isin(kind_np, FREE) * FREE_COST
             cut = (moves >= MAX_MOVES) & ~done
@@ -2140,7 +2151,7 @@ def ppo(a) -> dict:
                 now_snap = env.is_snapshot()
                 pos_now = env.positions_now().astype(np.int64)
                 reset_high = np.where(now_snap, pos_now, 0)
-                reset_phi = np.where(now_snap, W_BLIND * pos_now, 0.0)
+                reset_phi = np.where(now_snap, depth_potential(pos_now, depth_power), 0.0)
                 high = np.where(ended, reset_high, high_now)
                 phi = np.where(ended, reset_phi, phi_now)
             else:
@@ -2605,6 +2616,8 @@ def main() -> None:
     p.add_argument("--lr-fall", action="store_true", help="the old schedule: the rate falls to a tenth over the run")
     p.add_argument("--gamma-blind", type=float, default=0.98,
                    help="the discount of a transition that ends a blind or the run (every other: 1)")
+    p.add_argument("--depth-power", type=float, default=1.0,
+                   help="exponent on normalized blind depth potential (pos/24)^p; >1 weights late antes higher")
     # 0.99 a move (lab #38, A's default pending B): about 100 moves, an ante, where 0.95 reached a single blind.
     p.add_argument("--lam", type=float, default=0.99)
     p.add_argument("--skips", action="store_true", help="offer blind skips (off from Stage 0, lab #38)")

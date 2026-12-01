@@ -253,3 +253,16 @@ def test_no_move_card_and_ent_coef_schedule():
     leg[0, [tp.PLAY, tp.DISCARD, tp.MOVE_CARD]] = True
     masked = g.mask(leg)
     assert not bool(masked[0, tp.MOVE_CARD]) and bool(masked[0, tp.PLAY]) and bool(masked[0, tp.DISCARD])
+
+
+def test_depth_potential_linear_and_convex():
+    pos = np.array([0, 6, 12, 18, 24], dtype=np.int64)
+    lin = tp.depth_potential(pos, 1.0)
+    np.testing.assert_allclose(lin, tp.W_BLIND * pos)
+    # Convex depth_power=1.6 preserves endpoints (0 and 24*W_BLIND) while weighting late blinds higher
+    cvx = tp.depth_potential(pos, 1.6)
+    assert cvx[0] == pytest.approx(0.0)
+    assert cvx[-1] == pytest.approx(tp.W_BLIND * 24.0)
+    early_step = cvx[1] - cvx[0]
+    late_step = cvx[4] - cvx[3]
+    assert late_step > 2.5 * early_step
