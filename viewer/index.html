@@ -1518,7 +1518,7 @@ function renderTraining() {
   // 5b. Stake 1 -> 8 Ladder Comparison (exact apples-to-apples per-stake win rates)
   const ladders = (S.ppo && S.ppo.ladders) || [];
   if (ladders.length) {
-    const showLads = ladders.slice(-2);
+    const showLads = ladders.slice(-3);
     const teachMap = { 1: 0.7705, 2: 0.6135, 3: 0.329, 4: 0.161, 5: 0.1135, 6: 0.0285, 7: 0.015, 8: 0.0067 };
     const stNames = { 1: '1 White', 2: '2 Red', 3: '3 Green', 4: '4 Black', 5: '5 Blue', 6: '6 Purple', 7: '7 Orange', 8: '8 Gold' };
     const maps = showLads.map(ld => Object.fromEntries((ld.rows || []).map(r => [r.stake, r])));
@@ -1531,7 +1531,7 @@ function renderTraining() {
       }).join('');
       let dCell = '';
       if (hasDiff) {
-        const a = maps[0][st], b = maps[1][st];
+        const a = maps[0][st], b = maps[maps.length - 1][st];
         if (a && b && a.win_rate != null && b.win_rate != null) {
           const d = (b.win_rate - a.win_rate) * 100;
           const cls = d >= 0.5 ? 'up' : (d <= -0.5 ? 'dn' : '');
