@@ -301,7 +301,7 @@ def _extract_eval(row: dict) -> dict:
     bb_share = row.get("bull_bootstraps_win_share")
     if bb_share is None and "bull_bootstraps_win_share" in strat:
         bb_share = strat.get("bull_bootstraps_win_share")
-    return {
+    out = {
         "updates": row.get("updates"),
         "win_rate": row.get("win_rate"),
         "win_ci": row.get("win_ci"),
@@ -312,6 +312,26 @@ def _extract_eval(row: dict) -> dict:
         "rerolls_per_run": rerolls,
         "bull_bootstraps_win_share": bb_share,
     }
+    for k in (
+        "money_at_end_per_run", "money_earned_per_run", "money_spent_per_run", "spend_ratio",
+        "planets_per_run", "tarots_per_run", "spectrals_per_run",
+        "hand_levels_gained_per_run", "max_hand_level_per_run",
+        "deck_size_per_run", "enhanced_cards_per_run", "edition_cards_per_run", "seal_cards_per_run",
+        "jokers_sold_per_run", "eternals_bought_per_run", "perishables_bought_per_run", "rentals_bought_per_run",
+    ):
+        v = row.get(k)
+        if v is None:
+            pr_key = k.removesuffix("_per_run")
+            if pr_key in ("planets", "tarots", "spectrals"):
+                pr_key = f"{pr_key}_used"
+            if pr_key in per_run:
+                v = per_run.get(pr_key)
+        if v is not None:
+            out[k] = v
+    cohorts = row.get("cohorts")
+    if isinstance(cohorts, dict) and cohorts:
+        out["cohorts"] = cohorts
+    return out
 
 
 def _tail_log(path: Path, n: int = 8) -> list[str]:
@@ -474,6 +494,25 @@ class PolicyRuns:
             self._proc_cache = (now, _running_python_cmdlines())
         return self._proc_cache[1]
 
+    def _read_cached_json(self, path: Path) -> dict | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        sig = (st.st_mtime_ns, st.st_size)
+        hit = self._file_cache.get(path)
+        if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+            return hit[2]
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return None
+        parsed = _extract_eval(raw) if isinstance(raw, dict) else None
+        if parsed is not None and isinstance(raw, dict) and raw.get("label"):
+            parsed["label"] = str(raw["label"])
+        self._file_cache[path] = (sig[0], sig[1], parsed)
+        return parsed
+
     def _load_ladders(self) -> list[dict]:
         """Load saved Stake 1..8 ladder evaluations from results/policy/*-stakes-*.json."""
         if not DEFAULT_RESULTS_DIR.is_dir():
@@ -583,6 +622,7 @@ class PolicyRuns:
                     "latest": latest,
                     "series": series,
                     "evals": evals,
+                    "profile": self._read_cached_json(d / "profile.json"),
                     "log": _tail_log(log_path, 8),
                 })
                 run_order[d.name] = (0 if active else 1, -updated, d.name)

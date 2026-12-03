@@ -1515,6 +1515,56 @@ function renderTraining() {
   }
   S._tcharts = tcharts;
 
+  // 5a. Build, Economy, Scaling & Deck Profile (latest rich eval or profile.json)
+  const richEv = [...evals].reverse().find(e => e.money_spent_per_run != null) || null;
+  const prof = richEv || cur.profile || lastEv;
+  if (prof && (prof.money_spent_per_run != null || prof.vouchers_per_run != null)) {
+    const pTag = prof.label ? esc(prof.label)
+      : (prof.updates != null ? `u${prof.updates} · 10k ${esc(meta.eval_short)}` : esc(meta.eval_short));
+    const co = prof.cohorts || {};
+    const exH = co.excl_hallucination || null;
+    const hal = co.hallucination || null;
+    const exB = co.excl_hoarders || null;
+    let pKv = '';
+    if (prof.money_spent_per_run != null) {
+      const spPct = prof.spend_ratio != null ? ` (${pct(prof.spend_ratio, 0)})` : '';
+      const endM = prof.money_at_end_per_run != null ? ` · end $${prof.money_at_end_per_run.toFixed(0)}` : '';
+      pKv += `<b>Economy</b><span>spent $${prof.money_spent_per_run.toFixed(0)} / earned $${(prof.money_earned_per_run ?? 0).toFixed(0)}${spPct}${endM}</span>`;
+      if (exB && exB.money_at_end != null) {
+        const bSp = exB.spend_ratio != null ? ` · ${pct(exB.spend_ratio, 0)} spend` : '';
+        pKv += `<b>Excl. Bull/BS</b><span>end $${exB.money_at_end.toFixed(0)}${bSp}${exB.wins_money_at_end != null ? ` · win end $${exB.wins_money_at_end.toFixed(0)}` : ''}</span>`;
+      }
+    }
+    if (prof.vouchers_per_run != null || prof.packs_per_run != null || prof.rerolls_per_run != null) {
+      pKv += `<b>Shop / run</b><span>${(prof.vouchers_per_run ?? 0).toFixed(2)} vouchers · ${(prof.packs_per_run ?? 0).toFixed(1)} packs · ${(prof.rerolls_per_run ?? 0).toFixed(1)} rerolls</span>`;
+    }
+    if (prof.max_hand_level_per_run != null) {
+      pKv += `<b>Planet scaling</b><span>peak lvl ${prof.max_hand_level_per_run.toFixed(1)} · +${(prof.hand_levels_gained_per_run ?? 0).toFixed(1)} total lvls · ${(prof.planets_per_run ?? 0).toFixed(1)} planets</span>`;
+    }
+    if (prof.deck_size_per_run != null) {
+      const dDelta = prof.deck_size_per_run - 52;
+      const dSign = dDelta >= 0 ? `+${dDelta.toFixed(1)}` : dDelta.toFixed(1);
+      pKv += `<b>Deck sizing</b><span>${prof.deck_size_per_run.toFixed(1)} cards (${dSign} vs 52) · ${(prof.enhanced_cards_per_run ?? 0).toFixed(1)} enh · ${(prof.edition_cards_per_run ?? 0).toFixed(1)} ed · ${(prof.seal_cards_per_run ?? 0).toFixed(1)} seals</span>`;
+    }
+    if (prof.tarots_per_run != null) {
+      const tMain = exH && exH.tarots_used != null
+        ? `${exH.tarots_used.toFixed(1)} tarots (excl. Halluc) · ${(prof.spectrals_per_run ?? 0).toFixed(2)} spectrals`
+        : `${prof.tarots_per_run.toFixed(1)} tarots · ${(prof.spectrals_per_run ?? 0).toFixed(2)} spectrals`;
+      pKv += `<b>Consumables</b><span>${tMain}</span>`;
+      if (hal && hal.runs > 0) {
+        pKv += `<b>Hallucination</b><span>${pct(hal.share, 1)} of runs · ${pct(hal.win_rate, 1)} win · ${(hal.tarots_used ?? 0).toFixed(1)} tarots</span>`;
+      }
+    }
+    if (prof.jokers_sold_per_run != null) {
+      const hasStickers = (prof.eternals_bought_per_run || 0) > 0 || (prof.perishables_bought_per_run || 0) > 0 || (prof.rentals_bought_per_run || 0) > 0;
+      const stTxt = hasStickers
+        ? ` · ${prof.eternals_bought_per_run.toFixed(2)} etern · ${prof.perishables_bought_per_run.toFixed(2)} perish · ${prof.rentals_bought_per_run.toFixed(2)} rent`
+        : '';
+      pKv += `<b>Jokers / run</b><span>${prof.jokers_sold_per_run.toFixed(2)} sold${stTxt}</span>`;
+    }
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Build &amp; economy profile</b><small>${pTag}</small></div><div class="kv">${pKv}</div></div>`;
+  }
+
   // 5b. Stake 1 -> 8 Ladder Comparison (exact apples-to-apples per-stake win rates)
   const ladders = (S.ppo && S.ppo.ladders) || [];
   if (ladders.length) {

@@ -266,3 +266,35 @@ def test_depth_potential_linear_and_convex():
     early_step = cvx[1] - cvx[0]
     late_step = cvx[4] - cvx[3]
     assert late_step > 2.5 * early_step
+
+
+def test_rich_runbook_metrics_and_cohorts():
+    t = tp.new_totals()
+    base = {
+        "won": True, "ante": 9, "lost_to": "", "money": 20, "moves": 200, "refused": 0,
+        "rerolls": 8, "skips": 0, "packs": 14, "vouchers": 2, "blinds_beaten": 23,
+        "hands": [10] + [0] * 11, "bosses": [], "shops": [], "order": [0, 0, 0],
+        "money_earned": 120, "money_spent": 104, "planets_used": 6, "tarots_used": 4,
+        "spectrals_used": 1, "jokers_sold": 3, "eternals_bought": 1, "perishables_bought": 2,
+        "rentals_bought": 1, "deck_size": 49, "enhanced_cards": 7, "edition_cards": 2,
+        "seal_cards": 3, "hand_levels_gained": 8, "max_hand_level": 6,
+    }
+    tp.add_end(t, {**base, "bought": ["Blueprint", "Hologram"], "held": ["Blueprint", "Hologram"]})
+    tp.add_end(t, {**base, "won": False, "ante": 5, "lost_to": "Big Blind", "money": 60,
+                   "bought": ["Hallucination", "Bull"], "held": ["Hallucination", "Bull"],
+                   "tarots_used": 18, "money_earned": 100, "money_spent": 44, "deck_size": 55})
+    bd = tp.breakdown(t, [f"H{i}" for i in range(12)])
+    pr = bd["per_run"]
+    assert pr["money_earned"] == pytest.approx(110.0)
+    assert pr["money_spent"] == pytest.approx(74.0)
+    assert pr["spend_ratio"] == pytest.approx(148.0 / (220.0 + 8.0))
+    assert pr["deck_size"] == pytest.approx(52.0)
+    assert pr["max_hand_level"] == pytest.approx(6.0)
+    assert pr["hand_levels_gained"] == pytest.approx(8.0)
+    co = bd["cohorts"]
+    assert co["excl_hallucination"]["runs"] == 1
+    assert co["excl_hallucination"]["tarots_used"] == pytest.approx(4.0)
+    assert co["hallucination"]["runs"] == 1
+    assert co["hallucination"]["tarots_used"] == pytest.approx(18.0)
+    assert co["excl_hoarders"]["money_at_end"] == pytest.approx(20.0)
+    assert co["hoarders"]["money_at_end"] == pytest.approx(60.0)

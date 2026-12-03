@@ -4,6 +4,8 @@
 //! training can show the same breakdown as `examples/baseline.rs` (whose counting this matches).
 
 use crate::blinds::BlindKind;
+use crate::card::{Edition, Enhancement, Seal};
+use crate::content::ConsumableSet;
 use crate::env::MoveKind;
 use crate::joker_data::JokerKind;
 use crate::packs::PackCard;
@@ -28,6 +30,20 @@ pub struct Tally {
     pub blinds_beaten: u64,
     /// Jokers bought from the shop or taken from packs, in order.
     pub bought: Vec<JokerKind>,
+    /// Cumulative positive money gains across moves (cash-outs, econ jokers, sales, tarots).
+    pub money_earned: u64,
+    /// Cumulative money spent or drained across moves (shop buys, packs, vouchers, rerolls, rentals).
+    pub money_spent: u64,
+    /// Consumables used (via UseConsumable, BuyAndUse, or PackChoose).
+    pub planets_used: u64,
+    pub tarots_used: u64,
+    pub spectrals_used: u64,
+    /// Jokers sold during the run.
+    pub jokers_sold: u64,
+    /// Higher-stake stickers on jokers bought from shop or packs.
+    pub eternals_bought: u64,
+    pub perishables_bought: u64,
+    pub rentals_bought: u64,
     /// Hands played, by `HandType` index.
     pub hands: [u64; 12],
     /// The biggest single hand.
@@ -49,38 +65,66 @@ pub struct Tally {
     pub order: [u64; 3],
 }
 
-/// A move about to be made, read before it changes the run: the joker it would take, the score before.
+/// A move about to be made, read before it changes the run: the joker or consumable it would take, money and score before.
 #[derive(Clone, Copy, Debug)]
 pub struct Pending {
     kind: MoveKind,
-    joker: Option<JokerKind>,
+    joker: Option<(JokerKind, bool, bool, bool)>,
+    consumable_used: Option<ConsumableSet>,
+    money_before: i64,
     chips_before: f64,
 }
 
 impl Tally {
     pub fn before(run: &Run, kind: MoveKind, arg: u64) -> Pending {
+        let idx = (arg & 0xFF) as usize;
         let joker = match kind {
             MoveKind::Buy | MoveKind::BuyAndUse => run
                 .shop
                 .as_ref()
-                .and_then(|sh| sh.row.get(arg as usize))
+                .and_then(|sh| sh.row.get(idx))
                 .and_then(|slot| match &slot.item {
-                    RowItem::Joker(j) => Some(j.kind),
+                    RowItem::Joker(j) => Some((j.kind, j.eternal, j.perishable, j.rental)),
                     _ => None,
                 }),
-            MoveKind::PackChoose => run
-                .pack
-                .as_ref()
-                .and_then(|p| p.cards.get((arg & 0xFF) as usize))
-                .and_then(|c| match c {
-                    PackCard::Joker(j) => Some(j.kind),
-                    _ => None,
-                }),
+            MoveKind::PackChoose => {
+                run.pack
+                    .as_ref()
+                    .and_then(|p| p.cards.get(idx))
+                    .and_then(|c| match c {
+                        PackCard::Joker(j) => Some((j.kind, j.eternal, j.perishable, j.rental)),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        let consumable_used = match kind {
+            MoveKind::UseConsumable => run.consumables.get(idx).map(|c| c.kind.set()),
+            MoveKind::BuyAndUse => {
+                run.shop
+                    .as_ref()
+                    .and_then(|sh| sh.row.get(idx))
+                    .and_then(|slot| match &slot.item {
+                        RowItem::Consumable(c) => Some(c.kind.set()),
+                        _ => None,
+                    })
+            }
+            MoveKind::PackChoose => {
+                run.pack
+                    .as_ref()
+                    .and_then(|p| p.cards.get(idx))
+                    .and_then(|c| match c {
+                        PackCard::Consumable(c) => Some(c.kind.set()),
+                        _ => None,
+                    })
+            }
             _ => None,
         };
         Pending {
             kind,
             joker,
+            consumable_used,
+            money_before: run.money,
             chips_before: run.round_chips,
         }
     }
@@ -92,10 +136,35 @@ impl Tally {
             return;
         }
         self.moves += 1;
+        let dm = run.money - p.money_before;
+        if dm > 0 {
+            self.money_earned += dm as u64;
+        } else if dm < 0 {
+            self.money_spent += (-dm) as u64;
+        }
+        if let Some(set) = p.consumable_used {
+            match set {
+                ConsumableSet::Planet => self.planets_used += 1,
+                ConsumableSet::Tarot => self.tarots_used += 1,
+                ConsumableSet::Spectral => self.spectrals_used += 1,
+            }
+        }
         match p.kind {
             MoveKind::Buy | MoveKind::BuyAndUse | MoveKind::PackChoose => {
-                self.bought.extend(p.joker)
+                if let Some((jk, eternal, perishable, rental)) = p.joker {
+                    self.bought.push(jk);
+                    if eternal {
+                        self.eternals_bought += 1;
+                    }
+                    if perishable {
+                        self.perishables_bought += 1;
+                    }
+                    if rental {
+                        self.rentals_bought += 1;
+                    }
+                }
             }
+            MoveKind::SellJoker => self.jokers_sold += 1,
             MoveKind::Reroll => self.rerolls += 1,
             MoveKind::SkipBlind => self.skips += 1,
             MoveKind::OpenBooster => self.packs += 1,
@@ -159,6 +228,14 @@ pub struct RunEnd {
     pub money: i64,
     /// The jokers it held at the end.
     pub held: Vec<JokerKind>,
+    /// Final deck composition (cards in playing_cards and their upgrades).
+    pub deck_size: u64,
+    pub enhanced_cards: u64,
+    pub edition_cards: u64,
+    pub seal_cards: u64,
+    /// Total hand level upgrades gained across all 12 hand types (`sum(level - 1)`) and highest hand level.
+    pub hand_levels_gained: u64,
+    pub max_hand_level: u64,
     pub tally: Tally,
 }
 
@@ -180,12 +257,40 @@ impl RunEnd {
 
     fn with(run: &Run, tally: Tally, lost_to: &'static str) -> RunEnd {
         let won = run.won && lost_to.is_empty();
+        let mut enhanced_cards = 0u64;
+        let mut edition_cards = 0u64;
+        let mut seal_cards = 0u64;
+        for &cid in &run.playing_cards {
+            let c = run.card(cid);
+            if c.enhancement != Enhancement::None {
+                enhanced_cards += 1;
+            }
+            if c.edition != Edition::None {
+                edition_cards += 1;
+            }
+            if c.seal != Seal::None {
+                seal_cards += 1;
+            }
+        }
+        let mut hand_levels_gained = 0u64;
+        let mut max_hand_level = 1u64;
+        for h in &run.hand_levels.hands {
+            let lvl = h.level.max(1) as u64;
+            hand_levels_gained += lvl - 1;
+            max_hand_level = max_hand_level.max(lvl);
+        }
         RunEnd {
             won,
             ante: if won { 9 } else { run.ante.clamp(1, 8) as u8 },
             lost_to,
             money: run.money,
             held: run.jokers.iter().map(|j| j.kind).collect(),
+            deck_size: run.playing_cards.len() as u64,
+            enhanced_cards,
+            edition_cards,
+            seal_cards,
+            hand_levels_gained,
+            max_hand_level,
             tally,
         }
     }
@@ -215,9 +320,10 @@ mod tests {
             let mut want = Tally::default();
             let mut kinds = Vec::new();
             let mut step = 0u64;
+            let start_money = env.run.money;
             let end = loop {
                 let (k, a) = greedy_move(&env.run, game << 20 | step);
-                let joker = Tally::before(&env.run, k, a).joker;
+                let joker = Tally::before(&env.run, k, a).joker.map(|x| x.0);
                 let info = env.step(k as i64, a);
                 assert!(!info.refused, "the greedy bot only makes legal moves");
                 kinds.push(k);
@@ -240,8 +346,16 @@ mod tests {
             assert_eq!(end.tally.packs, count(MoveKind::OpenBooster));
             assert_eq!(end.tally.vouchers, count(MoveKind::RedeemVoucher));
             assert_eq!(end.tally.blinds_beaten, count(MoveKind::CashOut));
+            assert_eq!(end.tally.jokers_sold, count(MoveKind::SellJoker));
             assert_eq!(end.tally.hands.iter().sum::<u64>(), count(MoveKind::Play));
             assert_eq!(end.tally.bought, want.bought);
+            assert_eq!(
+                start_money + end.tally.money_earned as i64 - end.tally.money_spent as i64,
+                end.money,
+                "money earned minus spent reconciles with ending money"
+            );
+            assert!(end.deck_size > 0);
+            assert!(end.max_hand_level >= 1);
             assert!(end.tally.best_hand > 0.0);
             if end.won {
                 assert_eq!((end.ante, end.lost_to), (9, ""));

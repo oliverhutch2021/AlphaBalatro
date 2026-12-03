@@ -688,6 +688,21 @@ fn end_dict<'py>(py: Python<'py>, end: &RunEnd) -> PyResult<Bound<'py, PyDict>> 
         t.shops.iter().map(|x| x.to_vec()).collect::<Vec<_>>(),
     )?;
     d.set_item("order", t.order.to_vec())?;
+    d.set_item("money_earned", t.money_earned)?;
+    d.set_item("money_spent", t.money_spent)?;
+    d.set_item("planets_used", t.planets_used)?;
+    d.set_item("tarots_used", t.tarots_used)?;
+    d.set_item("spectrals_used", t.spectrals_used)?;
+    d.set_item("jokers_sold", t.jokers_sold)?;
+    d.set_item("eternals_bought", t.eternals_bought)?;
+    d.set_item("perishables_bought", t.perishables_bought)?;
+    d.set_item("rentals_bought", t.rentals_bought)?;
+    d.set_item("deck_size", end.deck_size)?;
+    d.set_item("enhanced_cards", end.enhanced_cards)?;
+    d.set_item("edition_cards", end.edition_cards)?;
+    d.set_item("seal_cards", end.seal_cards)?;
+    d.set_item("hand_levels_gained", end.hand_levels_gained)?;
+    d.set_item("max_hand_level", end.max_hand_level)?;
     Ok(d)
 }
 

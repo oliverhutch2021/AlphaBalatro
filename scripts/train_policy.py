@@ -1293,9 +1293,55 @@ def new_totals() -> dict:
             "held": {}, "held_won": {}, "hands": [0] * 12}
 
 
+RICH_KEYS = ("money_earned", "money_spent", "planets_used", "tarots_used", "spectrals_used", "jokers_sold",
+             "eternals_bought", "perishables_bought", "rentals_bought", "deck_size", "enhanced_cards",
+             "edition_cards", "seal_cards", "hand_levels_gained", "max_hand_level")
 END_KEYS = ("won", "ante", "lost_to", "money", "held", "bought", "moves", "refused", "rerolls", "skips", "packs",
-            "vouchers", "blinds_beaten", "hands", "bosses", "shops", "order")
+            "vouchers", "blinds_beaten", "hands", "bosses", "shops", "order", *RICH_KEYS)
 INTEREST_CAP_MONEY = 25  # money that earns the most interest without vouchers ($1 per $5, up to $5)
+START_MONEY_BASE = 4  # standard Red/White deck starting bankroll for spend_ratio denominator
+
+
+def _add_cohort(bucket: dict, won: bool, end: dict, has_rich: bool) -> None:
+    bucket["runs"] = bucket.get("runs", 0) + 1
+    bucket["wins"] = bucket.get("wins", 0) + int(won)
+    bucket["money"] = bucket.get("money", 0) + int(end["money"])
+    if won:
+        bucket["money_wins"] = bucket.get("money_wins", 0) + int(end["money"])
+    if has_rich:
+        bucket["rich_runs"] = bucket.get("rich_runs", 0) + 1
+        for k in ("money_earned", "money_spent", "tarots_used", "planets_used", "enhanced_cards", "deck_size",
+                  "hand_levels_gained"):
+            bucket[k] = bucket.get(k, 0) + int(end.get(k, 0))
+
+
+def _cohort_summary(bucket: dict, total_runs: int) -> dict | None:
+    n = bucket.get("runs", 0)
+    if not n:
+        return None
+    w = bucket.get("wins", 0)
+    out = {
+        "runs": n,
+        "share": round(n / max(total_runs, 1), 4),
+        "win_rate": round(w / n, 4),
+        "money_at_end": round(bucket.get("money", 0) / n, 1),
+        "wins_money_at_end": round(bucket.get("money_wins", 0) / w, 1) if w else None,
+    }
+    rn = bucket.get("rich_runs", 0)
+    if rn:
+        earned = bucket.get("money_earned", 0)
+        spent = bucket.get("money_spent", 0)
+        out.update({
+            "money_earned": round(earned / rn, 1),
+            "money_spent": round(spent / rn, 1),
+            "spend_ratio": round(spent / max(earned + START_MONEY_BASE * rn, 1), 4),
+            "tarots_used": round(bucket.get("tarots_used", 0) / rn, 2),
+            "planets_used": round(bucket.get("planets_used", 0) / rn, 2),
+            "enhanced_cards": round(bucket.get("enhanced_cards", 0) / rn, 2),
+            "deck_size": round(bucket.get("deck_size", 0) / rn, 2),
+            "hand_levels_gained": round(bucket.get("hand_levels_gained", 0) / rn, 2),
+        })
+    return out
 
 
 def add_end(t: dict, end: dict) -> None:
@@ -1307,6 +1353,11 @@ def add_end(t: dict, end: dict) -> None:
     for k in ("moves", "refused", "rerolls", "skips", "packs", "vouchers", "blinds_beaten", "money"):
         t[k] += int(end[k])
     t["jokers"] += len(end["bought"])
+    has_rich = "deck_size" in end
+    if has_rich:
+        t["rich_runs"] = t.get("rich_runs", 0) + 1
+        for k in RICH_KEYS:
+            t[k] = t.get(k, 0) + int(end.get(k, 0))
     if not won:
         t["lost_to"][end["lost_to"]] = t["lost_to"].get(end["lost_to"], 0) + 1
     for j in end["bought"]:
@@ -1333,10 +1384,16 @@ def add_end(t: dict, end: dict) -> None:
     order = t.setdefault("order", [0, 0, 0])
     for i, x in enumerate(end.get("order", (0, 0, 0))):
         order[i] += int(x)
-    # Strategic health: track wins holding Bull or Bootstraps separately to prevent hoarding-monoculture blind spots.
+    # Cohort tracking: separate Hallucination (free-tarot outlier) and Bull/Bootstraps (cash-hoarding outlier) runs.
+    held_set = set(end["held"])
+    bought_set = set(end["bought"])
+    cohorts = t.setdefault("cohorts", {})
+    has_halluc = "Hallucination" in held_set or "Hallucination" in bought_set
+    _add_cohort(cohorts.setdefault("hallucination" if has_halluc else "excl_hallucination", {}), won, end, has_rich)
+    is_hoarder = "Bull" in held_set or "Bootstraps" in held_set
+    _add_cohort(cohorts.setdefault("hoarders" if is_hoarder else "excl_hoarders", {}), won, end, has_rich)
     if won:
-        held_set = set(end["held"])
-        if "Bull" in held_set or "Bootstraps" in held_set:
+        if is_hoarder:
             t["wins_bull_bs"] = t.get("wins_bull_bs", 0) + 1
             t["money_wins_bull_bs"] = t.get("money_wins_bull_bs", 0) + int(end["money"])
         else:
@@ -1354,6 +1411,17 @@ def breakdown(t: dict, hand_names) -> dict:
         rows = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
         return [[k, n, round(n / max(of, 1), 6)] for k, n in rows]
 
+    per_run = {"moves": t["moves"] / per, "jokers_bought": t["jokers"] / per, "rerolls": t["rerolls"] / per,
+               "skips": t["skips"] / per, "packs": t["packs"] / per, "vouchers": t["vouchers"] / per,
+               "money_at_end": t["money"] / per, "refused": t["refused"] / per}
+    rn = t.get("rich_runs", 0)
+    if rn:
+        for k in RICH_KEYS:
+            per_run[k] = t.get(k, 0) / rn
+        earned = t.get("money_earned", 0)
+        spent = t.get("money_spent", 0)
+        per_run["spend_ratio"] = spent / max(earned + START_MONEY_BASE * rn, 1)
+
     return {"runs": runs, "wins": wins, "win_rate": wins / per, "win_ci": [lo, hi],
             "mean_ante": sum((i + 1) * n for i, n in enumerate(t["ante_hist"])) / per, "ante_hist": list(t["ante_hist"]),
             # Cash-outs count the blinds beaten; a win's last blind has none (B), so wins are added.
@@ -1362,9 +1430,7 @@ def breakdown(t: dict, hand_names) -> dict:
             "hands_played": [[hand_names[i], n] for i, n in enumerate(t["hands"]) if n],
             "jokers_bought": table(t["bought"], runs), "jokers_held_at_end": table(t["held"], runs),
             "jokers_in_wins": table(t["held_won"], wins),
-            "per_run": {"moves": t["moves"] / per, "jokers_bought": t["jokers"] / per, "rerolls": t["rerolls"] / per,
-                        "skips": t["skips"] / per, "packs": t["packs"] / per, "vouchers": t["vouchers"] / per,
-                        "money_at_end": t["money"] / per, "refused": t["refused"] / per},
+            "per_run": per_run,
             **readouts(t)}
 
 
@@ -1395,6 +1461,16 @@ def readouts(t: dict) -> dict:
             "money_wins_bull_bs": round(t.get("money_wins_bull_bs", 0) / w_bb, 1) if w_bb else None,
             "money_wins_other": round(t.get("money_wins_other", 0) / w_ot, 1) if w_ot else None,
         }
+    raw_cohorts = t.get("cohorts") or {}
+    if raw_cohorts:
+        runs = t.get("runs", 0)
+        cohorts = {}
+        for name in ("excl_hallucination", "hallucination", "excl_hoarders", "hoarders"):
+            s = _cohort_summary(raw_cohorts.get(name) or {}, runs)
+            if s is not None:
+                cohorts[name] = s
+        if cohorts:
+            out["cohorts"] = cohorts
     return out
 
 
@@ -2459,6 +2535,7 @@ def ppo(a) -> dict:
             ev_f = ev_book.fields()
             ev_pr = ev_f.get("per_run") or {}
             ev_sh = ev_f.get("strategy_health") or {}
+            ev_co = ev_f.get("cohorts") or {}
             ev = {"updates": state["updates"], "steps": state["steps"], "runs": ev_stats["runs"],
                   "win_rate": ev_stats["wins"] / max(ev_stats["runs"], 1), "win_ci": [lo_e, hi_e],
                   "mean_ante": sum((i + 1) * k for i, k in enumerate(ev_stats["ante_hist"])) / max(ev_stats["runs"], 1),
@@ -2466,8 +2543,30 @@ def ppo(a) -> dict:
                   "vouchers_per_run": round(ev_pr.get("vouchers", 0.0), 3),
                   "packs_per_run": round(ev_pr.get("packs", 0.0), 3),
                   "rerolls_per_run": round(ev_pr.get("rerolls", 0.0), 3),
+                  "money_at_end_per_run": round(ev_pr.get("money_at_end", 0.0), 1),
                   "bull_bootstraps_win_share": ev_sh.get("bull_bootstraps_win_share"),
                   "seconds": round(time.time() - t_ev, 1), "explained": explained}
+            if "deck_size" in ev_pr:
+                ev.update({
+                    "money_earned_per_run": round(ev_pr["money_earned"], 1),
+                    "money_spent_per_run": round(ev_pr["money_spent"], 1),
+                    "spend_ratio": round(ev_pr.get("spend_ratio", 0.0), 4),
+                    "planets_per_run": round(ev_pr["planets_used"], 2),
+                    "tarots_per_run": round(ev_pr["tarots_used"], 2),
+                    "spectrals_per_run": round(ev_pr["spectrals_used"], 2),
+                    "hand_levels_gained_per_run": round(ev_pr["hand_levels_gained"], 2),
+                    "max_hand_level_per_run": round(ev_pr["max_hand_level"], 2),
+                    "deck_size_per_run": round(ev_pr["deck_size"], 2),
+                    "enhanced_cards_per_run": round(ev_pr["enhanced_cards"], 2),
+                    "edition_cards_per_run": round(ev_pr["edition_cards"], 2),
+                    "seal_cards_per_run": round(ev_pr["seal_cards"], 2),
+                    "jokers_sold_per_run": round(ev_pr["jokers_sold"], 2),
+                    "eternals_bought_per_run": round(ev_pr["eternals_bought"], 2),
+                    "perishables_bought_per_run": round(ev_pr["perishables_bought"], 2),
+                    "rentals_bought_per_run": round(ev_pr["rentals_bought"], 2),
+                })
+            if ev_co:
+                ev["cohorts"] = ev_co
             # The depth head's weight steps down as the win rate rises (B's rule; undone after a 2 SE fall).
             ev["beta_before"] = state["beta"]
             state["beta"], why = next_beta(state["beta"], last_eval, ev)
@@ -2481,10 +2580,18 @@ def ppo(a) -> dict:
                 fh.write(json.dumps(ev) + "\n")
             save(torch, folder / f"eval-{state['updates']:06d}.pt", model,
                  {"eval": ev, "state": {"spread": spread.state(), "beta": state["beta"]}})
-            bb_s = f", Bull/BS wins {ev['bull_bootstraps_win_share']:.1%}" if ev.get("bull_bootstraps_win_share") is not None else ""
+            rich_s = ""
+            if "money_spent_per_run" in ev:
+                ex_h = (ev.get("cohorts") or {}).get("excl_hallucination") or {}
+                t_s = f", tarots {ex_h['tarots_used']:.1f} (excl. Halluc)" if "tarots_used" in ex_h else f", tarots {ev['tarots_per_run']:.1f}"
+                rich_s = (f", spent ${ev['money_spent_per_run']:.0f}/${ev['money_earned_per_run']:.0f} "
+                          f"({ev['spend_ratio']:.0%}), hand lvl {ev['max_hand_level_per_run']:.1f} "
+                          f"(+{ev['hand_levels_gained_per_run']:.1f}), deck {ev['deck_size_per_run']:.1f} "
+                          f"(enh {ev['enhanced_cards_per_run']:.1f}, seals {ev['seal_cards_per_run']:.1f}){t_s}")
             print(f"eval at update {state['updates']} ({state['steps']:,} moves): won {ev['win_rate']:.2%} "
                   f"({lo_e:.2%} to {hi_e:.2%}) of {ev['runs']:,}, mean final ante {ev['mean_ante']:.2f}, "
-                  f"vouchers {ev['vouchers_per_run']:.2f}, packs {ev['packs_per_run']:.2f}{bb_s}, alive after "
+                  f"vouchers {ev['vouchers_per_run']:.2f}, packs {ev['packs_per_run']:.2f}, "
+                  f"rerolls {ev['rerolls_per_run']:.2f}{rich_s}, alive after "
                   f"each ante {ev['survival']} ({ev['seconds']:.0f} s)", flush=True)
             state.setdefault("evals", []).append({k: v for k, v in ev.items() if k != "run_stages"})
         # Keep the best network so far; if play collapses, go back to it and learn more slowly.
