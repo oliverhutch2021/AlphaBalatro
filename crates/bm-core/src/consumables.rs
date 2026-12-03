@@ -92,6 +92,9 @@ impl Run {
         let room =
             self.consumables.len() < self.consumable_slots as usize || from == UseFrom::Slots;
         let joker_room = (self.jokers.len() as i32) < self.joker_slots;
+        if c.kind == Aura {
+            return hand_phase && sel.len() == 1 && self.card(sel[0]).edition == Edition::None;
+        }
         if let Some((lo, hi)) = c.kind.selection_limits() {
             return hand_phase && sel.len() >= lo && sel.len() <= hi.min(5);
         }
@@ -100,7 +103,6 @@ impl Run {
             k if k.set() == ConsumableSet::Planet => true,
             WheelOfFortune | Ectoplasm | Hex => !self.jokers_without_edition().is_empty(),
             Ankh => !self.jokers.is_empty() && self.joker_slots > 1 && joker_room,
-            Aura => hand_phase && sel.len() == 1 && self.card(sel[0]).edition == Edition::None,
             Emperor | HighPriestess => room,
             Fool => room && self.last_tarot_planet.is_some_and(|l| l != Fool),
             Judgement | Soul | Wraith => joker_room,
@@ -109,6 +111,33 @@ impl Run {
             }
             _ => false,
         }
+    }
+
+    /// Whether this consumable can be used right now with *some* legal hand selection.
+    pub fn can_use_consumable_any(&self, c: &Consumable, from: UseFrom) -> bool {
+        use ConsumableKind::*;
+        if matches!(self.phase, Phase::GameOver) {
+            return false;
+        }
+        let hand_phase = self.phase == Phase::Round
+            || (self.phase == Phase::Pack
+                && self.pack.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        crate::content::PackKind::Arcana | crate::content::PackKind::Spectral
+                    )
+                }));
+        if c.kind == Aura {
+            return hand_phase
+                && self
+                    .hand
+                    .iter()
+                    .any(|&id| self.card(id).edition == Edition::None);
+        }
+        if let Some((lo, _)) = c.kind.selection_limits() {
+            return hand_phase && self.hand.len() >= lo;
+        }
+        self.can_use_consumable(c, &[], from)
     }
 
     /// Use the consumable in slot `i` on the hand cards at `positions`.

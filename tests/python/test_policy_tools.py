@@ -298,3 +298,62 @@ def test_rich_runbook_metrics_and_cohorts():
     assert co["hallucination"]["tarots_used"] == pytest.approx(18.0)
     assert co["excl_hoarders"]["money_at_end"] == pytest.approx(20.0)
     assert co["hoarders"]["money_at_end"] == pytest.approx(60.0)
+
+
+def test_aura_and_slot_legality_masks_and_act_eval_parity():
+    torch = pytest.importorskip("torch")
+    e = tp.engine()
+    aura_idx = list(e.CONSUMABLE_KEYS).index("c_aura")
+    assert e.CONSUMABLE_SEL_LIMITS[aura_idx] == (1, 1)
+
+    torch.manual_seed(7)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True, full_actions=True)
+    model.eval()
+    pp = tp.Parts(torch, model)
+    lay = dict(model.lay)
+
+    # Craft a single observation in Round phase with:
+    # - 2 jokers: slot 0 Eternal, slot 1 non-Eternal (editionless)
+    # - 2 hand cards: slot 0 Foil (edition != None), slot 1 Edition::None
+    # - 2 consumables: slot 0 Judgement (unusable: 5/5 jokers), slot 1 Aura (usable!)
+    x = torch.zeros((1, model.n_in), dtype=torch.float32)
+    gs = lay["global"][0]
+    x[0, gs + 1] = 1.0          # Phase::Round
+    x[0, gs + 13] = 5.0 / 5.0   # joker_slots = 5
+    x[0, gs + 14] = 2.0 / 2.0   # consumable_slots = 2
+    x[0, gs + 17] = 5.0 / 5.0   # n_jokers = 5 (full!)
+    js, _, jw = lay["jokers"]
+    x[0, js + 0] = 1.0          # joker 0 present
+    x[0, js + 2] = 1.0          # Edition::None
+    x[0, js + 7] = 1.0          # Eternal!
+    x[0, js + jw + 0] = 1.0     # joker 1 present
+    x[0, js + jw + 2] = 1.0     # Edition::None (sellable!)
+    hs, _, hw = lay["hand"]
+    x[0, hs + 0] = 1.0          # card 0 present
+    x[0, hs + 28] = 1.0         # card 0 Foil (NOT Edition::None)
+    x[0, hs + hw + 0] = 1.0     # card 1 present
+    x[0, hs + hw + 27] = 1.0    # card 1 Edition::None (valid Aura target!)
+    cs, _, cw = lay["consumables"]
+    judg_idx = list(e.CONSUMABLE_KEYS).index("c_judgement")
+    x[0, cs + 0] = 1.0
+    x[0, cs + 1 + judg_idx] = 1.0
+    x[0, cs + cw + 0] = 1.0
+    x[0, cs + cw + 1 + aura_idx] = 1.0
+
+    # 1. SellJoker must mask out Eternal slot 0 and pick slot 1.
+    legal_sell = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+    legal_sell[0, tp.SELL_JOKER] = True
+    k, sl, to, cards, lp_act, _ = pp.act(x, legal_sell, greedy=True)
+    assert int(sl.item()) == 1
+    lp_ev, _, _ = pp.evaluate(x, legal_sell, k, sl, to, cards)
+    assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+    # 2. UseConsumable must mask out Judgement (jokers full) -> pick Aura (slot 1),
+    #    and Aura must mask out Foil card 0 -> pick editionless card 1!
+    legal_use = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+    legal_use[0, tp.USE_CONSUMABLE] = True
+    k, sl, to, cards, lp_act, _ = pp.act(x, legal_use, greedy=True)
+    assert int(sl.item()) == 1
+    assert bool(cards[0, 1].item()) and not bool(cards[0, 0].item())
+    lp_ev, _, _ = pp.evaluate(x, legal_use, k, sl, to, cards)
+    assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5

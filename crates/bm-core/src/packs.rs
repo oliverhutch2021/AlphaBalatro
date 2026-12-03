@@ -188,6 +188,20 @@ impl Run {
         make
     }
 
+    /// Whether `card` inside an open pack can currently be chosen (with some legal hand selection).
+    pub fn can_choose_pack_card(&self, card: &PackCard) -> bool {
+        match card {
+            PackCard::Joker(j) => {
+                let need = if j.edition == Edition::Negative { 0 } else { 1 };
+                self.jokers.len() as i32 + need <= self.joker_slots
+            }
+            PackCard::Consumable(c) => {
+                self.can_use_consumable_any(c, crate::consumables::UseFrom::Pack)
+            }
+            PackCard::Card(_) => true,
+        }
+    }
+
     /// Take the pack card at `i`. `positions` are selected hand cards for a
     /// Tarot or Spectral that needs them.
     pub fn pack_choose(&mut self, i: usize, positions: &[usize]) -> Result<(), Refused> {

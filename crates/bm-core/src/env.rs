@@ -131,17 +131,27 @@ pub fn legal_kinds(run: &Run) -> [bool; N_MOVE_KINDS] {
                 run.reroll_cost == 0 || run.spendable() - run.reroll_cost >= 0;
             if let Some(s) = run.shop.as_ref() {
                 k[MoveKind::Buy as usize] = !s.row.is_empty();
-                k[MoveKind::BuyAndUse as usize] = s
-                    .row
-                    .iter()
-                    .any(|r| matches!(r.item, crate::shop::RowItem::Consumable(_)));
+                k[MoveKind::BuyAndUse as usize] = s.row.iter().any(|r| {
+                    matches!(
+                        &r.item,
+                        crate::shop::RowItem::Consumable(c)
+                            if run.can_afford(r.cost)
+                                && run.can_use_consumable(
+                                    c,
+                                    &[],
+                                    crate::consumables::UseFrom::Shop
+                                )
+                    )
+                });
                 k[MoveKind::RedeemVoucher as usize] = !s.vouchers.is_empty();
                 k[MoveKind::OpenBooster as usize] = s.boosters.iter().any(|b| b.is_some());
             }
         }
         Phase::Pack => {
-            k[MoveKind::PackChoose as usize] =
-                run.pack.as_ref().is_some_and(|p| !p.cards.is_empty());
+            k[MoveKind::PackChoose as usize] = run
+                .pack
+                .as_ref()
+                .is_some_and(|p| p.cards.iter().any(|c| run.can_choose_pack_card(c)));
             k[MoveKind::PackSkip as usize] = true;
             k[MoveKind::MoveCard as usize] = run.hand.len() > 1;
         }
@@ -151,7 +161,10 @@ pub fn legal_kinds(run: &Run) -> [bool; N_MOVE_KINDS] {
         k[MoveKind::MoveJoker as usize] = run.jokers.len() > 1;
         k[MoveKind::SellJoker as usize] = run.jokers.iter().any(|j| !j.eternal);
         k[MoveKind::SellConsumable as usize] = !run.consumables.is_empty();
-        k[MoveKind::UseConsumable as usize] = !run.consumables.is_empty();
+        k[MoveKind::UseConsumable as usize] = run
+            .consumables
+            .iter()
+            .any(|c| run.can_use_consumable_any(c, crate::consumables::UseFrom::Slots));
     }
     k
 }
@@ -1276,5 +1289,80 @@ mod learner_tests {
         assert!(k_full[MoveKind::RerollBoss as usize]);
         assert!(!k_full[MoveKind::SortRank as usize]);
         assert!(!k_full[MoveKind::SortSuit as usize]);
+    }
+
+    #[test]
+    fn aura_limits_and_tight_consumable_legality_and_death_reorder() {
+        use crate::card::{Edition, Enhancement, Rank};
+        use crate::content::ConsumableKind;
+        use crate::create::Consumable;
+        use crate::shop::{RowItem, RowSlot, Shop};
+
+        // 1. Aura exposes (1, 1) selection limits while still requiring an editionless card.
+        assert_eq!(ConsumableKind::Aura.selection_limits(), Some((1, 1)));
+        let mut e = Env::new(11, 1);
+        e.run.select_blind().unwrap();
+        let mk_cons = |kind: ConsumableKind| Consumable {
+            kind,
+            edition: Edition::None,
+            cost: 3,
+            sell_cost: 1,
+            extra_value: 0,
+            sort_id: 0,
+        };
+        let aura = mk_cons(ConsumableKind::Aura);
+        assert!(e
+            .run
+            .can_use_consumable_any(&aura, crate::consumables::UseFrom::Slots));
+        let cid0 = e.run.hand[0];
+        assert!(e
+            .run
+            .can_use_consumable(&aura, &[cid0], crate::consumables::UseFrom::Slots));
+        e.run.card_mut(cid0).edition = Edition::Foil;
+        assert!(!e
+            .run
+            .can_use_consumable(&aura, &[cid0], crate::consumables::UseFrom::Slots));
+
+        // 2. MoveCard + Death duplicates a high-rank Steel card onto a lower-rank card.
+        let left_id = e.run.hand[0];
+        let right_id = e.run.hand[1];
+        e.run.card_mut(left_id).rank = Rank::King;
+        e.run.card_mut(left_id).enhancement = Enhancement::Steel;
+        e.run.card_mut(right_id).rank = Rank::Two;
+        e.run.card_mut(right_id).enhancement = Enhancement::None;
+        // Move the Steel King from pos 0 to pos 1 so it sits to the right of the Two.
+        e.run.move_hand_card(0, 1).unwrap();
+        assert_eq!(e.run.hand[1], left_id);
+        e.run.consumables.push(mk_cons(ConsumableKind::Death));
+        e.run.use_consumable(0, &[0, 1]).unwrap();
+        assert_eq!(e.run.card(e.run.hand[0]).enhancement, Enhancement::Steel);
+        assert_eq!(e.run.card(e.run.hand[0]).rank, Rank::King);
+
+        // 3. In Shop phase, BuyAndUse is false for targeted Tarots and true for affordable Planets;
+        //    UseConsumable is false when only holding a targeted Tarot.
+        e.run.phase = Phase::Shop;
+        e.run.money = 10;
+        e.run.consumables.clear();
+        e.run.consumables.push(mk_cons(ConsumableKind::Devil));
+        e.run.shop = Some(Shop {
+            row: vec![RowSlot {
+                item: RowItem::Consumable(mk_cons(ConsumableKind::Chariot)),
+                cost: 3,
+                couponed: false,
+            }],
+            vouchers: vec![],
+            boosters: vec![None, None],
+        });
+        let lk = legal_kinds(&e.run);
+        assert!(!lk[MoveKind::BuyAndUse as usize]);
+        assert!(!lk[MoveKind::UseConsumable as usize]);
+
+        // Add an affordable Planet: BuyAndUse becomes legal.
+        e.run.shop.as_mut().unwrap().row.push(RowSlot {
+            item: RowItem::Consumable(mk_cons(ConsumableKind::Mercury)),
+            cost: 3,
+            couponed: false,
+        });
+        assert!(legal_kinds(&e.run)[MoveKind::BuyAndUse as usize]);
     }
 }

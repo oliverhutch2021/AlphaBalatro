@@ -534,9 +534,181 @@ class Parts:
         # value_detached: the value head learns on the network's features without changing them, so learning the
         # value can't change how it plays (PPO; with them shared, a value going wrong drags the play down with it).
         self.t, self.m, self.value_detached = torch, model, value_detached
-        limits = getattr(engine(), "CONSUMABLE_SEL_LIMITS", None)
+        e = engine()
+        limits = getattr(e, "CONSUMABLE_SEL_LIMITS", None)
         self._sel_lo = torch.tensor([a for a, _ in limits], dtype=torch.long) if limits else None
         self._sel_hi = torch.tensor([b for _, b in limits], dtype=torch.long) if limits else None
+        ckeys = list(getattr(e, "CONSUMABLE_KEYS", ()))
+        jkeys = list(getattr(e, "JOKER_KEYS", ()))
+        self._n_cons = len(ckeys)
+        self._c_aura = ckeys.index("c_aura") if "c_aura" in ckeys else -1
+        self._c_fool = ckeys.index("c_fool") if "c_fool" in ckeys else -1
+        self._j_credit_card = (2 + jkeys.index("j_credit_card")) if "j_credit_card" in jkeys else -1
+        if ckeys:
+            def _mask(names):
+                s = set(names)
+                return torch.tensor([k in s for k in ckeys], dtype=torch.bool)
+            self._c_need_joker_no_ed = _mask(("c_wheel_of_fortune", "c_ectoplasm", "c_hex"))
+            self._c_ankh = _mask(("c_ankh",))
+            self._c_need_cons_room = _mask(("c_emperor", "c_high_priestess"))
+            self._c_need_joker_room = _mask(("c_judgement", "c_soul", "c_wraith"))
+            self._c_need_hand2 = _mask(("c_familiar", "c_grim", "c_incantation", "c_immolate", "c_sigil", "c_ouija"))
+        else:
+            self._c_need_joker_no_ed = self._c_ankh = self._c_need_cons_room = None
+            self._c_need_joker_room = self._c_need_hand2 = None
+
+    def _sync_tables(self, dev):
+        if self._sel_lo is not None and self._sel_lo.device != dev:
+            self._sel_lo = self._sel_lo.to(dev)
+            self._sel_hi = self._sel_hi.to(dev)
+        if self._c_need_joker_no_ed is not None and self._c_need_joker_no_ed.device != dev:
+            self._c_need_joker_no_ed = self._c_need_joker_no_ed.to(dev)
+            self._c_ankh = self._c_ankh.to(dev)
+            self._c_need_cons_room = self._c_need_cons_room.to(dev)
+            self._c_need_joker_room = self._c_need_joker_room.to(dev)
+            self._c_need_hand2 = self._c_need_hand2.to(dev)
+
+    def _consumable_usable(self, x, c_oh, present_c, from_slots: bool):
+        """(B, S) bool mask of consumables usable right now with some legal hand selection, derived purely from x."""
+        torch = self.t
+        dev = x.device
+        self._sync_tables(dev)
+        B = x.shape[0]
+        is_c = present_c & (c_oh.max(-1).values > 0.5)
+        if not self._n_cons or self._sel_lo is None:
+            return is_c
+        gs, _, gw = self.m.lay["global"]
+        g = x[:, gs:gs + gw]
+        in_round = g[:, 1] > 0.5
+        in_pack = g[:, 5] > 0.5
+        j_slots = torch.round(g[:, 13] * 5.0).long()
+        c_slots = torch.round(g[:, 14] * 2.0).long()
+        n_jokers = torch.round(g[:, 17] * 5.0).long()
+        pbs, _, pbw = self.m.lay["pack_booster"]
+        pb = x[:, pbs:pbs + pbw]
+        hand_pack = (pb[:, 0] > 0.5) & ((pb[:, 1] > 0.5) | (pb[:, 5] > 0.5))
+        hand_phase = in_round | (in_pack & hand_pack)
+        hs, hn, hw = self.m.lay["hand"]
+        hand = x[:, hs:hs + hn * hw].reshape(B, hn, hw)
+        h_pres = hand[:, :, 0] > 0.5
+        n_hand = h_pres.sum(1)
+        has_edless_hand = (h_pres & (hand[:, :, 27] > 0.5)).any(1)
+        js, jn, jw = self.m.lay["jokers"]
+        jokers = x[:, js:js + jn * jw].reshape(B, jn, jw)
+        j_pres = jokers[:, :, 0] > 0.5
+        has_edless_joker = (j_pres & (jokers[:, :, 2] > 0.5)).any(1)
+        cs, cn, cw = self.m.lay["consumables"]
+        n_cons = (x[:, cs:cs + cn * cw].reshape(B, cn, cw)[:, :, 0] > 0.5).sum(1)
+        cons_room = torch.ones(B, dtype=torch.bool, device=dev) if from_slots else (n_cons < c_slots)
+        joker_room = n_jokers < j_slots
+        ts, _, tw = self.m.lay["tail"]
+        tail = x[:, ts:ts + tw]
+        last_oh = tail[:, 8:8 + self._n_cons]
+        has_fool_last = last_oh.max(1).values > 0.5
+        if self._c_fool >= 0:
+            has_fool_last = has_fool_last & (last_oh[:, self._c_fool] <= 0.5)
+
+        c_id = c_oh.argmax(-1)
+        ok = torch.ones_like(is_c)
+        sel_lo = self._sel_lo[c_id]
+        ok = torch.where(sel_lo > 0, hand_phase[:, None] & (n_hand[:, None] >= sel_lo), ok)
+        if self._c_aura >= 0:
+            ok = torch.where(c_id == self._c_aura, hand_phase[:, None] & has_edless_hand[:, None], ok)
+        ok = torch.where(self._c_need_hand2[c_id], hand_phase[:, None] & (n_hand[:, None] >= 2), ok)
+        ok = torch.where(self._c_need_joker_no_ed[c_id], has_edless_joker[:, None], ok)
+        ok = torch.where(self._c_ankh[c_id], ((n_jokers >= 1) & (j_slots > 1) & joker_room)[:, None], ok)
+        ok = torch.where(self._c_need_cons_room[c_id], cons_room[:, None], ok)
+        if self._c_fool >= 0:
+            ok = torch.where(c_id == self._c_fool, (cons_room & has_fool_last)[:, None], ok)
+        ok = torch.where(self._c_need_joker_room[c_id], joker_room[:, None], ok)
+        return is_c & ok
+
+    def refine_slot_logits(self, x, kind, sl, sok):
+        """Mask structurally illegal slots (eternal SellJoker, unusable consumables/BuyAndUse/PackChoose) purely from
+        x so act() and evaluate() match bit-for-bit."""
+        torch = self.t
+        B = x.shape[0]
+        ok = sok.clone()
+        # 1. SellJoker: eternal jokers cannot be sold (f[7] = eternal).
+        is_sell = kind == SELL_JOKER
+        if is_sell.any():
+            a, b = self.m.spans["jokers"]
+            js, jn, jw = self.m.lay["jokers"]
+            jokers = x[:, js:js + jn * jw].reshape(B, jn, jw)
+            sellable = (jokers[:, :, 0] > 0.5) & (jokers[:, :, 7] <= 0.5)
+            ok[:, a:b] = torch.where(is_sell[:, None], ok[:, a:b] & sellable, ok[:, a:b])
+        # 2. UseConsumable: only consumables usable in the current phase/state.
+        is_use = kind == USE_CONSUMABLE
+        if is_use.any() and self._n_cons:
+            a, b = self.m.spans["consumables"]
+            cs, cn, cw = self.m.lay["consumables"]
+            c_rows = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
+            usable = self._consumable_usable(x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True)
+            ok[:, a:b] = torch.where(is_use[:, None], ok[:, a:b] & usable, ok[:, a:b])
+        # 3. BuyAndUse: only affordable shop consumables usable immediately in Shop (never targeted Tarots).
+        is_bau = kind == BUY_AND_USE
+        if is_bau.any() and self._n_cons:
+            a, b = self.m.spans["shop_row"]
+            ss, sn, sw = self.m.lay["shop_row"]
+            jw = self.m.lay["jokers"][2]
+            sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
+            c_oh = sr[:, :, 3 + jw:3 + jw + self._n_cons]
+            usable = self._consumable_usable(x, c_oh, sr[:, :, 1] > 0.5, from_slots=False)
+            gs, _, gw = self.m.lay["global"]
+            money = x[:, gs + 9] * 25.0
+            if self._j_credit_card >= 0:
+                js, jn, jw2 = self.m.lay["jokers"]
+                jk = x[:, js:js + jn * jw2].reshape(B, jn, jw2)
+                j_ids = self.m._joker_ids(jk[:, :, 1], jk[:, :, 0] > 0.5)
+                has_cc = ((jk[:, :, 0] > 0.5) & (j_ids == self._j_credit_card)).any(1)
+                spendable = money + torch.where(has_cc, torch.full_like(money, 20.0), torch.zeros_like(money))
+            else:
+                spendable = money
+            cost = sr[:, :, sw - 1] * 5.0
+            afford = cost <= spendable[:, None] + 1e-3
+            ok[:, a:b] = torch.where(is_bau[:, None], ok[:, a:b] & usable & afford, ok[:, a:b])
+        # 4. PackChoose: usable consumables, Negative or room-fitting jokers, and any playing card.
+        is_pack = kind == PACK_CHOOSE
+        if is_pack.any() and self._n_cons:
+            a, b = self.m.spans["pack"]
+            ps, pn, pw = self.m.lay["pack"]
+            jw = self.m.lay["jokers"][2]
+            pk = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
+            gs, _, gw = self.m.lay["global"]
+            joker_room = torch.round(x[:, gs + 17] * 5.0).long() < torch.round(x[:, gs + 13] * 5.0).long()
+            j_ok = (pk[:, :, 0] > 0.5) & ((pk[:, :, 3 + 6] > 0.5) | joker_room[:, None])
+            c_ok = self._consumable_usable(x, pk[:, :, 3 + jw:3 + jw + self._n_cons], pk[:, :, 1] > 0.5, from_slots=False)
+            card_ok = pk[:, :, 2] > 0.5
+            p_ok = j_ok | c_ok | card_ok
+            ok[:, a:b] = torch.where(is_pack[:, None], ok[:, a:b] & p_ok, ok[:, a:b])
+        # Safety fallback: never produce an all-masked row if an edge case or synthetic input has no match.
+        ok = torch.where(ok.any(1, keepdim=True), ok, sok)
+        return sl.masked_fill(~ok, -1e9), ok
+
+    def refine_card_logits(self, x, kind, slot, cl, here):
+        """For Aura, mask out hand cards that already carry an edition (only Edition::None is legal)."""
+        torch = self.t
+        if self._c_aura < 0 or not self._n_cons:
+            return cl, here
+        B = x.shape[0]
+        ar = torch.arange(B, device=x.device)
+        cs, cn, cw = self.m.lay["consumables"]
+        c_row = x[:, cs:cs + cn * cw].reshape(B, cn, cw)[ar, slot.clamp(0, cn - 1)]
+        c_oh = c_row[:, 1:1 + self._n_cons]
+        aura_use = (kind == USE_CONSUMABLE) & (slot >= 0) & (c_row[:, 0] > 0.5) & (c_oh.max(1).values > 0.5) & (c_oh.argmax(1) == self._c_aura)
+        ps, pn, pw = self.m.lay["pack"]
+        jw = self.m.lay["jokers"][2]
+        p_row = x[:, ps:ps + pn * pw].reshape(B, pn, pw)[ar, slot.clamp(0, pn - 1)]
+        p_oh = p_row[:, 3 + jw:3 + jw + self._n_cons]
+        aura_pack = (kind == PACK_CHOOSE) & (slot >= 0) & (p_row[:, 1] > 0.5) & (p_oh.max(1).values > 0.5) & (p_oh.argmax(1) == self._c_aura)
+        is_aura = aura_use | aura_pack
+        if not is_aura.any():
+            return cl, here
+        hs, hn, hw = self.m.lay["hand"]
+        hand = x[:, hs:hs + hn * hw].reshape(B, hn, hw)
+        edless = here & (hand[:, :, 27] > 0.5)
+        new_here = torch.where(is_aura[:, None] & edless.any(1, keepdim=True), edless, here)
+        return cl.masked_fill(~new_here, -1e9), new_here
 
     def lo_hi(self, kind, x=None, slot=None):
         torch = self.t
@@ -621,6 +793,7 @@ class Parts:
         logp = cat_logp(torch, kl, kind)
         ent = cat_entropy(torch, kl)
         sl, sok = m.slot_logits(h, present, cls, kind)
+        sl, sok = self.refine_slot_logits(x, kind, sl, sok)
         # A slot (and a target) only when there is one to pick, exactly as act() decides: otherwise the move was
         # judged with a term it was never played with.
         has_slot = torch.isin(kind, torch.tensor(list(SLOT_GROUP), device=x.device)) & sok.any(1)
@@ -635,6 +808,7 @@ class Parts:
         lo, hi = self.lo_hi(kind, x, slot)
         has_cards = (hi > 0) & ~(self.is_candidate(kind, slot) & has_slot)
         cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
+        cl, here = self.refine_card_logits(x, kind, slot, cl, here)
         has_cards = has_cards & here.any(1)
         if has_cards.any():
             idx = has_cards.nonzero(as_tuple=True)[0]
@@ -649,6 +823,7 @@ class Parts:
         kl = m.kind_logits(cls, legal)
         kind = kl.argmax(1) if greedy else torch.distributions.Categorical(logits=kl).sample()
         sl, sok = m.slot_logits(h, present, cls, kind)
+        sl, sok = self.refine_slot_logits(x, kind, sl, sok)
         has_slot = torch.isin(kind, torch.tensor(list(SLOT_GROUP), device=x.device)) & sok.any(1)
         st = sl.argmax(1) if greedy else torch.distributions.Categorical(logits=sl).sample()
         st = torch.where(has_slot, st, torch.zeros_like(st))
@@ -668,6 +843,7 @@ class Parts:
         cand = self.is_candidate(kind, slot) & has_slot
         has_cards = (hi > 0) & ~cand
         cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
+        cl, here = self.refine_card_logits(x, kind, slot, cl, here)
         has_cards = has_cards & here.any(1)
         cards = sample_cards(torch, cl, here, lo, hi, greedy) & has_cards[:, None]
         cards = torch.where(cand[:, None], self.candidate_cards(x, kind, slot), cards)
@@ -2058,6 +2234,9 @@ def ppo(a) -> dict:
     if getattr(a, "no_move_card", False) and not getattr(model, "no_move_card", False):
         model.set_no_move_card(True)
         print("Masked MoveCard on loaded checkpoint (eliminates free-reorder entropy farming).", flush=True)
+    elif getattr(a, "allow_move_card", False) and getattr(model, "no_move_card", False):
+        model.set_no_move_card(False)
+        print("Unlocked MoveCard on loaded checkpoint (enables Death card positioning and hand scoring order).", flush=True)
     full_actions = bool(getattr(model, "full_actions", False))
     no_move_card = bool(getattr(model, "no_move_card", False))
     stakes = parse_stakes(getattr(a, "stake", 1), getattr(a, "stakes", None))
@@ -2732,6 +2911,8 @@ def main() -> None:
                    help="unlock BuyAndUse and RerollBoss in addition to Stage-0 actions")
     p.add_argument("--no-move-card", action="store_true",
                    help="mask MoveCard (hand reordering) to prevent free-action entropy farming")
+    p.add_argument("--allow-move-card", action="store_true",
+                   help="unlock MoveCard on a checkpoint saved with --no-move-card (enables Death & card ordering)")
     p.add_argument("--stake", type=int, default=1, help="stake to train/eval on (1 White .. 8 Gold, default 1)")
     p.add_argument("--stakes", type=str, default=None,
                    help="comma-separated stakes for multi-stake curriculum (e.g. 1,3,5,8; evaluator uses last)")

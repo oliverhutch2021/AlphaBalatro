@@ -269,7 +269,7 @@ impl ConsumableKind {
             Lovers | Chariot | Justice | Devil | Tower => (1, 1),
             Death => (2, 2),
             Star | Moon | Sun | World => (1, 3),
-            Talisman | DejaVu | Trance | Medium | Cryptid => (1, 1),
+            Talisman | Aura | DejaVu | Trance | Medium | Cryptid => (1, 1),
             _ => return None,
         })
     }
