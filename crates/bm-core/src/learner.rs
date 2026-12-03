@@ -173,6 +173,62 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     out.truncate(PLAY_CANDS);
+
+    // First-hand single-card utility jokers (DNA clones the single card; Sixth Sense destroys a single 6 for a
+    // Spectral). Ensure they are not dropped by raw-score truncation.
+    let psychic = fair
+        .blind
+        .as_ref()
+        .is_some_and(|b| b.active_boss() == Some(crate::blinds::Boss::Psychic));
+    if fair.hands_played_round == 0 && !psychic {
+        use crate::joker_data::JokerKind as J;
+        let forced = fair.forced_card();
+        let mut extra: Vec<Candidate> = Vec::new();
+        let mut queue = |mask: u64| {
+            if mask == 0
+                || mask.count_ones() != 1
+                || out.iter().any(|c| c.mask == mask)
+                || extra.iter().any(|c| c.mask == mask)
+            {
+                return;
+            }
+            extra.push(Candidate {
+                mask,
+                score: crate::bots::preview(&fair, mask),
+            });
+        };
+        if fair.has_joker(J::DNA) {
+            let best_i = (0..fair.hand.len())
+                .filter(|&i| forced.is_none_or(|f| f == i) && !fair.card(fair.hand[i]).face_down)
+                .max_by(|&a, &b| {
+                    crate::value::card_value(&fair, fair.hand[a])
+                        .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                });
+            if let Some(i) = best_i {
+                queue(1u64 << i);
+            }
+        }
+        if fair.has_joker(J::SixthSense) && fair.consumable_room_now() {
+            let six_i = (0..fair.hand.len())
+                .filter(|&i| {
+                    forced.is_none_or(|f| f == i)
+                        && !fair.card(fair.hand[i]).face_down
+                        && fair.card(fair.hand[i]).rank_id() == Some(6)
+                })
+                .min_by(|&a, &b| {
+                    crate::value::card_value(&fair, fair.hand[a])
+                        .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                });
+            if let Some(i) = six_i {
+                queue(1u64 << i);
+            }
+        }
+        if !extra.is_empty() {
+            let keep = out.len().min(PLAY_CANDS.saturating_sub(extra.len()));
+            out.truncate(keep);
+            out.extend(extra);
+        }
+    }
     out
 }
 
@@ -369,6 +425,74 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             break;
         }
     }
+
+    // First-discard utility jokers: Trading Card (single-card destroy + $3) and Burnt Joker (level up the discarded
+    // poker hand). Inject into the 8-slot candidate list when active on the round's first discard.
+    if fair.discards_used_round == 0 && !fair.hand.is_empty() {
+        use crate::joker_data::JokerKind as J;
+        let forced = fair.forced_card();
+        let mut extra: Vec<DiscardCand> = Vec::new();
+        let mut queue_discard = |mask: u64| {
+            if mask == 0
+                || mask.count_ones() > 5
+                || out.iter().any(|d| d.mask == mask)
+                || extra.iter().any(|d| d.mask == mask)
+            {
+                return;
+            }
+            extra.push(DiscardCand {
+                mask,
+                plan: 0,
+                kept: (fair.hand.len() as u32).saturating_sub(mask.count_ones()),
+                need: 0,
+                outs: 0,
+                pile,
+            });
+        };
+        if fair.has_joker(J::TradingCard) {
+            let pick = forced.or_else(|| {
+                (0..fair.hand.len())
+                    .filter(|&i| !fair.card(fair.hand[i]).face_down)
+                    .min_by(|&a, &b| {
+                        let ka = crate::planner::worth_holding(&fair, a);
+                        let kb = crate::planner::worth_holding(&fair, b);
+                        ka.cmp(&kb).then_with(|| {
+                            crate::value::card_value(&fair, fair.hand[a])
+                                .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                        })
+                    })
+            });
+            if let Some(i) = pick {
+                queue_discard(1u64 << i);
+            }
+        }
+        if fair.has_joker(J::BurntJoker) {
+            let rules = crate::scoring::detect_rules(&fair);
+            let best_burnt = crate::planner::shape_candidates(&fair)
+                .into_iter()
+                .filter(|&m| m != 0 && m.count_ones() <= 5)
+                .max_by(|&a, &b| {
+                    let score_hand = |m: u64| {
+                        let cards: Vec<&crate::card::Card> = (0..fair.hand.len())
+                            .filter(|&i| (m >> i) & 1 == 1)
+                            .map(|i| fair.card(fair.hand[i]))
+                            .collect();
+                        let h = crate::poker::detect(&cards, rules).hand;
+                        let info = &fair.hand_levels.hands[h as usize];
+                        (info.level, info.played, h as u8)
+                    };
+                    score_hand(a).cmp(&score_hand(b))
+                });
+            if let Some(m) = best_burnt {
+                queue_discard(m);
+            }
+        }
+        if !extra.is_empty() {
+            let keep = out.len().min(DISCARD_CANDS.saturating_sub(extra.len()));
+            out.truncate(keep);
+            out.extend(extra);
+        }
+    }
     out
 }
 
@@ -551,5 +675,93 @@ mod tests {
         let mut none = vec![0.0f32; DISCARD_SLOTS * DCAND_FEATURES];
         write_discards(&mut none, &run, &[]);
         assert!(none.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn special_jokers_unlock_shape_play_and_discard_candidates() {
+        use crate::card::{Edition, Enhancement, Rank, Seal, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        let mut run = Run::new(crate::RunConfig::new("SPECJ1"));
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+
+        // Set up a hand: 3 Hearts + 2 Diamonds (Smeared Flush!), a Steel Red-Seal King, a plain 6,
+        // and ranks 10, 8, 6, 4 (Four Fingers + Shortcut Straight!).
+        let specs = [
+            (Rank::King, Suit::Hearts, Enhancement::Steel, Seal::Red),
+            (Rank::Ten, Suit::Hearts, Enhancement::None, Seal::None),
+            (Rank::Eight, Suit::Diamonds, Enhancement::None, Seal::None),
+            (Rank::Six, Suit::Hearts, Enhancement::None, Seal::None),
+            (Rank::Four, Suit::Diamonds, Enhancement::None, Seal::None),
+            (Rank::Two, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Two, Suit::Clubs, Enhancement::None, Seal::None),
+            (Rank::Three, Suit::Clubs, Enhancement::None, Seal::None),
+        ];
+        for (i, &(r, s, enh, seal)) in specs.iter().enumerate() {
+            let c = run.card_mut(run.hand[i]);
+            c.rank = r;
+            c.suit = s;
+            c.enhancement = enh;
+            c.seal = seal;
+            c.edition = Edition::None;
+        }
+
+        // 1a. Smeared Joker alone unlocks a Smeared Flush (3 Hearts + 2 Diamonds).
+        run.jokers.push(Joker::new(J::SmearedJoker, 1));
+        let pc_sm = play_candidates(&run, 1);
+        assert!(
+            pc_sm.iter().any(|c| c.score.hand == HandType::Flush),
+            "Smeared Joker must surface a Flush candidate"
+        );
+        // 1b. Four Fingers + Shortcut unlock a 4-card gapped Straight (10-8-6-4).
+        run.jokers.clear();
+        run.jokers.push(Joker::new(J::FourFingers, 2));
+        run.jokers.push(Joker::new(J::Shortcut, 3));
+        let pc_st = play_candidates(&run, 1);
+        assert!(
+            pc_st.iter().any(|c| c.score.hand == HandType::Straight),
+            "Four Fingers + Shortcut must surface a Straight candidate"
+        );
+        // 1c. All three together surface a Straight Flush!
+        run.jokers.push(Joker::new(J::SmearedJoker, 1));
+        let pc_sf = play_candidates(&run, 1);
+        assert!(
+            pc_sf
+                .iter()
+                .any(|c| c.score.hand == HandType::StraightFlush),
+            "Smeared + Four Fingers + Shortcut must surface a Straight Flush"
+        );
+
+        // 2. DNA + Sixth Sense inject single-card Steel Red-Seal King (bit 0) and single 6 (bit 3).
+        run.jokers.clear();
+        run.jokers.push(Joker::new(J::DNA, 4));
+        run.jokers.push(Joker::new(J::SixthSense, 5));
+        let pc2 = play_candidates(&run, 2);
+        assert!(
+            pc2.iter().any(|c| c.mask == (1u64 << 0)),
+            "DNA must include the Steel Red-Seal King single-card play"
+        );
+        assert!(
+            pc2.iter().any(|c| c.mask == (1u64 << 3)),
+            "Sixth Sense must include the single 6 play"
+        );
+
+        // 3. Trading Card injects a 1-card discard; Burnt Joker injects the leveled Pair discard.
+        run.jokers.clear();
+        run.jokers.push(Joker::new(J::TradingCard, 6));
+        run.jokers.push(Joker::new(J::BurntJoker, 7));
+        run.hand_levels.level_up(HandType::Pair, 5);
+        let dc = discard_candidates(&run, 3);
+        assert!(
+            dc.iter().any(|d| d.mask.count_ones() == 1),
+            "Trading Card must include a 1-card discard candidate"
+        );
+        let pair_mask = (1u64 << 5) | (1u64 << 6);
+        assert!(
+            dc.iter().any(|d| d.mask == pair_mask),
+            "Burnt Joker must include discarding the primary leveled Pair"
+        );
     }
 }

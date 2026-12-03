@@ -215,10 +215,22 @@ pub fn quick_best(run: &Run) -> (f64, u64) {
 pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
     let hand = seen(run);
     let n = hand.len();
-    let mut cands: Vec<u64> = Vec::with_capacity(16);
+    let rules = crate::scoring::detect_rules(run);
+    let mut cands: Vec<u64> = Vec::with_capacity(20);
     let mut high = (0u8, 0usize);
     let mut by_rank: [u64; 15] = [0; 15];
     let mut by_suit: [Vec<usize>; 4] = Default::default();
+    let same_suit = |a: Suit, b: Suit| -> bool {
+        a == b
+            || (rules.smeared
+                && matches!(
+                    (a, b),
+                    (Suit::Hearts, Suit::Diamonds)
+                        | (Suit::Diamonds, Suit::Hearts)
+                        | (Suit::Spades, Suit::Clubs)
+                        | (Suit::Clubs, Suit::Spades)
+                ))
+    };
     for (i, c) in hand.iter().enumerate() {
         if c.stone {
             continue;
@@ -228,7 +240,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
         }
         by_rank[c.rank as usize] |= 1 << i;
         for s in Suit::ALL {
-            if c.suit == s || c.wild {
+            if same_suit(c.suit, s) || c.wild {
                 by_suit[s as usize].push(i);
             }
         }
@@ -261,29 +273,75 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
     if let Some(&t) = groups.iter().find(|g| g.count_ones() >= 3) {
         if let Some(&p) = groups.iter().find(|&&g| g != t) {
             cands.push(mask_first(t, 3) | mask_first(p, 2));
+            // Flush House when 3-of-a-kind + pair share a suit (respecting Smeared Joker).
+            for s in Suit::ALL {
+                let sm = by_suit[s as usize].iter().fold(0u64, |m, &i| m | 1 << i);
+                let ts = sm & t;
+                let ps = sm & p;
+                if ts.count_ones() >= 3 && ps.count_ones() >= 2 {
+                    cands.push(mask_first(ts, 3) | mask_first(ps, 2));
+                }
+            }
         }
     }
+    let flush_need = if rules.four_fingers { 4 } else { 5 };
     for s in Suit::ALL {
         let mut cards = by_suit[s as usize].clone();
-        if cards.len() >= 5 {
+        if cards.len() >= flush_need {
             cards.sort_by_key(|&i| std::cmp::Reverse(hand[i].rank));
-            cands.push(cards.iter().take(5).fold(0, |m, &i| m | 1 << i));
+            let take = cards.len().min(5);
+            cands.push(cards.iter().take(take).fold(0, |m, &i| m | 1 << i));
         }
     }
-    for low in 1..=10u8 {
-        let mut mask = 0u64;
-        let mut ok = true;
-        for r in low..low + 5 {
-            let rid = if r == 1 { 14 } else { r as usize };
-            let m = by_rank[rid];
-            if m == 0 {
-                ok = false;
-                break;
+    let straight_need = if rules.four_fingers { 4usize } else { 5usize };
+    if !rules.shortcut && !rules.four_fingers {
+        for low in 1..=10u8 {
+            let mut mask = 0u64;
+            let mut ok = true;
+            for r in low..low + 5 {
+                let rid = if r == 1 { 14 } else { r as usize };
+                let m = by_rank[rid];
+                if m == 0 {
+                    ok = false;
+                    break;
+                }
+                mask |= m.isolate_lowest_one(); // one card of the rank
             }
-            mask |= m.isolate_lowest_one(); // one card of the rank
+            if ok {
+                cands.push(mask);
+            }
         }
-        if ok {
-            cands.push(mask);
+    } else {
+        // Respect Four Fingers (4-card straight) and/or Shortcut (1-rank gaps allowed).
+        let max_step: i32 = if rules.shortcut { 2 } else { 1 };
+        let present: Vec<u8> = (1..=14u8)
+            .rev()
+            .filter(|&r| by_rank[if r == 1 { 14 } else { r as usize }] != 0)
+            .collect();
+        for &start in &present {
+            let mut chain: Vec<u8> = vec![start];
+            let mut cur = start as i32;
+            for &r in &present {
+                let ri = r as i32;
+                if ri < cur && cur - ri <= max_step {
+                    // Don't use Ace as both 14 and 1 in the same straight.
+                    if r == 1 && chain.contains(&14) {
+                        continue;
+                    }
+                    chain.push(r);
+                    cur = ri;
+                    if chain.len() == straight_need {
+                        break;
+                    }
+                }
+            }
+            if chain.len() == straight_need {
+                let mask = chain.iter().fold(0u64, |acc, &r| {
+                    let rid = if r == 1 { 14 } else { r as usize };
+                    acc | by_rank[rid].isolate_lowest_one()
+                });
+                cands.push(mask);
+            }
         }
     }
     if let Some(f) = run.forced_card() {

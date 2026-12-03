@@ -623,9 +623,22 @@ class Parts:
         ok = torch.where(self._c_need_joker_room[c_id], joker_room[:, None], ok)
         return is_c & ok
 
+    def _spendable(self, x):
+        torch = self.t
+        B = x.shape[0]
+        gs, _, _ = self.m.lay["global"]
+        money = x[:, gs + 9] * 25.0
+        if self._j_credit_card >= 0:
+            js, jn, jw = self.m.lay["jokers"]
+            jk = x[:, js:js + jn * jw].reshape(B, jn, jw)
+            j_ids = self.m._joker_ids(jk[:, :, 1], jk[:, :, 0] > 0.5)
+            has_cc = ((jk[:, :, 0] > 0.5) & (j_ids == self._j_credit_card)).any(1)
+            return money + torch.where(has_cc, torch.full_like(money, 20.0), torch.zeros_like(money))
+        return money
+
     def refine_slot_logits(self, x, kind, sl, sok):
-        """Mask structurally illegal slots (eternal SellJoker, unusable consumables/BuyAndUse/PackChoose) purely from
-        x so act() and evaluate() match bit-for-bit."""
+        """Mask structurally illegal slots (eternal SellJoker, unaffordable/full-slot Buy/OpenBooster/RedeemVoucher,
+        unusable consumables/BuyAndUse/PackChoose) purely from x so act() and evaluate() match bit-for-bit."""
         torch = self.t
         B = x.shape[0]
         ok = sok.clone()
@@ -645,7 +658,26 @@ class Parts:
             c_rows = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
             usable = self._consumable_usable(x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True)
             ok[:, a:b] = torch.where(is_use[:, None], ok[:, a:b] & usable, ok[:, a:b])
-        # 3. BuyAndUse: only affordable shop consumables usable immediately in Shop (never targeted Tarots).
+        # 3. Buy: affordable shop items that fit in joker/consumable slots (Negative always fits).
+        is_buy = kind == BUY
+        if is_buy.any() and self._n_cons:
+            a, b = self.m.spans["shop_row"]
+            ss, sn, sw = self.m.lay["shop_row"]
+            jw = self.m.lay["jokers"][2]
+            sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
+            gs, _, _ = self.m.lay["global"]
+            joker_room = torch.round(x[:, gs + 17] * 5.0).long() < torch.round(x[:, gs + 13] * 5.0).long()
+            cs, cn, cw = self.m.lay["consumables"]
+            n_cons = (x[:, cs:cs + cn * cw].reshape(B, cn, cw)[:, :, 0] > 0.5).sum(1)
+            cons_room = n_cons < torch.round(x[:, gs + 14] * 2.0).long()
+            spendable = self._spendable(x)
+            cost = sr[:, :, sw - 1] * 5.0
+            afford = (cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3)
+            j_ok = (sr[:, :, 0] > 0.5) & ((sr[:, :, 3 + 6] > 0.5) | joker_room[:, None])
+            c_ok = (sr[:, :, 1] > 0.5) & ((sr[:, :, 3 + jw + self._n_cons] > 0.5) | cons_room[:, None])
+            card_ok = sr[:, :, 2] > 0.5
+            ok[:, a:b] = torch.where(is_buy[:, None], ok[:, a:b] & afford & (j_ok | c_ok | card_ok), ok[:, a:b])
+        # 4. BuyAndUse: only affordable shop consumables usable immediately in Shop (never targeted Tarots).
         is_bau = kind == BUY_AND_USE
         if is_bau.any() and self._n_cons:
             a, b = self.m.spans["shop_row"]
@@ -654,27 +686,38 @@ class Parts:
             sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
             c_oh = sr[:, :, 3 + jw:3 + jw + self._n_cons]
             usable = self._consumable_usable(x, c_oh, sr[:, :, 1] > 0.5, from_slots=False)
-            gs, _, gw = self.m.lay["global"]
-            money = x[:, gs + 9] * 25.0
-            if self._j_credit_card >= 0:
-                js, jn, jw2 = self.m.lay["jokers"]
-                jk = x[:, js:js + jn * jw2].reshape(B, jn, jw2)
-                j_ids = self.m._joker_ids(jk[:, :, 1], jk[:, :, 0] > 0.5)
-                has_cc = ((jk[:, :, 0] > 0.5) & (j_ids == self._j_credit_card)).any(1)
-                spendable = money + torch.where(has_cc, torch.full_like(money, 20.0), torch.zeros_like(money))
-            else:
-                spendable = money
+            spendable = self._spendable(x)
             cost = sr[:, :, sw - 1] * 5.0
-            afford = cost <= spendable[:, None] + 1e-3
+            afford = (cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3)
             ok[:, a:b] = torch.where(is_bau[:, None], ok[:, a:b] & usable & afford, ok[:, a:b])
-        # 4. PackChoose: usable consumables, Negative or room-fitting jokers, and any playing card.
+        # 5. OpenBooster: only affordable boosters.
+        is_pack_open = kind == OPEN_BOOSTER
+        if is_pack_open.any():
+            a, b = self.m.spans["boosters"]
+            bs, bn, bw = self.m.lay["boosters"]
+            bo = x[:, bs:bs + bn * bw].reshape(B, bn, bw)
+            spendable = self._spendable(x)
+            cost = bo[:, :, bw - 1] * 5.0
+            afford = (bo[:, :, 0] > 0.5) & ((cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3))
+            ok[:, a:b] = torch.where(is_pack_open[:, None], ok[:, a:b] & afford, ok[:, a:b])
+        # 6. RedeemVoucher: only affordable vouchers.
+        is_vouch = kind == REDEEM_VOUCHER
+        if is_vouch.any():
+            a, b = self.m.spans["shop_vouchers"]
+            vs, vn, vw = self.m.lay["shop_vouchers"]
+            vo = x[:, vs:vs + vn * vw].reshape(B, vn, vw)
+            spendable = self._spendable(x)
+            cost = vo[:, :, vw - 1] * 10.0
+            afford = (vo[:, :, 0] > 0.5) & (cost <= spendable[:, None] + 1e-3)
+            ok[:, a:b] = torch.where(is_vouch[:, None], ok[:, a:b] & afford, ok[:, a:b])
+        # 7. PackChoose: usable consumables, Negative or room-fitting jokers, and any playing card.
         is_pack = kind == PACK_CHOOSE
         if is_pack.any() and self._n_cons:
             a, b = self.m.spans["pack"]
             ps, pn, pw = self.m.lay["pack"]
             jw = self.m.lay["jokers"][2]
             pk = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
-            gs, _, gw = self.m.lay["global"]
+            gs, _, _ = self.m.lay["global"]
             joker_room = torch.round(x[:, gs + 17] * 5.0).long() < torch.round(x[:, gs + 13] * 5.0).long()
             j_ok = (pk[:, :, 0] > 0.5) & ((pk[:, :, 3 + 6] > 0.5) | joker_room[:, None])
             c_ok = self._consumable_usable(x, pk[:, :, 3 + jw:3 + jw + self._n_cons], pk[:, :, 1] > 0.5, from_slots=False)

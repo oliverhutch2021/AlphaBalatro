@@ -82,6 +82,17 @@ impl Run {
         self.consumables.len() as i32 + need <= self.consumable_slots
     }
 
+    pub(crate) fn can_buy_slot(&self, slot: &RowSlot) -> bool {
+        if !self.can_afford(slot.cost) {
+            return false;
+        }
+        match &slot.item {
+            RowItem::Joker(j) => self.joker_room(j.edition),
+            RowItem::Consumable(c) => self.consumable_room(c.edition),
+            RowItem::Card(_) => true,
+        }
+    }
+
     // -------------------------------------------------------------- reroll
 
     /// `calculate_reroll_cost`.

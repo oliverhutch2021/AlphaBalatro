@@ -357,3 +357,37 @@ def test_aura_and_slot_legality_masks_and_act_eval_parity():
     assert bool(cards[0, 1].item()) and not bool(cards[0, 0].item())
     lp_ev, _, _ = pp.evaluate(x, legal_use, k, sl, to, cards)
     assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+    # 3. Shop Buy / OpenBooster / RedeemVoucher mask unaffordable or slot-blocked items.
+    xs = torch.zeros((1, model.n_in), dtype=torch.float32)
+    xs[0, gs + 3] = 1.0          # Phase::Shop
+    xs[0, gs + 9] = 4.0 / 25.0   # money = $4
+    xs[0, gs + 13] = 5.0 / 5.0   # joker_slots = 5
+    xs[0, gs + 14] = 2.0 / 2.0   # consumable_slots = 2
+    xs[0, gs + 17] = 5.0 / 5.0   # n_jokers = 5 (full!)
+    ss, _, sw = lay["shop_row"]
+    # Slot 0: non-Negative Joker costing $3 (blocked by full joker slots)
+    xs[0, ss + 0] = 1.0
+    xs[0, ss + sw - 1] = 3.0 / 5.0
+    # Slot 1: Consumable costing $3 (affordable + consumable room!)
+    xs[0, ss + sw + 1] = 1.0
+    xs[0, ss + sw + sw - 1] = 3.0 / 5.0
+    legal_buy = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+    legal_buy[0, tp.BUY] = True
+    k, sl, to, cards, lp_act, _ = pp.act(xs, legal_buy, greedy=True)
+    assert int(sl.item()) == 1
+    lp_ev, _, _ = pp.evaluate(xs, legal_buy, k, sl, to, cards)
+    assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+    bs, _, bw = lay["boosters"]
+    # Booster 0: $6 (unaffordable), Booster 1: $4 (affordable!)
+    xs[0, bs + 0] = 1.0
+    xs[0, bs + bw - 1] = 6.0 / 5.0
+    xs[0, bs + bw + 0] = 1.0
+    xs[0, bs + bw + bw - 1] = 4.0 / 5.0
+    legal_bo = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+    legal_bo[0, tp.OPEN_BOOSTER] = True
+    k, sl, to, cards, lp_act, _ = pp.act(xs, legal_bo, greedy=True)
+    assert int(sl.item()) == 1
+    lp_ev, _, _ = pp.evaluate(xs, legal_bo, k, sl, to, cards)
+    assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5

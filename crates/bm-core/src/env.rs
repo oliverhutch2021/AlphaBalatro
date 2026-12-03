@@ -130,7 +130,7 @@ pub fn legal_kinds(run: &Run) -> [bool; N_MOVE_KINDS] {
             k[MoveKind::Reroll as usize] =
                 run.reroll_cost == 0 || run.spendable() - run.reroll_cost >= 0;
             if let Some(s) = run.shop.as_ref() {
-                k[MoveKind::Buy as usize] = !s.row.is_empty();
+                k[MoveKind::Buy as usize] = s.row.iter().any(|r| run.can_buy_slot(r));
                 k[MoveKind::BuyAndUse as usize] = s.row.iter().any(|r| {
                     matches!(
                         &r.item,
@@ -143,8 +143,12 @@ pub fn legal_kinds(run: &Run) -> [bool; N_MOVE_KINDS] {
                                 )
                     )
                 });
-                k[MoveKind::RedeemVoucher as usize] = !s.vouchers.is_empty();
-                k[MoveKind::OpenBooster as usize] = s.boosters.iter().any(|b| b.is_some());
+                k[MoveKind::RedeemVoucher as usize] =
+                    s.vouchers.iter().any(|v| v.cost <= run.spendable());
+                k[MoveKind::OpenBooster as usize] = s
+                    .boosters
+                    .iter()
+                    .any(|b| b.as_ref().is_some_and(|b| run.can_afford(b.cost)));
             }
         }
         Phase::Pack => {
