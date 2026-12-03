@@ -391,3 +391,14 @@ def test_aura_and_slot_legality_masks_and_act_eval_parity():
     assert int(sl.item()) == 1
     lp_ev, _, _ = pp.evaluate(xs, legal_bo, k, sl, to, cards)
     assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+    # 4. Exact float32 (act) vs float16 buf_x (evaluate) parity on exact boundary dollars ($5, $10, $20).
+    for exact_m in (5.0, 10.0, 20.0):
+        xb = xs.clone()
+        xb[0, gs + 9] = exact_m / 25.0
+        xb[0, bs + bw - 1] = exact_m / 5.0
+        xb[0, bs + bw + bw - 1] = (exact_m + 1.0) / 5.0
+        k, sl, to, cards, lp_act, _ = pp.act(xb, legal_bo, greedy=True)
+        assert int(sl.item()) == 0
+        lp_ev, _, _ = pp.evaluate(xb.half().float(), legal_bo, k, sl, to, cards)
+        assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-3

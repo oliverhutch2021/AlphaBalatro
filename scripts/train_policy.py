@@ -627,7 +627,9 @@ class Parts:
         torch = self.t
         B = x.shape[0]
         gs, _, _ = self.m.lay["global"]
-        money = x[:, gs + 9] * 25.0
+        # Round to integer dollars so float32 (act) and float16 buf_x (evaluate) agree bit-for-bit on exact boundaries
+        # like $5, $10, $20 where float16(10/25)*25 = 9.99756.
+        money = torch.round(x[:, gs + 9].float() * 25.0)
         if self._j_credit_card >= 0:
             js, jn, jw = self.m.lay["jokers"]
             jk = x[:, js:js + jn * jw].reshape(B, jn, jw)
@@ -666,13 +668,13 @@ class Parts:
             jw = self.m.lay["jokers"][2]
             sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
             gs, _, _ = self.m.lay["global"]
-            joker_room = torch.round(x[:, gs + 17] * 5.0).long() < torch.round(x[:, gs + 13] * 5.0).long()
+            joker_room = torch.round(x[:, gs + 17].float() * 5.0).long() < torch.round(x[:, gs + 13].float() * 5.0).long()
             cs, cn, cw = self.m.lay["consumables"]
             n_cons = (x[:, cs:cs + cn * cw].reshape(B, cn, cw)[:, :, 0] > 0.5).sum(1)
-            cons_room = n_cons < torch.round(x[:, gs + 14] * 2.0).long()
+            cons_room = n_cons < torch.round(x[:, gs + 14].float() * 2.0).long()
             spendable = self._spendable(x)
-            cost = sr[:, :, sw - 1] * 5.0
-            afford = (cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3)
+            cost = torch.round(sr[:, :, sw - 1].float() * 5.0)
+            afford = (cost <= 0.0) | (cost <= spendable[:, None])
             j_ok = (sr[:, :, 0] > 0.5) & ((sr[:, :, 3 + 6] > 0.5) | joker_room[:, None])
             c_ok = (sr[:, :, 1] > 0.5) & ((sr[:, :, 3 + jw + self._n_cons] > 0.5) | cons_room[:, None])
             card_ok = sr[:, :, 2] > 0.5
@@ -687,8 +689,8 @@ class Parts:
             c_oh = sr[:, :, 3 + jw:3 + jw + self._n_cons]
             usable = self._consumable_usable(x, c_oh, sr[:, :, 1] > 0.5, from_slots=False)
             spendable = self._spendable(x)
-            cost = sr[:, :, sw - 1] * 5.0
-            afford = (cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3)
+            cost = torch.round(sr[:, :, sw - 1].float() * 5.0)
+            afford = (cost <= 0.0) | (cost <= spendable[:, None])
             ok[:, a:b] = torch.where(is_bau[:, None], ok[:, a:b] & usable & afford, ok[:, a:b])
         # 5. OpenBooster: only affordable boosters.
         is_pack_open = kind == OPEN_BOOSTER
@@ -697,8 +699,8 @@ class Parts:
             bs, bn, bw = self.m.lay["boosters"]
             bo = x[:, bs:bs + bn * bw].reshape(B, bn, bw)
             spendable = self._spendable(x)
-            cost = bo[:, :, bw - 1] * 5.0
-            afford = (bo[:, :, 0] > 0.5) & ((cost <= 1e-3) | (cost <= spendable[:, None] + 1e-3))
+            cost = torch.round(bo[:, :, bw - 1].float() * 5.0)
+            afford = (bo[:, :, 0] > 0.5) & ((cost <= 0.0) | (cost <= spendable[:, None]))
             ok[:, a:b] = torch.where(is_pack_open[:, None], ok[:, a:b] & afford, ok[:, a:b])
         # 6. RedeemVoucher: only affordable vouchers.
         is_vouch = kind == REDEEM_VOUCHER
@@ -707,8 +709,8 @@ class Parts:
             vs, vn, vw = self.m.lay["shop_vouchers"]
             vo = x[:, vs:vs + vn * vw].reshape(B, vn, vw)
             spendable = self._spendable(x)
-            cost = vo[:, :, vw - 1] * 10.0
-            afford = (vo[:, :, 0] > 0.5) & (cost <= spendable[:, None] + 1e-3)
+            cost = torch.round(vo[:, :, vw - 1].float() * 10.0)
+            afford = (vo[:, :, 0] > 0.5) & (cost <= spendable[:, None])
             ok[:, a:b] = torch.where(is_vouch[:, None], ok[:, a:b] & afford, ok[:, a:b])
         # 7. PackChoose: usable consumables, Negative or room-fitting jokers, and any playing card.
         is_pack = kind == PACK_CHOOSE
