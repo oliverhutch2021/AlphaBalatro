@@ -437,45 +437,58 @@ def train_rft(a) -> dict:
     if not chunks:
         raise SystemExit(f"no chunk-*.npz files found in {data_dir}")
 
-    obs_l, leg_l, k_l, s_l, t_l, c_l, st_l, rid_l = [], [], [], [], [], [], [], []
-    won_l, est_l, pos_l, cw_l = [], [], [], []
+    # Pre-scan chunk lengths so we preallocate once (halves peak RAM vs np.concatenate!).
+    total_n = 0
+    obs_dim = 0
+    leg_dim = 0
     has_critic_labels = True
+    chunk_lens: list[int] = []
     for p in chunks:
-        z = np.load(p)
-        obs_l.append(z["obs"])
-        leg_l.append(z["legal"])
-        k_l.append(z["kind"])
-        s_l.append(z["slot"])
-        t_l.append(z["to"])
-        c_l.append(z["cards"])
-        st_l.append(z["stake"])
-        rid_l.append(z["run_id"])
-        if "won" in z:
-            won_l.append(z["won"])
-            est_l.append(z["end_stage"])
-            pos_l.append(z["pos"])
-            cw_l.append(z["critic_weight"])
-        else:
-            has_critic_labels = False
-            n_c = len(z["kind"])
-            won_l.append(np.ones(n_c, dtype=np.uint8))
-            est_l.append(np.full(n_c, 24, dtype=np.uint8))
-            pos_l.append(np.zeros(n_c, dtype=np.uint8))
-            cw_l.append(np.ones(n_c, dtype=np.float32))
+        with np.load(p) as z:
+            sh = z["obs"].shape
+            chunk_lens.append(sh[0])
+            total_n += sh[0]
+            obs_dim = sh[1]
+            leg_dim = z["legal"].shape[1]
+            if "won" not in z:
+                has_critic_labels = False
 
-    obs = np.concatenate(obs_l, axis=0)
-    legal = np.concatenate(leg_l, axis=0)
-    kind = np.concatenate(k_l, axis=0)
-    slot = np.concatenate(s_l, axis=0)
-    to = np.concatenate(t_l, axis=0)
-    cards_u32 = np.concatenate(c_l, axis=0)
-    stake = np.concatenate(st_l, axis=0)
-    run_id = np.concatenate(rid_l, axis=0)
-    won = np.concatenate(won_l, axis=0)
-    end_stage = np.concatenate(est_l, axis=0)
-    pos = np.concatenate(pos_l, axis=0)
-    critic_w = np.concatenate(cw_l, axis=0)
-    del obs_l, leg_l, k_l, s_l, t_l, c_l, st_l, rid_l, won_l, est_l, pos_l, cw_l
+    obs = np.empty((total_n, obs_dim), dtype=np.float16)
+    legal = np.empty((total_n, leg_dim), dtype=bool)
+    kind = np.empty(total_n, dtype=np.uint8)
+    slot = np.empty(total_n, dtype=np.int8)
+    to = np.empty(total_n, dtype=np.int8)
+    cards_u32 = np.empty(total_n, dtype=np.uint32)
+    stake = np.empty(total_n, dtype=np.uint8)
+    run_id = np.empty(total_n, dtype=np.int32)
+    won = np.empty(total_n, dtype=np.uint8)
+    end_stage = np.empty(total_n, dtype=np.uint8)
+    pos = np.empty(total_n, dtype=np.uint8)
+    critic_w = np.empty(total_n, dtype=np.float32)
+
+    cur = 0
+    for p, n_c in zip(chunks, chunk_lens):
+        nxt = cur + n_c
+        with np.load(p) as z:
+            obs[cur:nxt] = z["obs"]
+            legal[cur:nxt] = z["legal"]
+            kind[cur:nxt] = z["kind"]
+            slot[cur:nxt] = z["slot"]
+            to[cur:nxt] = z["to"]
+            cards_u32[cur:nxt] = z["cards"]
+            stake[cur:nxt] = z["stake"]
+            run_id[cur:nxt] = z["run_id"]
+            if "won" in z:
+                won[cur:nxt] = z["won"]
+                end_stage[cur:nxt] = z["end_stage"]
+                pos[cur:nxt] = z["pos"]
+                critic_w[cur:nxt] = z["critic_weight"]
+            else:
+                won[cur:nxt] = 1
+                end_stage[cur:nxt] = 24
+                pos[cur:nxt] = 0
+                critic_w[cur:nxt] = 1.0
+        cur = nxt
 
     # Split train / held-out validation strictly by whole run_id.
     unique_runs = np.unique(run_id)
