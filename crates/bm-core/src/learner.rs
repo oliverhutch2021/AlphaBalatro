@@ -29,10 +29,10 @@ pub struct Capacity {
     pub clear: [f64; ASKS],
 }
 
-/// Against every ask the read is the same (the coming round's deal, with no boss effect): the boss's effect on a deal
-/// already made isn't reproduced by `quick_best` (debuffs are set as cards are drawn), so this ante's boss is read as
-/// its target only. Its rank agreement with the value's power read (`multipliers::power`, whole rounds played) was
-/// 0.90 on 371 shop states of light-teacher runs at antes 2 and up; against the boss with its effect, 0.39.
+/// `asks[0]` and `asks[2..]` read against the coming round's plain deal; `asks[1]` (this ante's boss) applies
+/// `run.boss`'s actual effect (Needle hands, Flint halving, Plant/suit/Pillar debuffs, Psychic 5-card rule, Manacle
+/// hand size, Eye no-repeat hands, Crimson Heart joker debuff, Cerulean Bell forced card, Verdant Leaf debuff unless
+/// a non-eternal joker can be sold; Chicot disables the boss) on fair copies without touching hidden `sort_id`.
 ///
 /// The asks (chips) for `run` as it stands: (this ante's next blind, its boss, the next ante's three, the boss two
 /// antes on). A boss not yet known counts as a plain boss (x2).
@@ -61,13 +61,126 @@ pub fn asks(run: &Run) -> [f64; ASKS] {
     ]
 }
 
+/// Distinct-hand-type capacity under The Eye: sum of the best score for each distinct hand type, up to `hands` hands.
+fn eye_capacity(run: &Run, hands: usize) -> f64 {
+    let mut best_by_type = [0.0f64; 12];
+    for m in crate::planner::shape_candidates(run) {
+        if m == 0 || m.count_ones() > 5 {
+            continue;
+        }
+        let h = crate::bots::preview(run, m);
+        let idx = h.hand as usize;
+        if idx < best_by_type.len() && h.score > best_by_type[idx] {
+            best_by_type[idx] = h.score;
+        }
+    }
+    best_by_type.sort_by(|a, b| b.total_cmp(a));
+    best_by_type.into_iter().take(hands).sum::<f64>()
+}
+
+/// Capacity (`ln(chips)`) on one fair deal `c` when facing `boss` (already reordered jokers, fair-play invariant).
+fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_best: f64, plain_ln: f64) -> f64 {
+    use crate::joker_data::JokerKind as J;
+    let already_boss = c.blind.as_ref().is_some_and(|b| b.boss().is_some());
+    // Chicot disables any boss blind on blind start.
+    if c.jokers.iter().any(|j| j.kind == J::Chicot && !j.debuffed) {
+        if !run_in_round {
+            return plain_ln;
+        }
+        let full_hands = (c.hands_per_round.max(1) + 3 * c.count_jokers(J::Burglar) as i32).max(1) as f64;
+        return (plain_best.max(1.0) * full_hands).ln();
+    }
+    let full_hands = if run_in_round && !already_boss {
+        (c.hands_per_round.max(1) + 3 * c.count_jokers(J::Burglar) as i32).max(1)
+    } else {
+        c.hands_left.max(1)
+    };
+    if already_boss {
+        if boss == Boss::Eye && !c.blind.as_ref().is_some_and(|b| b.disabled) && full_hands > 1 {
+            return eye_capacity(c, full_hands as usize).max(1.0).ln();
+        }
+        return plain_ln;
+    }
+    match boss {
+        Boss::Needle => {
+            // Needle sets hands to 1, then Burglar adds +3 per Burglar during SettingBlind.
+            let hands = (1 + 3 * c.count_jokers(J::Burglar) as i32).max(1) as f64;
+            (plain_best.max(1.0) * hands).ln()
+        }
+        Boss::Eye => {
+            if full_hands <= 1 {
+                (plain_best.max(1.0) * full_hands as f64).ln()
+            } else {
+                eye_capacity(c, full_hands as usize).max(1.0).ln()
+            }
+        }
+        Boss::Flint
+        | Boss::Plant
+        | Boss::Club
+        | Boss::Goad
+        | Boss::Head
+        | Boss::Window
+        | Boss::Pillar
+        | Boss::Psychic
+        | Boss::Manacle
+        | Boss::CrimsonHeart
+        | Boss::CeruleanBell
+        | Boss::VerdantLeaf => {
+            let mut b = c.clone();
+            b.hands_left = full_hands;
+            b.force_blind(BlindKind::Boss(boss));
+            match boss {
+                Boss::Manacle => {
+                    let max_h = b.hand_size().max(0) as usize;
+                    while b.hand.len() > max_h {
+                        if let Some(id) = b.hand.pop() {
+                            b.deck.push(id);
+                        }
+                    }
+                }
+                Boss::CrimsonHeart if !b.jokers.is_empty() => {
+                    // Deterministic round-robin over visible joker slots (never hidden sort_id).
+                    let pick = deal_idx % b.jokers.len();
+                    for i in 0..b.jokers.len() {
+                        b.set_joker_debuff(i, i == pick);
+                    }
+                }
+                Boss::CeruleanBell if !b.hand.is_empty() => {
+                    // Deterministic pick over visible hand order (never hidden sort_id).
+                    let pick = deal_idx % b.hand.len();
+                    let id = b.hand[pick];
+                    b.card_mut(id).forced = true;
+                }
+                Boss::VerdantLeaf => {
+                    if let Some(m) = crate::teacher::verdant_sale(&b) {
+                        let _ = crate::env::apply(&mut b, m.0, m.1);
+                    }
+                }
+                _ => {}
+            }
+            let (best, _) = crate::planner::quick_best(&b);
+            let hands = b.hands_left.max(1) as f64;
+            (best.max(1.0) * hands).ln()
+        }
+        _ => {
+            if run_in_round {
+                (plain_best.max(1.0) * full_hands as f64).ln()
+            } else {
+                plain_ln
+            }
+        }
+    }
+}
+
 /// The build's capacity on `deals` fair deals of its coming round (salt from the screen: `screen_salt`).
 pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
     if run.phase == Phase::GameOver || run.won {
         return None;
     }
     let asks = asks(run);
+    let run_in_round = run.phase == Phase::Round;
     let mut lns = Vec::with_capacity(deals as usize);
+    let mut boss_lns = Vec::with_capacity(deals as usize);
     for k in 0..deals {
         let mut c = next_round_fair(run, salt.wrapping_add(k.wrapping_mul(0x9E37_79B9)))?;
         while let Some(m) = crate::teacher::reorder(&c) {
@@ -77,7 +190,10 @@ pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
         }
         let (best, _) = crate::planner::quick_best(&c);
         let hands = c.hands_left.max(1) as f64;
-        lns.push((best.max(1.0) * hands).ln());
+        let ln_k = (best.max(1.0) * hands).ln();
+        let boss_ln_k = boss_deal_ln(&c, run_in_round, run.boss, k as usize, best, ln_k);
+        lns.push(ln_k);
+        boss_lns.push(boss_ln_k);
     }
     if lns.is_empty() {
         return None;
@@ -88,8 +204,9 @@ pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
     let mut clear = [0.0; ASKS];
     for (i, &ask) in asks.iter().enumerate() {
         let l = ask.max(1.0).ln();
-        margin[i] = lns.iter().map(|x| x - l).sum::<f64>() / n;
-        clear[i] = lns.iter().filter(|&&x| x >= l).count() as f64 / n;
+        let sample = if i == 1 { &boss_lns } else { &lns };
+        margin[i] = sample.iter().map(|x| x - l).sum::<f64>() / n;
+        clear[i] = sample.iter().filter(|&&x| x >= l).count() as f64 / n;
     }
     Some(Capacity { ln, margin, clear })
 }
@@ -762,6 +879,90 @@ mod tests {
         assert!(
             dc.iter().any(|d| d.mask == pair_mask),
             "Burnt Joker must include discarding the primary leveled Pair"
+        );
+    }
+
+    #[test]
+    fn fast_capacity_reflects_upcoming_boss_effects() {
+        use crate::blinds::Boss;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. The Needle cuts hands from 4 -> 1 (1x target, 1/4 hands => ~ln(2) lower margin than a plain 2x boss),
+        //    while Burglar restores +3 hands (4 hands vs 1x target => higher margin than plain 2x boss!).
+        let mut run = Run::new(crate::RunConfig::new("BOSSCAP1"));
+        run.boss = Boss::Hook;
+        let cap_hook = fast_capacity(&run, 11, DEALS).unwrap();
+        run.boss = Boss::Needle;
+        let cap_needle = fast_capacity(&run, 11, DEALS).unwrap();
+        assert!(
+            cap_needle.margin[1] < cap_hook.margin[1] - 0.5,
+            "Needle (1 hand) must sharply reduce boss margin vs Hook: needle={:.3}, hook={:.3}",
+            cap_needle.margin[1],
+            cap_hook.margin[1]
+        );
+        // Plain asks (0, 2..5) must stay identical.
+        assert!((cap_needle.margin[0] - cap_hook.margin[0]).abs() < 1e-9);
+        run.jokers.push(Joker::new(J::Burglar, 1));
+        let cap_needle_burglar = fast_capacity(&run, 11, DEALS).unwrap();
+        assert!(
+            cap_needle_burglar.margin[1] > cap_needle.margin[1] + 1.0,
+            "Burglar must counter The Needle in boss capacity"
+        );
+
+        // 2. Chicot disables The Flint so boss margin equals Hook.
+        let mut flint = Run::new(crate::RunConfig::new("BOSSCAP2"));
+        flint.boss = Boss::Hook;
+        let c_plain = fast_capacity(&flint, 13, DEALS).unwrap();
+        flint.boss = Boss::Flint;
+        let c_flint = fast_capacity(&flint, 13, DEALS).unwrap();
+        assert!(
+            c_flint.margin[1] < c_plain.margin[1] - 0.8,
+            "The Flint must sharply reduce boss margin: flint={:.3}, hook={:.3}",
+            c_flint.margin[1],
+            c_plain.margin[1]
+        );
+        flint.jokers.push(Joker::new(J::Chicot, 2));
+        let c_flint_chicot = fast_capacity(&flint, 13, DEALS).unwrap();
+        flint.boss = Boss::Hook;
+        let c_hook_chicot = fast_capacity(&flint, 13, DEALS).unwrap();
+        assert!(
+            (c_flint_chicot.margin[1] - c_hook_chicot.margin[1]).abs() < 1e-9,
+            "Chicot must neutralize boss penalty in fast_capacity"
+        );
+
+        // 3. The Eye penalizes a one-trick Pair build compared to repeating Pair 4 times.
+        let mut eye = Run::new(crate::RunConfig::new("BOSSCAP3"));
+        eye.hand_levels.level_up(HandType::Pair, 12);
+        eye.boss = Boss::Hook;
+        let c_eye_hook = fast_capacity(&eye, 17, DEALS).unwrap();
+        eye.boss = Boss::Eye;
+        let c_eye = fast_capacity(&eye, 17, DEALS).unwrap();
+        assert!(
+            c_eye.margin[1] < c_eye_hook.margin[1] - 0.3,
+            "The Eye must penalize a heavily leveled single hand type: eye={:.3}, hook={:.3}",
+            c_eye.margin[1],
+            c_eye_hook.margin[1]
+        );
+
+        // 4. Verdant Leaf: all-Eternal Gold Stake jokers stay debuffed vs a sellable common joker.
+        let mut leaf = Run::new(crate::RunConfig::new("BOSSCAP4"));
+        leaf.boss = Boss::VerdantLeaf;
+        let mut j1 = Joker::new(J::ScaryFace, 3);
+        j1.eternal = true;
+        let mut j2 = Joker::new(J::SmileyFace, 4);
+        j2.eternal = true;
+        leaf.jokers.push(j1);
+        leaf.jokers.push(j2);
+        let c_leaf_eternal = fast_capacity(&leaf, 19, DEALS).unwrap();
+        leaf.jokers.push(Joker::new(J::Joker, 5)); // non-eternal sellable fodder
+        let c_leaf_sellable = fast_capacity(&leaf, 19, DEALS).unwrap();
+        assert!(
+            c_leaf_sellable.margin[1] > c_leaf_eternal.margin[1],
+            "Sellable fodder joker must improve Verdant Leaf boss margin vs all-eternal: sellable={:.3}, eternal={:.3}",
+            c_leaf_sellable.margin[1],
+            c_leaf_eternal.margin[1]
         );
     }
 }
