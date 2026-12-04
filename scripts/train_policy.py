@@ -197,7 +197,8 @@ def hand_features(torch, raw):
 
 
 def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True,
-                effects: bool = True, full_actions: bool = False, no_move_card: bool = False):
+                effects: bool = True, full_actions: bool = False, no_move_card: bool = False,
+                stage_head: bool = False):
     nn = torch.nn
     lay = layout()
     e = engine()
@@ -212,13 +213,14 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             super().__init__()
             self.cfg = {"d": d, "layers": layers, "heads": heads, "ff": ff, "discards": discards,
                         "effects": use_effects, "full_actions": bool(full_actions),
-                        "no_move_card": bool(no_move_card)}
+                        "no_move_card": bool(no_move_card), "stage_head": bool(stage_head)}
             # With discards off (S, lab #38: smoke-2's recipe on the layout-4 code, `--no-discard-cands`), the discard
             # candidates' tokens are never present: a discard picks its cards with the card head, as before them.
             self.discards = discards
             self.effects = use_effects
             self.full_actions = bool(full_actions)
             self.no_move_card = bool(no_move_card)
+            self.has_stage_head = bool(stage_head)
             self.lay = lay
             self.proj = nn.ModuleDict({g: nn.Linear(lay[g][2] + (HAND_EXTRA if g == "hand" else 0), d)
                                        for g in GROUPS})
@@ -250,6 +252,9 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             # real signal in the advantage, and the spread's rescaling kept it there.
             nn.init.zeros_(self.value_head[-1].weight)
             nn.init.zeros_(self.value_head[-1].bias)
+            if self.has_stage_head:
+                # 25-way ending-stage auxiliary head (blinds 0..23 + 24 win) for sharp early-ante representation.
+                self.stage_head = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 25))
             self.kind_emb = nn.Embedding(N_KINDS, d)
             self.q_slot, self.k_slot = nn.Linear(d, d), nn.Linear(d, d)
             self.q_to, self.k_to = nn.Linear(d, d), nn.Linear(d, d)
@@ -382,6 +387,10 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
         def value(self, cls):
             """(B, N_VALUES): the win and depth values, each in units of its running spread."""
             return self.value_head(cls).float()
+
+        def stage_logits(self, cls):
+            """(B, 25): auxiliary ending-stage logits when `stage_head=True`."""
+            return self.stage_head(cls).float() if self.has_stage_head else None
 
     return Policy()
 
@@ -934,6 +943,7 @@ def load_model(torch, path: Path, device):
     cfg.setdefault("effects", False)  # older checkpoints trained without fixed item-effect projections
     cfg.setdefault("full_actions", False)  # older checkpoints masked BuyAndUse and RerollBoss
     cfg.setdefault("no_move_card", False)  # older checkpoints allowed MoveCard
+    cfg.setdefault("stage_head", False)  # older checkpoints had no 25-way ending-stage aux head
     model = build_model(torch, **cfg).to(device)
     if upgraded:
         upgrade_v3(torch, ck, model)
@@ -2556,6 +2566,8 @@ def ppo(a) -> dict:
         # The first updates from a copied network train its value head only, on the network's own runs: how it
         # plays stays exactly the copy until the value can judge its moves.
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
+        # With --joint-value, allow value gradients through the transformer backbone once warmup ends.
+        pp.value_detached = True if (warm or not getattr(a, "joint_value", False)) else False
         batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh)
         braked = False
         brake_at = None
@@ -2603,7 +2615,7 @@ def ppo(a) -> dict:
                                       f"micro-batch is now {a.micro}.", flush=True)
                         break
                     except torch.cuda.OutOfMemoryError:
-                        if a.micro <= 128:
+                        if a.micro <= 64:
                             raise
                         opt.zero_grad(set_to_none=True)
                         torch.cuda.empty_cache()
@@ -2976,6 +2988,8 @@ def main() -> None:
     p.add_argument("--max-grad", type=float, default=0.5)
     p.add_argument("--save-minutes", type=float, default=10.0)
     p.add_argument("--value-warmup", type=int, default=20, help="updates that train only the value, from --init")
+    p.add_argument("--joint-value", action="store_true",
+                   help="backpropagate value-head gradients into the transformer backbone after value warmup")
     p.add_argument("--init-beta", type=float, default=None,
                    help="initial depth-head weight beta (overrides --init checkpoint beta; default: inherit or 1.0)")
     p.add_argument("--judge-runs", type=int, default=2000, help="runs the best network and collapses are judged on")

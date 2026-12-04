@@ -193,3 +193,62 @@ class VecEnv:
     def screen(self, i: int) -> dict:
         """What run `i` shows on screen (for viewers and debugging)."""
         return self._env.screen(i)
+
+    def phases(self) -> np.ndarray:
+        """uint8 (n,): 0 BlindSelect, 1 Round, 2 RoundEval, 3 Shop, 4 Pack, 5 GameOver."""
+        out = np.zeros(self.n, np.uint8)
+        self._env.phases_into(out)
+        return out
+
+    def antes(self) -> np.ndarray:
+        """int32 (n,): current ante of each env."""
+        out = np.zeros(self.n, np.int32)
+        self._env.antes_into(out)
+        return out
+
+    def observe_subset(self, indices: list[int]) -> np.ndarray:
+        """float32 (len(indices), OBS_LEN): observations for only `indices`."""
+        idx = [int(i) for i in indices]
+        out = np.empty((len(idx), OBS_LEN), dtype=np.float32)
+        self._env.obs_into_subset(idx, out)
+        return out
+
+    def legal_kinds_subset(self, indices: list[int]) -> np.ndarray:
+        """bool (len(indices), N_MOVE_KINDS): legal kinds for only `indices`."""
+        idx = [int(i) for i in indices]
+        out = np.empty((len(idx), len(MOVE_KINDS)), dtype=np.uint8)
+        self._env.legal_kinds_into_subset(idx, out)
+        return out.astype(bool)
+
+    def step_subset(self, indices: list[int], kinds: np.ndarray, args: np.ndarray):
+        """Step only `indices`, leaving all other envs untouched. Returns (done, won, refused, ante, cleared)."""
+        idx = [int(i) for i in indices]
+        m = len(idx)
+        k = np.ascontiguousarray(kinds, dtype=np.int64)
+        a = np.ascontiguousarray(args, dtype=np.uint64)
+        done = np.zeros(m, np.uint8)
+        won = np.zeros(m, np.uint8)
+        refused = np.zeros(m, np.uint8)
+        ante = np.zeros(m, np.int32)
+        cleared = np.zeros(m, np.uint8)
+        self._env.step_subset(idx, k, a, done, won, refused, ante, cleared)
+        return done.astype(bool), won.astype(bool), refused.astype(bool), ante, cleared.astype(bool)
+
+    def macro_candidates(self, indices: list[int]) -> list[list[tuple[int, int, bool]]]:
+        """All legal macro actions `(kind, arg, needs_hand_cards)` for BlindSelect/Shop/Pack envs."""
+        return self._env.macro_candidates([int(i) for i in indices])
+
+    def fork_fair(
+        self,
+        env_indices: list[int],
+        kinds: list[int],
+        args: list[int],
+        salts: list[int],
+    ):
+        """Fork fair-play copies in parallel, apply each candidate first move, and return a RolloutPool."""
+        return self._env.fork_fair(
+            [int(i) for i in env_indices],
+            [int(k) for k in kinds],
+            [int(a) for a in args],
+            [int(s) for s in salts],
+        )

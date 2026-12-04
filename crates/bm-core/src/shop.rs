@@ -68,7 +68,7 @@ impl Run {
         self.money - self.bankrupt_at
     }
 
-    pub(crate) fn can_afford(&self, price: i64) -> bool {
+    pub fn can_afford(&self, price: i64) -> bool {
         price <= 0 || price <= self.spendable()
     }
 
@@ -82,7 +82,7 @@ impl Run {
         self.consumables.len() as i32 + need <= self.consumable_slots
     }
 
-    pub(crate) fn can_buy_slot(&self, slot: &RowSlot) -> bool {
+    pub fn can_buy_slot(&self, slot: &RowSlot) -> bool {
         if !self.can_afford(slot.cost) {
             return false;
         }

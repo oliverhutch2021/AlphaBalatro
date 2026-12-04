@@ -9,7 +9,7 @@ use bm_core::card::{Edition, Enhancement, Seal};
 use bm_core::content::BOOSTERS;
 use bm_core::env::{
     apply, learner_kinds_full, legal_kinds, next_auto_move_full, observe_run, policy_layout,
-    position, random_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
+    position, random_move, safe_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
 };
 use bm_core::observe::{encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
 use bm_core::packs::PackCard;
@@ -109,7 +109,7 @@ struct VecEnv {
     envs: Vec<Env>,
     rngs: Vec<XorShift>,
     obs: Vec<f32>,
-    pool: rayon::ThreadPool,
+    pool: std::sync::Arc<rayon::ThreadPool>,
     snap_prob: f32,
     snap_min_ante: i32,
     snap_max_ante: i32,
@@ -155,7 +155,7 @@ impl VecEnv {
             envs,
             rngs,
             obs: vec![0.0; n * POLICY_OBS_LEN],
-            pool,
+            pool: std::sync::Arc::new(pool),
             snap_prob: 0.0,
             snap_min_ante: 3,
             snap_max_ante: 7,
@@ -655,6 +655,521 @@ impl VecEnv {
         d.set_item("jokers", jokers)?;
         d.set_item("deck_left", s.deck_left)?;
         Ok(d)
+    }
+
+    /// Current phase code of each env (uint8, n): 0 BlindSelect, 1 Round, 2 RoundEval, 3 Shop, 4 Pack, 5 GameOver.
+    fn phases_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v: Vec<u8> = self.envs.iter().map(|e| phase_code(e.run.phase)).collect();
+        buffer::<u8>(out, self.envs.len(), "out")?.copy_from_slice(py, &v)
+    }
+
+    /// Current ante of each env (int32, n).
+    fn antes_into(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v: Vec<i32> = self.envs.iter().map(|e| e.run.ante).collect();
+        buffer::<i32>(out, self.envs.len(), "out")?.copy_from_slice(py, &v)
+    }
+
+    /// Encode observations for `indices` in parallel straight into `out` (float32, len(indices) x POLICY_OBS_LEN).
+    fn obs_into_subset(
+        &self,
+        py: Python<'_>,
+        indices: Vec<usize>,
+        out: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = indices.len();
+        for &idx in &indices {
+            if idx >= self.envs.len() {
+                return Err(PyValueError::new_err("index out of range"));
+            }
+        }
+        let buf = buffer::<f32>(out, m * POLICY_OBS_LEN, "out")?;
+        if buf.readonly() {
+            return Err(PyValueError::new_err("out: the array must be writable"));
+        }
+        let ptr = buf.buf_ptr() as usize;
+        let (envs, pool) = (&self.envs, &self.pool);
+        py.detach(|| {
+            pool.install(|| {
+                let dst =
+                    unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, m * POLICY_OBS_LEN) };
+                dst.par_chunks_mut(POLICY_OBS_LEN)
+                    .zip(indices.par_iter())
+                    .for_each_init(
+                        || Vec::with_capacity(POLICY_OBS_LEN),
+                        |v, (o, &idx)| {
+                            v.clear();
+                            envs[idx].observe(v);
+                            o.copy_from_slice(v);
+                        },
+                    )
+            })
+        });
+        drop(buf);
+        Ok(())
+    }
+
+    /// Legal learner kinds for `indices` into `out` (uint8, len(indices) x N_MOVE_KINDS).
+    fn legal_kinds_into_subset(
+        &self,
+        py: Python<'_>,
+        indices: Vec<usize>,
+        out: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = indices.len();
+        for &idx in &indices {
+            if idx >= self.envs.len() {
+                return Err(PyValueError::new_err("index out of range"));
+            }
+        }
+        let buf = buffer::<u8>(out, m * N_MOVE_KINDS, "out")?;
+        let v: Vec<u8> = indices
+            .iter()
+            .flat_map(|&idx| self.envs[idx].learner_kinds().map(u8::from))
+            .collect();
+        buf.copy_from_slice(py, &v)
+    }
+
+    /// Step only `indices` in parallel, leaving all other envs untouched (synchronizes search batches!).
+    #[allow(clippy::too_many_arguments)]
+    fn step_subset(
+        &mut self,
+        py: Python<'_>,
+        indices: Vec<usize>,
+        kinds: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyAny>,
+        done: &Bound<'_, PyAny>,
+        won: &Bound<'_, PyAny>,
+        refused: &Bound<'_, PyAny>,
+        ante: &Bound<'_, PyAny>,
+        cleared: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = indices.len();
+        let k: Vec<i64> = buffer::<i64>(kinds, m, "kinds")?.to_vec(py)?;
+        let a: Vec<u64> = buffer::<u64>(args, m, "args")?.to_vec(py)?;
+        let n = self.envs.len();
+        let mut moves: Vec<Option<(i64, u64)>> = vec![None; n];
+        for (j, &idx) in indices.iter().enumerate() {
+            if idx >= n {
+                return Err(PyValueError::new_err("index out of range"));
+            }
+            moves[idx] = Some((k[j], a[j]));
+        }
+        let (envs, pool) = (&mut self.envs, &self.pool);
+        let infos: Vec<Option<bm_core::env::StepInfo>> = py.detach(|| {
+            pool.install(|| {
+                envs.par_iter_mut()
+                    .zip(moves.par_iter())
+                    .map(|(e, mv)| mv.map(|(ki, ai)| e.step(ki, ai)))
+                    .collect()
+            })
+        });
+        let mut d_out = Vec::with_capacity(m);
+        let mut w_out = Vec::with_capacity(m);
+        let mut r_out = Vec::with_capacity(m);
+        let mut a_out = Vec::with_capacity(m);
+        let mut c_out = Vec::with_capacity(m);
+        for &idx in &indices {
+            let info = infos[idx].unwrap_or_default();
+            d_out.push(info.done as u8);
+            w_out.push(info.won as u8);
+            r_out.push(info.refused as u8);
+            a_out.push(info.ante);
+            c_out.push(info.cleared as u8);
+        }
+        buffer::<u8>(done, m, "done")?.copy_from_slice(py, &d_out)?;
+        buffer::<u8>(won, m, "won")?.copy_from_slice(py, &w_out)?;
+        buffer::<u8>(refused, m, "refused")?.copy_from_slice(py, &r_out)?;
+        buffer::<i32>(ante, m, "ante")?.copy_from_slice(py, &a_out)?;
+        buffer::<u8>(cleared, m, "cleared")?.copy_from_slice(py, &c_out)?;
+        Ok(())
+    }
+
+    /// Enumerate all legal macro actions `(kind, arg, needs_hand_cards)` for each env index in `indices`
+    /// (BlindSelect, Shop, Pack). Returns an empty vec for Round/RoundEval/GameOver.
+    fn macro_candidates(&self, indices: Vec<usize>) -> PyResult<Vec<Vec<(i64, u64, bool)>>> {
+        let mut out = Vec::with_capacity(indices.len());
+        for idx in indices {
+            let e = self
+                .envs
+                .get(idx)
+                .ok_or_else(|| PyValueError::new_err("no such run"))?;
+            let run = &e.run;
+            let mut cands = Vec::new();
+            match run.phase {
+                Phase::BlindSelect => {
+                    cands.push((MoveKind::SelectBlind as i64, 0, false));
+                    if e.skips && run.on_deck() != BlindSlot::Boss {
+                        cands.push((MoveKind::SkipBlind as i64, 0, false));
+                    }
+                    if e.full_actions && run.can_reroll_boss() {
+                        cands.push((MoveKind::RerollBoss as i64, 0, false));
+                    }
+                }
+                Phase::Shop => {
+                    cands.push((MoveKind::LeaveShop as i64, 0, false));
+                    if run.reroll_cost == 0 || run.spendable() - run.reroll_cost >= 0 {
+                        cands.push((MoveKind::Reroll as i64, 0, false));
+                    }
+                    if let Some(shop) = run.shop.as_ref() {
+                        for (i, r) in shop.row.iter().enumerate() {
+                            if run.can_buy_slot(r) {
+                                cands.push((MoveKind::Buy as i64, i as u64, false));
+                            }
+                            if e.full_actions {
+                                if let RowItem::Consumable(c) = &r.item {
+                                    if run.can_afford(r.cost)
+                                        && run.can_use_consumable(
+                                            c,
+                                            &[],
+                                            bm_core::consumables::UseFrom::Shop,
+                                        )
+                                    {
+                                        cands.push((MoveKind::BuyAndUse as i64, i as u64, false));
+                                    }
+                                }
+                            }
+                        }
+                        for (i, b) in shop.boosters.iter().enumerate() {
+                            if b.as_ref().is_some_and(|b| run.can_afford(b.cost)) {
+                                cands.push((MoveKind::OpenBooster as i64, i as u64, false));
+                            }
+                        }
+                        for (i, v) in shop.vouchers.iter().enumerate() {
+                            if v.cost <= run.spendable() {
+                                cands.push((MoveKind::RedeemVoucher as i64, i as u64, false));
+                            }
+                        }
+                    }
+                    for (i, c) in run.consumables.iter().enumerate() {
+                        if run.can_use_consumable(c, &[], bm_core::consumables::UseFrom::Slots) {
+                            cands.push((MoveKind::UseConsumable as i64, i as u64, false));
+                        }
+                        cands.push((MoveKind::SellConsumable as i64, i as u64, false));
+                    }
+                    for (i, j) in run.jokers.iter().enumerate() {
+                        if !j.eternal {
+                            cands.push((MoveKind::SellJoker as i64, i as u64, false));
+                        }
+                    }
+                }
+                Phase::Pack => {
+                    cands.push((MoveKind::PackSkip as i64, 0, false));
+                    if let Some(pack) = run.pack.as_ref() {
+                        let mut has_pack_joker = false;
+                        for (i, c) in pack.cards.iter().enumerate() {
+                            if matches!(c, PackCard::Joker(_)) {
+                                has_pack_joker = true;
+                            }
+                            if run.can_choose_pack_card(c) {
+                                let needs_cards = matches!(
+                                    c,
+                                    PackCard::Consumable(cons) if cons.kind.selection_limits().is_some()
+                                );
+                                cands.push((MoveKind::PackChoose as i64, i as u64, needs_cards));
+                            }
+                        }
+                        if has_pack_joker && (run.jokers.len() as i32) >= run.joker_slots {
+                            for (i, j) in run.jokers.iter().enumerate() {
+                                if !j.eternal {
+                                    cands.push((MoveKind::SellJoker as i64, i as u64, false));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            out.push(cands);
+        }
+        Ok(out)
+    }
+
+    /// Fork `M` 100% fair-play copies (`bm_core::observe::fair_copy`) in parallel, apply each branch's
+    /// first move `(kind, arg)` + `auto_steps`, and return a non-resetting `RolloutPool` for batched search.
+    fn fork_fair(
+        &self,
+        py: Python<'_>,
+        env_indices: Vec<usize>,
+        kinds: Vec<i64>,
+        args: Vec<u64>,
+        salts: Vec<u64>,
+    ) -> PyResult<RolloutPool> {
+        let m = env_indices.len();
+        if kinds.len() != m || args.len() != m || salts.len() != m {
+            return Err(PyValueError::new_err(
+                "env_indices, kinds, args, salts must have equal length",
+            ));
+        }
+        for &idx in &env_indices {
+            if idx >= self.envs.len() {
+                return Err(PyValueError::new_err("env_index out of range"));
+            }
+        }
+        let envs = &self.envs;
+        let pool = self.pool.clone();
+        let slots: Vec<RolloutSlot> = py.detach(|| {
+            pool.install(|| {
+                (0..m)
+                    .into_par_iter()
+                    .map(|b| {
+                        let src = &envs[env_indices[b]];
+                        // Fair-copy BEFORE applying the candidate action so stochastic moves (OpenBooster,
+                        // Reroll, SkipBlind tags, RerollBoss, Wheel/Judgement) never peek at the real seed.
+                        let mut slot = RolloutSlot {
+                            run: bm_core::observe::fair_copy(&src.run, salts[b]),
+                            high: src.high,
+                            skips: src.skips,
+                            full_actions: src.full_actions,
+                            discards: src.discards,
+                            blinds_cleared: 0,
+                            done: false,
+                            won: false,
+                            refused: false,
+                        };
+                        slot.apply_step(kinds[b], args[b], false);
+                        slot
+                    })
+                    .collect()
+            })
+        });
+        Ok(RolloutPool { slots, pool })
+    }
+}
+
+fn phase_code(p: Phase) -> u8 {
+    match p {
+        Phase::BlindSelect => 0,
+        Phase::Round => 1,
+        Phase::RoundEval => 2,
+        Phase::Shop => 3,
+        Phase::Pack => 4,
+        Phase::GameOver => 5,
+    }
+}
+
+struct RolloutSlot {
+    run: Run,
+    high: i32,
+    skips: bool,
+    full_actions: bool,
+    discards: bool,
+    blinds_cleared: i32,
+    done: bool,
+    won: bool,
+    refused: bool,
+}
+
+impl RolloutSlot {
+    fn auto_steps(&mut self) {
+        let mut made = 0;
+        while made < 32 && self.run.phase != Phase::GameOver && !self.run.won {
+            let Some((kind, arg)) =
+                next_auto_move_full(&self.run, self.skips, self.full_actions)
+            else {
+                break;
+            };
+            if apply(&mut self.run, kind, arg).is_err() {
+                break;
+            }
+            made += 1;
+        }
+        self.high = self.high.max(position(&self.run));
+        self.won = self.run.won;
+        self.done = self.won || self.run.phase == Phase::GameOver;
+    }
+
+    fn apply_step(&mut self, kind: i64, arg: u64, fallback_on_refuse: bool) {
+        if self.done {
+            return;
+        }
+        let in_round = self.run.phase == Phase::Round;
+        let ok = MoveKind::from_index(kind).is_some_and(|k| apply(&mut self.run, k, arg).is_ok());
+        if !ok {
+            self.refused = true;
+            if fallback_on_refuse {
+                let (sk, sa) = safe_move(&self.run);
+                let _ = apply(&mut self.run, sk, sa);
+            }
+        }
+        let won = self.run.won;
+        if in_round && (won || self.run.phase == Phase::RoundEval) {
+            self.blinds_cleared += 1;
+        }
+        self.high = self.high.max(position(&self.run));
+        self.won = won;
+        self.done = won || self.run.phase == Phase::GameOver;
+        if !self.done {
+            self.auto_steps();
+        }
+    }
+}
+
+/// A batch of fair-copy non-resetting runs for fast GPU-batched lookahead search.
+#[pyclass(module = "balatro_meta._engine")]
+struct RolloutPool {
+    slots: Vec<RolloutSlot>,
+    pool: std::sync::Arc<rayon::ThreadPool>,
+}
+
+#[pymethods]
+impl RolloutPool {
+    #[getter]
+    fn n(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Write status arrays for all `n` slots: done/won/phase/refused (uint8), ante/pos/blinds_cleared (int32).
+    #[allow(clippy::too_many_arguments)]
+    fn status_into(
+        &self,
+        py: Python<'_>,
+        done: &Bound<'_, PyAny>,
+        won: &Bound<'_, PyAny>,
+        phase: &Bound<'_, PyAny>,
+        ante: &Bound<'_, PyAny>,
+        pos: &Bound<'_, PyAny>,
+        blinds_cleared: &Bound<'_, PyAny>,
+        refused: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let n = self.slots.len();
+        buffer::<u8>(done, n, "done")?
+            .copy_from_slice(py, &self.slots.iter().map(|s| s.done as u8).collect::<Vec<_>>())?;
+        buffer::<u8>(won, n, "won")?
+            .copy_from_slice(py, &self.slots.iter().map(|s| s.won as u8).collect::<Vec<_>>())?;
+        buffer::<u8>(phase, n, "phase")?.copy_from_slice(
+            py,
+            &self
+                .slots
+                .iter()
+                .map(|s| phase_code(s.run.phase))
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<i32>(ante, n, "ante")?
+            .copy_from_slice(py, &self.slots.iter().map(|s| s.run.ante).collect::<Vec<_>>())?;
+        buffer::<i32>(pos, n, "pos")?.copy_from_slice(
+            py,
+            &self
+                .slots
+                .iter()
+                .map(|s| position(&s.run))
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<i32>(blinds_cleared, n, "blinds_cleared")?.copy_from_slice(
+            py,
+            &self
+                .slots
+                .iter()
+                .map(|s| s.blinds_cleared)
+                .collect::<Vec<_>>(),
+        )?;
+        buffer::<u8>(refused, n, "refused")?.copy_from_slice(
+            py,
+            &self
+                .slots
+                .iter()
+                .map(|s| s.refused as u8)
+                .collect::<Vec<_>>(),
+        )?;
+        Ok(())
+    }
+
+    /// Encode observations for `active_idx` in parallel straight into `out` (float32, len(active_idx) x POLICY_OBS_LEN).
+    fn obs_into_active(
+        &self,
+        py: Python<'_>,
+        active_idx: Vec<usize>,
+        out: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = active_idx.len();
+        for &idx in &active_idx {
+            if idx >= self.slots.len() {
+                return Err(PyValueError::new_err("active_idx out of range"));
+            }
+        }
+        let buf = buffer::<f32>(out, m * POLICY_OBS_LEN, "out")?;
+        if buf.readonly() {
+            return Err(PyValueError::new_err("out: the array must be writable"));
+        }
+        let ptr = buf.buf_ptr() as usize;
+        let (slots, pool) = (&self.slots, &self.pool);
+        py.detach(|| {
+            pool.install(|| {
+                let dst =
+                    unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, m * POLICY_OBS_LEN) };
+                dst.par_chunks_mut(POLICY_OBS_LEN)
+                    .zip(active_idx.par_iter())
+                    .for_each_init(
+                        || Vec::with_capacity(POLICY_OBS_LEN),
+                        |v, (o, &idx)| {
+                            let s = &slots[idx];
+                            v.clear();
+                            observe_run(&s.run, s.high, s.discards, v);
+                            o.copy_from_slice(v);
+                        },
+                    )
+            })
+        });
+        drop(buf);
+        Ok(())
+    }
+
+    /// Legal learner kinds for `active_idx` into `out` (uint8, len(active_idx) x N_MOVE_KINDS).
+    fn legal_kinds_into_active(
+        &self,
+        py: Python<'_>,
+        active_idx: Vec<usize>,
+        out: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = active_idx.len();
+        for &idx in &active_idx {
+            if idx >= self.slots.len() {
+                return Err(PyValueError::new_err("active_idx out of range"));
+            }
+        }
+        let buf = buffer::<u8>(out, m * N_MOVE_KINDS, "out")?;
+        let v: Vec<u8> = active_idx
+            .iter()
+            .flat_map(|&idx| {
+                let s = &self.slots[idx];
+                learner_kinds_full(&s.run, true, s.skips, s.full_actions).map(u8::from)
+            })
+            .collect();
+        buf.copy_from_slice(py, &v)
+    }
+
+    /// Step only `active_idx` slots in parallel with `(kinds, args)` (falling back to `safe_move` on refusal).
+    fn step_active(
+        &mut self,
+        py: Python<'_>,
+        active_idx: Vec<usize>,
+        kinds: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let m = active_idx.len();
+        let k: Vec<i64> = buffer::<i64>(kinds, m, "kinds")?.to_vec(py)?;
+        let a: Vec<u64> = buffer::<u64>(args, m, "args")?.to_vec(py)?;
+        let n = self.slots.len();
+        let mut moves: Vec<Option<(i64, u64)>> = vec![None; n];
+        for (j, &idx) in active_idx.iter().enumerate() {
+            if idx >= n {
+                return Err(PyValueError::new_err("active_idx out of range"));
+            }
+            moves[idx] = Some((k[j], a[j]));
+        }
+        let (slots, pool) = (&mut self.slots, &self.pool);
+        py.detach(|| {
+            pool.install(|| {
+                slots
+                    .par_iter_mut()
+                    .zip(moves.par_iter())
+                    .for_each(|(slot, mv)| {
+                        if let Some(&(kind, arg)) = mv.as_ref() {
+                            slot.apply_step(kind, arg, true);
+                        }
+                    });
+            })
+        });
+        Ok(())
     }
 }
 
@@ -1306,6 +1821,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lua_random, m)?)?;
     m.add_class::<Streams>()?;
     m.add_class::<VecEnv>()?;
+    m.add_class::<RolloutPool>()?;
     m.add_class::<Game>()?;
     Ok(())
 }
