@@ -785,10 +785,12 @@ def train_rft(a) -> dict:
         for grp in groups:
             if grp is not None:
                 d_grp = _load_chunks(grp, w_map, a.round_loss_weight, gamma_b, depth_power)
-                perm = rng.permutation(d_grp["n"])
+                elig = np.arange(d_grp["n"]) if train_critic else np.flatnonzero(d_grp["pol_w"] > 0)
+                perm = rng.permutation(elig)
             else:
                 d_grp = mem_train_data
-                perm = rng.permutation(mem_train_idx)
+                elig = mem_train_idx if train_critic else mem_train_idx[d_grp["pol_w"][mem_train_idx] > 0]
+                perm = rng.permutation(elig)
 
             # Drop tiny remainder when compiled so static tensor shapes never trigger recompilation.
             n_use = (len(perm) // B) * B if (getattr(a, "compile", False) and len(perm) >= B) else len(perm)

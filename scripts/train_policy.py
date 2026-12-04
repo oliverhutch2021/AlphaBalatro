@@ -868,6 +868,7 @@ class Parts:
             idx = has_cards.nonzero(as_tuple=True)[0]
             logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
             ent = ent.index_add(0, idx, cards_entropy(torch, cl[idx], here[idx]))
+        self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
     def act(self, x, legal, greedy: bool = False):
@@ -2008,14 +2009,15 @@ def gae(xp, r, vals, last_v, done, gamma, lam: float):
 
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
-              warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0) -> dict:
+              warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0) -> dict:
     """Adds PPO's loss gradients on minibatch `mb` (indices into `batch`) to the network's, worked out `micro`
     positions at a time so a big minibatch fits in the GPU's memory: the same gradients as the whole minibatch at
     once. Returns the minibatch's mean policy, value and entropy losses, clipped share and approximate KL divergence
     from the policy that played (before this step). (Past the GPU's memory, Windows spills into the PC's RAM and
     training crawls rather than failing.)"""
     fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
-    fsh = rest[0] if rest else None
+    fsh = rest[0] if len(rest) >= 1 else None
+    fstage = rest[1] if len(rest) >= 2 else None
     out = dict.fromkeys(("policy", "value", "entropy", "clip", "kl", "kl_brake", "entropy_shop", "entropy_round",
                          "outliers_shop", "outliers_round") + OUTLIER_KINDS, 0.0)
     n = len(mb)
@@ -2050,6 +2052,15 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
         is_free = torch.isin(fk[sub], torch.tensor(FREE, device=device))
         ew = torch.where(is_free, torch.zeros_like(ew), ew)
         loss = value_coef * vl if warm else pg + value_coef * vl - ent_coef * ew.mean()
+        if fstage is not None and stage_coef > 0.0 and getattr(pp.m, "has_stage_head", False):
+            st_t = fstage[sub].long()
+            valid_st = st_t >= 0
+            if valid_st.any():
+                cls_st = pp.last_cls[valid_st]
+                if pp.value_detached:
+                    cls_st = cls_st.detach()
+                st_l = torch.nn.functional.cross_entropy(pp.m.stage_logits(cls_st), st_t[valid_st])
+                loss = loss + stage_coef * st_l
         (loss * w).backward()
         out["policy"] += float(pg.detach()) * w
         out["value"] += float(vl.detach()) * w
@@ -2218,9 +2229,10 @@ def compile_encode(torch, model, device, x, micro: int) -> str:
 
 
 def value_only(model) -> None:
-    """Keep only the value head's gradients: the optimizer then leaves everything else as it is. (The value head
-    shares the network's layers with the move choices; training it through them would change how it plays.)"""
+    """Keep only the value head's (and optional stage head's) gradients: the optimizer leaves everything else alone."""
     keep = {id(q) for q in model.value_head.parameters()}
+    if getattr(model, "has_stage_head", False):
+        keep |= {id(q) for q in model.stage_head.parameters()}
     for q in model.parameters():
         if id(q) not in keep:
             q.grad = None
@@ -2342,9 +2354,11 @@ def ppo(a) -> dict:
     buf_done = torch.zeros(T, N, device=device)
     buf_gamma = torch.ones(T, N, device=device)  # each transition's discount: --gamma-blind if it ends a blind, else 1
     buf_shop = torch.zeros(T, N, dtype=torch.bool, device=device)  # shop and pack states (more entropy there)
+    buf_stage = torch.full((T, N), -1, dtype=torch.int8, device=device)  # online end_stage (0..24) for stage_head
     del lay
     moves = np.zeros(N, np.int64)
     blinds = np.zeros(N, np.int64)
+    ep_start = np.zeros(N, np.int64)
     rec: dict[int, tuple[str, list]] = {}
     watch = Watch(Path(os.environ["BM_WATCH_DIR"]) if os.environ.get("BM_WATCH_DIR") else None,
                   "network (PPO)", None, a.threads)
@@ -2419,6 +2433,8 @@ def ppo(a) -> dict:
                 cur_snap_prob = next_prob
                 env.set_snapshots(cur_snap_prob, a.snapshot_min_ante, a.snapshot_max_ante)
         model.eval()
+        buf_stage.fill_(-1)
+        ep_start.fill(0)
         t_play = time.time()
         for t in range(T):
             if stop["now"]:
@@ -2494,6 +2510,10 @@ def ppo(a) -> dict:
                     log = cut_logs.get(i) if cut[i] else env.ended_moves(i)
                     rec[i] = (rec[i][0], [[int(k), int(v)] for k, v in log])
             for i in np.flatnonzero(ended):
+                if not cut[i]:
+                    estage = 24 if won[i] else ended_stage(int(blinds[i]), int(ante[i]))
+                    buf_stage[int(ep_start[i]):t + 1, int(i)] = estage
+                ep_start[i] = t + 1
                 if not was_snap[i]:
                     finish(int(i), bool(won[i]), int(ante[i]))
                 moves[i], blinds[i] = 0, 0
@@ -2551,6 +2571,7 @@ def ppo(a) -> dict:
         fx, fl, fk, fs, ft, fc = (flat(buf_x), flat(buf_legal), flat(buf_kind), flat(buf_slot), flat(buf_to),
                                   flat(buf_cards))
         fsh = flat(buf_shop)
+        fstage = flat(buf_stage)
         flp, fadv, fret = flat(buf_logp), flat(adv), ret.reshape(T * N, N_VALUES)
         fadv = (fadv - fadv.mean()) / (fadv.std() + 1e-8)
         losses = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "clip": 0.0, "kl": 0.0, "kl_brake": 0.0,
@@ -2568,7 +2589,7 @@ def ppo(a) -> dict:
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
         # With --joint-value, allow value gradients through the transformer backbone once warmup ends.
         pp.value_detached = True if (warm or not getattr(a, "joint_value", False)) else False
-        batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh)
+        batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh, fstage)
         braked = False
         brake_at = None
         breaches = 0
@@ -2599,7 +2620,8 @@ def ppo(a) -> dict:
                 while True:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
-                                        a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip)
+                                        a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip,
+                                        float(getattr(a, "stage_coef", 0.0)))
                         if device.type == "cuda" and a.micro > 256:
                             # Clear of the card's memory (lab #38): what the allocator holds is checked after every
                             # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
@@ -2990,6 +3012,8 @@ def main() -> None:
     p.add_argument("--value-warmup", type=int, default=20, help="updates that train only the value, from --init")
     p.add_argument("--joint-value", action="store_true",
                    help="backpropagate value-head gradients into the transformer backbone after value warmup")
+    p.add_argument("--stage-coef", type=float, default=0.15,
+                   help="weight on online 25-stage ending auxiliary cross-entropy when model has stage_head")
     p.add_argument("--init-beta", type=float, default=None,
                    help="initial depth-head weight beta (overrides --init checkpoint beta; default: inherit or 1.0)")
     p.add_argument("--judge-runs", type=int, default=2000, help="runs the best network and collapses are judged on")
