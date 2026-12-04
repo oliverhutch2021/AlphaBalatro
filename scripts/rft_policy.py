@@ -422,37 +422,23 @@ def kind_kl_div(torch, ref_logits, cur_logits):
     return (p_ref * diff).sum(dim=-1).clamp(min=0.0)
 
 
-def train_rft(a) -> dict:
-    """Train either a fine-tuned RFT policy (`--init`) or a fresh larger-capacity model (`--fresh`)
-    with joint undetached Value + 25-way Ending-Stage auxiliary supervision."""
-    torch = tp.need_torch()
-    f = torch.nn.functional
-    tp.fast_float32(torch, a)
-    device = tp.device_of(torch, a.cpu)
-    torch.manual_seed(int(a.seed))
-    rng = np.random.default_rng(int(a.seed))
-
-    data_dir = Path(a.data)
-    chunks = sorted(data_dir.glob("chunk-*.npz"))
-    if not chunks:
-        raise SystemExit(f"no chunk-*.npz files found in {data_dir}")
-
-    # Pre-scan chunk lengths so we preallocate once (halves peak RAM vs np.concatenate!).
+def _load_chunks(paths: list[Path], w_map: dict[int, float], round_loss_weight: float,
+                 gamma_b: float, depth_power: float) -> dict:
+    """Load a small group of `.npz` chunks into preallocated contiguous arrays + derived targets."""
     total_n = 0
     obs_dim = 0
     leg_dim = 0
-    has_critic_labels = True
-    chunk_lens: list[int] = []
-    for p in chunks:
+    has_critic = True
+    lens: list[int] = []
+    for p in paths:
         with np.load(p) as z:
             sh = z["obs"].shape
-            chunk_lens.append(sh[0])
+            lens.append(sh[0])
             total_n += sh[0]
             obs_dim = sh[1]
             leg_dim = z["legal"].shape[1]
             if "won" not in z:
-                has_critic_labels = False
-
+                has_critic = False
     obs = np.empty((total_n, obs_dim), dtype=np.float16)
     legal = np.empty((total_n, leg_dim), dtype=bool)
     kind = np.empty(total_n, dtype=np.uint8)
@@ -467,7 +453,7 @@ def train_rft(a) -> dict:
     critic_w = np.empty(total_n, dtype=np.float32)
 
     cur = 0
-    for p, n_c in zip(chunks, chunk_lens):
+    for p, n_c in zip(paths, lens):
         nxt = cur + n_c
         with np.load(p) as z:
             obs[cur:nxt] = z["obs"]
@@ -490,45 +476,109 @@ def train_rft(a) -> dict:
                 critic_w[cur:nxt] = 1.0
         cur = nxt
 
-    # Split train / held-out validation strictly by whole run_id.
-    unique_runs = np.unique(run_id)
-    rng.shuffle(unique_runs)
-    n_val_runs = max(1, round(len(unique_runs) * float(a.val_frac))) if len(unique_runs) >= 5 else 0
-    val_run_set = set(unique_runs[:n_val_runs].tolist())
-    is_val = np.isin(run_id, list(val_run_set)) if n_val_runs > 0 else np.zeros(len(run_id), dtype=bool)
-    train_idx = np.flatnonzero(~is_val)
-    val_idx = np.flatnonzero(is_val)
-
-    # Policy weights: 1.0 on winning trajectories (optionally scaled by stake);
-    # on losing runs, 0.0 for Shop/Pack/BlindSelect, and `--round-loss-weight` for Round moves only.
-    w_map = parse_stake_weights(a.stake_weights)
     in_round = legal[:, tp.PLAY] | legal[:, tp.DISCARD]
-    pol_w = np.where(won > 0, 1.0, np.where(in_round, float(a.round_loss_weight), 0.0)).astype(np.float32)
+    pol_w = np.where(won > 0, 1.0, np.where(in_round, float(round_loss_weight), 0.0)).astype(np.float32)
     for st_k, w_v in w_map.items():
         pol_w[stake == st_k] *= float(w_v)
-
-    # Exact PPO-compatible return targets for joint critic training.
-    gamma_b = float(a.gamma_blind)
-    depth_power = float(a.depth_power)
     blinds_left = np.maximum(24 - pos.astype(np.int32), 0)
     y_win = np.where(won > 0, gamma_b ** blinds_left, 0.0).astype(np.float32)
     y_depth = (
         tp.depth_potential(np.maximum(end_stage.astype(np.float32), pos.astype(np.float32)), depth_power)
         - tp.depth_potential(pos.astype(np.float32), depth_power)
     ).astype(np.float32)
+    return {
+        "n": total_n, "has_critic": has_critic, "obs": obs, "legal": legal,
+        "kind": kind, "slot": slot, "to": to, "cards_u32": cards_u32,
+        "stake": stake, "run_id": run_id, "won": won, "end_stage": end_stage,
+        "pos": pos, "critic_w": critic_w, "pol_w": pol_w, "y_win": y_win, "y_depth": y_depth,
+    }
 
-    train_critic = bool(a.train_critic and has_critic_labels and (won == 0).any())
-    if train_critic:
-        cw_tr = critic_w[train_idx].astype(np.float64)
-        cw_sum = max(float(cw_tr.sum()), 1.0)
-        ms_win = float((cw_tr * (y_win[train_idx].astype(np.float64) ** 2)).sum() / cw_sum)
-        ms_dep = float((cw_tr * (y_depth[train_idx].astype(np.float64) ** 2)).sum() / cw_sum)
+
+def train_rft(a) -> dict:
+    """Train either a fine-tuned RFT policy (`--init`) or a fresh larger-capacity model (`--fresh`)
+    with joint undetached Value + 25-way Ending-Stage auxiliary supervision.
+    Streams chunks in small RAM-safe groups (`--chunk-group`) to avoid WSL swap thrashing."""
+    torch = tp.need_torch()
+    f = torch.nn.functional
+    tp.fast_float32(torch, a)
+    device = tp.device_of(torch, a.cpu)
+    torch.manual_seed(int(a.seed))
+    rng = np.random.default_rng(int(a.seed))
+
+    data_dir = Path(a.data)
+    chunks = sorted(data_dir.glob("chunk-*.npz"))
+    if not chunks:
+        raise SystemExit(f"no chunk-*.npz files found in {data_dir}")
+
+    w_map = parse_stake_weights(a.stake_weights)
+    gamma_b = float(a.gamma_blind)
+    depth_power = float(a.depth_power)
+    chunk_group = max(1, int(getattr(a, "chunk_group", 3)))
+    stream_mode = len(chunks) >= 4
+
+    # Scan lightweight label arrays only (~5 MB) to get exact counts & return Spread without loading obs!
+    val_chunks = [chunks[0]] if stream_mode else []
+    train_chunks = chunks[1:] if stream_mode else chunks
+    has_critic_labels = True
+    any_loss = False
+    cw_sum = ms_win_num = ms_dep_num = 0.0
+    total_train_moves = 0
+    win_runs_set: set[int] = set()
+    loss_runs_set: set[int] = set()
+    for p in train_chunks:
+        with np.load(p) as z:
+            n_c = len(z["kind"])
+            total_train_moves += n_c
+            rid_c = z["run_id"]
+            if "won" in z:
+                w_c = z["won"]
+                es_c = z["end_stage"]
+                pos_c = z["pos"]
+                cw_c = z["critic_weight"].astype(np.float64)
+                win_runs_set.update(np.unique(rid_c[w_c > 0]).tolist())
+                loss_runs_set.update(np.unique(rid_c[w_c == 0]).tolist())
+                if (w_c == 0).any():
+                    any_loss = True
+                bl_c = np.maximum(24 - pos_c.astype(np.int32), 0)
+                yw_c = np.where(w_c > 0, gamma_b ** bl_c, 0.0).astype(np.float64)
+                yd_c = (
+                    tp.depth_potential(np.maximum(es_c.astype(np.float32), pos_c.astype(np.float32)), depth_power)
+                    - tp.depth_potential(pos_c.astype(np.float32), depth_power)
+                ).astype(np.float64)
+                cw_sum += float(cw_c.sum())
+                ms_win_num += float((cw_c * (yw_c ** 2)).sum())
+                ms_dep_num += float((cw_c * (yd_c ** 2)).sum())
+            else:
+                has_critic_labels = False
+                win_runs_set.update(np.unique(rid_c).tolist())
+
+    train_critic = bool(a.train_critic and has_critic_labels and any_loss)
+    if train_critic and cw_sum > 0:
+        ms_win = ms_win_num / cw_sum
+        ms_dep = ms_dep_num / cw_sum
         sig_win = max(math.sqrt(ms_win), 0.05)
         sig_dep = max(math.sqrt(ms_dep), 0.005)
         spread_state = {"ms": [ms_win, ms_dep], "batches": 200}
     else:
         sig_win, sig_dep = 0.25, 0.30
         spread_state = None
+
+    if stream_mode:
+        val_data = _load_chunks(val_chunks, w_map, a.round_loss_weight, gamma_b, depth_power)
+        val_idx = np.arange(val_data["n"], dtype=np.int64)
+        mem_train_data = None
+        mem_train_idx = None
+    else:
+        full_data = _load_chunks(chunks, w_map, a.round_loss_weight, gamma_b, depth_power)
+        u_runs = np.unique(full_data["run_id"])
+        rng.shuffle(u_runs)
+        n_val_r = max(1, round(len(u_runs) * float(a.val_frac))) if len(u_runs) >= 5 else 0
+        is_val = np.isin(full_data["run_id"], u_runs[:n_val_r]) if n_val_r > 0 else np.zeros(full_data["n"], dtype=bool)
+        val_data = full_data
+        val_idx = np.flatnonzero(is_val)
+        mem_train_data = full_data
+        mem_train_idx = np.flatnonzero(~is_val)
+        total_train_moves = len(mem_train_idx)
 
     ref_model = None
     init_ck = {}
@@ -552,7 +602,7 @@ def train_rft(a) -> dict:
         print(
             f"Building FRESH policy w={a.width}, L={a.layers}, H={a.heads}, stage_head={a.stage_head} "
             f"({sum(p.numel() for p in model.parameters()):,} weights, joint_critic={train_critic}, "
-            f"spread=[{sig_win:.4f}, {sig_dep:.4f}])",
+            f"spread=[{sig_win:.4f}, {sig_dep:.4f}], stream={stream_mode}x{chunk_group})",
             flush=True,
         )
     else:
@@ -580,148 +630,51 @@ def train_rft(a) -> dict:
                     train_params.append(p)
             pp = tp.Parts(torch, model, value_detached=True)
 
-    opt = torch.optim.AdamW(train_params, lr=float(a.lr), weight_decay=float(a.weight_decay), eps=1e-5)
-
     B = int(a.batch)
     micro = min(int(a.micro), B)
-    steps_per_ep = max(1, math.ceil(len(train_idx) / B))
+    if getattr(a, "compile", False) and device.type == "cuda":
+        t_c = time.time()
+        sample_x = torch.from_numpy(val_data["obs"][:micro].astype(np.float32)).to(device)
+        how = tp.compile_encode(torch, model, device, sample_x, micro)
+        print(f"The network: {how} ({time.time() - t_c:.0f} s).", flush=True)
+
+    opt = torch.optim.AdamW(train_params, lr=float(a.lr), weight_decay=float(a.weight_decay), eps=1e-5)
+
+    steps_per_ep = max(1, total_train_moves // B)
     total_steps = steps_per_ep * int(a.epochs)
     warmup_steps = min(int(a.warmup_steps), max(total_steps // 10, 1))
     t0 = time.time()
 
-    # Global column index for ante & shop phase to track Ante 1-2 Shop R^2 calibration live!
+    # Exact global columns in observe.rs: phase one-hot is 0..6 (Shop=3), ante/8.0 is col 6.
     gs, _, _ = model.lay["global"]
-    ante_col = gs + 7  # ante / 8.0
-    shop_col = gs + 4  # Phase::Shop one-hot
+    shop_col = gs + 3
+    ante_col = gs + 6
 
-    def eval_split(indices: np.ndarray) -> dict:
+    def eval_split(d: dict, indices: np.ndarray) -> dict:
         if len(indices) == 0:
             return {"nll": None}
         model.eval()
         tot_pw = nll_sum = kl_sum = k_hit = k_tot = 0.0
-        v_loss_sum = st_loss_sum = cw_sum = 0.0
+        v_loss_sum = st_loss_sum = cw_sum_v = 0.0
         pred_w_all, true_w_all, cw_all, is_a12_shop = [], [], [], []
+        # Pad/trim only if compiled with static shape; eval uses full micro batches cleanly.
+        n_eval = (len(indices) // micro) * micro if getattr(a, "compile", False) and len(indices) >= micro else len(indices)
         with torch.no_grad():
-            for off in range(0, len(indices), micro):
+            for off in range(0, n_eval, micro):
                 sub = indices[off:off + micro]
-                x = torch.from_numpy(obs[sub].astype(np.float32)).to(device)
-                lg = torch.from_numpy(legal[sub]).to(device)
-                kd = torch.from_numpy(kind[sub].astype(np.int64)).to(device)
-                sl = torch.from_numpy(slot[sub].astype(np.int64)).to(device)
-                tt = torch.from_numpy(to[sub].astype(np.int64)).to(device)
-                cd = torch.from_numpy(unpack_cards_bool(cards_u32[sub])).to(device)
-                pw = torch.from_numpy(pol_w[sub]).to(device)
-                cw_t = torch.from_numpy(critic_w[sub]).to(device)
-                yw_t = torch.from_numpy(y_win[sub]).to(device)
-                yd_t = torch.from_numpy(y_depth[sub]).to(device)
-                es_t = torch.from_numpy(end_stage[sub].astype(np.int64)).to(device)
-                with tp.autocast(torch, device):
-                    lp, _, v = pp.evaluate(x, lg, kd, sl, tt, cd)
-                    _, _, cls_cur = model.encode(x)
-                    kl_cur = model.kind_logits(cls_cur, lg)
-                    st_log = model.stage_logits(cls_cur)
-                nll_sum += float((-lp.float() * pw).sum())
-                tot_pw += float(pw.sum())
-                win_m = won[sub] > 0
-                if win_m.any():
-                    wm_t = torch.from_numpy(win_m).to(device)
-                    k_hit += float(((kl_cur.argmax(1) == kd) & wm_t).float().sum())
-                    k_tot += float(win_m.sum())
-                if ref_model is not None:
-                    with tp.autocast(torch, device):
-                        _, _, cls_ref = ref_model.encode(x)
-                        kl_ref = ref_model.kind_logits(cls_ref, lg)
-                    kl_sum += float(kind_kl_div(torch, kl_ref, kl_cur).sum())
-                if train_critic:
-                    vw_p = v[:, tp.WIN].float() * sig_win
-                    vd_p = v[:, tp.DEPTH].float() * sig_dep
-                    vl = ((v[:, tp.WIN].float() - yw_t / sig_win) ** 2 + (v[:, tp.DEPTH].float() - yd_t / sig_dep) ** 2)
-                    v_loss_sum += float((vl * cw_t).sum())
-                    if st_log is not None:
-                        sl_ce = f.cross_entropy(st_log, es_t, reduction="none")
-                        st_loss_sum += float((sl_ce * cw_t).sum())
-                    cw_sum += float(cw_t.sum())
-                    pred_w_all.append(vw_p.cpu().numpy())
-                    true_w_all.append(won[sub].astype(np.float32))
-                    cw_all.append(critic_w[sub])
-                    a12 = (obs[sub, shop_col] > 0.5) & (obs[sub, ante_col] <= 2.1 / 8.0)
-                    is_a12_shop.append(a12)
-
-        res = {
-            "nll": round(nll_sum / max(tot_pw, 1e-8), 5),
-            "win_kind_acc": round(k_hit / max(k_tot, 1.0), 4),
-        }
-        if ref_model is not None:
-            res["kl"] = round(kl_sum / max(float(len(indices)), 1.0), 5)
-        if train_critic and cw_sum > 0:
-            res["v_mse"] = round(v_loss_sum / cw_sum, 4)
-            if model.has_stage_head:
-                res["stage_ce"] = round(st_loss_sum / cw_sum, 4)
-            pw_np = np.concatenate(pred_w_all)
-            tw_np = np.concatenate(true_w_all)
-            cw_np = np.concatenate(cw_all).astype(np.float64)
-            mean_y = float((cw_np * tw_np).sum() / cw_np.sum())
-            mse_p = float((cw_np * ((np.clip(pw_np, 0, 1) - tw_np) ** 2)).sum() / cw_np.sum())
-            var_y = float((cw_np * ((tw_np - mean_y) ** 2)).sum() / cw_np.sum())
-            res["v_r2"] = round(1.0 - mse_p / max(var_y, 1e-9), 4)
-            a12_m = np.concatenate(is_a12_shop)
-            if a12_m.sum() >= 50:
-                cw12 = cw_np[a12_m]
-                y12 = tw_np[a12_m]
-                p12 = np.clip(pw_np[a12_m], 0, 1)
-                my12 = float((cw12 * y12).sum() / cw12.sum())
-                mp12 = float((cw12 * ((p12 - y12) ** 2)).sum() / cw12.sum())
-                vy12 = float((cw12 * ((y12 - my12) ** 2)).sum() / cw12.sum())
-                res["a12_shop_r2"] = round(1.0 - mp12 / max(vy12, 1e-9), 4)
-        return res
-
-    base_val = eval_split(val_idx)
-    n_win_runs = int(len(np.unique(run_id[won > 0])))
-    n_loss_runs = int(len(np.unique(run_id[won == 0])))
-    print(
-        f"RFT train: {len(train_idx):,} train moves, {len(val_idx):,} val moves "
-        f"({n_win_runs:,} wins + {n_loss_runs:,} losses) | base val={base_val} | "
-        f"lr={a.lr:.1e}->{a.lr_end:.1e}, round_loss_w={a.round_loss_weight}, "
-        f"v_coef={a.value_coef}, st_coef={a.stage_coef}",
-        flush=True,
-    )
-
-    best_score = float("inf")
-    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    history: list[dict] = []
-    gstep = 0
-
-    for ep in range(int(a.epochs)):
-        t_ep = time.time()
-        perm = rng.permutation(train_idx)
-        model.train()
-        tr_nll = tr_v = tr_st = 0.0
-        n_steps = 0
-        for off in range(0, len(perm), B):
-            mb = perm[off:off + B]
-            if gstep < warmup_steps:
-                lr_now = float(a.lr) * float(gstep + 1) / float(warmup_steps)
-            else:
-                frac = min(1.0, (gstep - warmup_steps) / max(total_steps - warmup_steps - 1, 1))
-                lr_now = float(a.lr_end) + 0.5 * (float(a.lr) - float(a.lr_end)) * (1.0 + math.cos(math.pi * frac))
-            for g in opt.param_groups:
-                g["lr"] = lr_now
-            opt.zero_grad(set_to_none=True)
-            mb_n = len(mb)
-            mb_nll = mb_v = mb_st = 0.0
-            for c in range(0, mb_n, micro):
-                sub = mb[c:c + micro]
-                scale = len(sub) / mb_n
-                x = torch.from_numpy(obs[sub].astype(np.float32)).to(device)
-                lg = torch.from_numpy(legal[sub]).to(device)
-                kd = torch.from_numpy(kind[sub].astype(np.int64)).to(device)
-                sl = torch.from_numpy(slot[sub].astype(np.int64)).to(device)
-                tt = torch.from_numpy(to[sub].astype(np.int64)).to(device)
-                cd = torch.from_numpy(unpack_cards_bool(cards_u32[sub])).to(device)
-                pw = torch.from_numpy(pol_w[sub]).to(device)
+                x = torch.from_numpy(d["obs"][sub].astype(np.float32)).to(device)
+                lg = torch.from_numpy(d["legal"][sub]).to(device)
+                kd = torch.from_numpy(d["kind"][sub].astype(np.int64)).to(device)
+                sl = torch.from_numpy(d["slot"][sub].astype(np.int64)).to(device)
+                tt = torch.from_numpy(d["to"][sub].astype(np.int64)).to(device)
+                cd = torch.from_numpy(unpack_cards_bool(d["cards_u32"][sub])).to(device)
+                pw = torch.from_numpy(d["pol_w"][sub]).to(device)
+                cw_t = torch.from_numpy(d["critic_w"][sub]).to(device)
+                yw_t = torch.from_numpy(d["y_win"][sub]).to(device)
+                yd_t = torch.from_numpy(d["y_depth"][sub]).to(device)
+                es_t = torch.from_numpy(d["end_stage"][sub].astype(np.int64)).to(device)
                 with tp.autocast(torch, device):
                     h, present, cls_cur = model.encode(x)
-                    # Policy log-prob computed using the single encode pass (no double encode!).
                     kl_cur = model.kind_logits(cls_cur, lg)
                     logp = tp.cat_logp(torch, kl_cur, kd)
                     sl_l, sok = model.slot_logits(h, present, cls_cur, kd)
@@ -743,51 +696,204 @@ def train_rft(a) -> dict:
                         logp = logp.index_add(
                             0, idx_c, tp.cards_logp(torch, cl_l[idx_c], here[idx_c], cd[idx_c], lo[idx_c], hi[idx_c])
                         )
-                    v = model.value(cls_cur if train_critic else cls_cur.detach())
-                    st_log = model.stage_logits(cls_cur) if (train_critic and model.has_stage_head) else None
-
-                pw_sum = pw.sum()
-                if float(pw_sum.item()) > 1e-6:
-                    nll_loss = (-logp.float() * pw).sum() / pw_sum
-                else:
-                    nll_loss = logp.float().sum() * 0.0
-                loss = nll_loss
-
-                if ref_model is not None and float(a.kl_coef) > 0.0:
-                    with torch.no_grad(), tp.autocast(torch, device):
+                    v = model.value(cls_cur)
+                    st_log = model.stage_logits(cls_cur)
+                nll_sum += float((-logp.float() * pw).sum())
+                tot_pw += float(pw.sum())
+                win_m = d["won"][sub] > 0
+                if win_m.any():
+                    wm_t = torch.from_numpy(win_m).to(device)
+                    k_hit += float(((kl_cur.argmax(1) == kd) & wm_t).float().sum())
+                    k_tot += float(win_m.sum())
+                if ref_model is not None:
+                    with tp.autocast(torch, device):
                         _, _, cls_ref = ref_model.encode(x)
                         kl_ref = ref_model.kind_logits(cls_ref, lg)
-                    loss = loss + float(a.kl_coef) * kind_kl_div(torch, kl_ref, kl_cur).mean()
-
+                    kl_sum += float(kind_kl_div(torch, kl_ref, kl_cur).sum())
                 if train_critic:
-                    cw_t = torch.from_numpy(critic_w[sub]).to(device)
-                    yw_t = torch.from_numpy(y_win[sub]).to(device)
-                    yd_t = torch.from_numpy(y_depth[sub]).to(device)
-                    cw_den = cw_t.sum().clamp(min=1e-6)
-                    vl = (
-                        (v[:, tp.WIN].float() - yw_t / sig_win) ** 2
-                        + (v[:, tp.DEPTH].float() - yd_t / sig_dep) ** 2
-                    )
-                    v_loss = (vl * cw_t).sum() / cw_den
-                    loss = loss + float(a.value_coef) * v_loss
-                    mb_v += float(v_loss.detach()) * scale
+                    vw_p = v[:, tp.WIN].float() * sig_win
+                    vl = ((v[:, tp.WIN].float() - yw_t / sig_win) ** 2 + (v[:, tp.DEPTH].float() - yd_t / sig_dep) ** 2)
+                    v_loss_sum += float((vl * cw_t).sum())
                     if st_log is not None:
-                        es_t = torch.from_numpy(end_stage[sub].astype(np.int64)).to(device)
-                        st_loss = (f.cross_entropy(st_log, es_t, reduction="none") * cw_t).sum() / cw_den
-                        loss = loss + float(a.stage_coef) * st_loss
-                        mb_st += float(st_loss.detach()) * scale
+                        sl_ce = f.cross_entropy(st_log, es_t, reduction="none")
+                        st_loss_sum += float((sl_ce * cw_t).sum())
+                    cw_sum_v += float(cw_t.sum())
+                    pred_w_all.append(vw_p.cpu().numpy())
+                    true_w_all.append(d["won"][sub].astype(np.float32))
+                    cw_all.append(d["critic_w"][sub])
+                    a12 = (d["obs"][sub, shop_col] > 0.5) & (d["obs"][sub, ante_col] <= 2.1 / 8.0)
+                    is_a12_shop.append(a12)
 
-                (loss * scale).backward()
-                mb_nll += float(nll_loss.detach()) * scale
-            torch.nn.utils.clip_grad_norm_(train_params, float(a.max_grad))
-            opt.step()
-            tr_nll += mb_nll
-            tr_v += mb_v
-            tr_st += mb_st
-            n_steps += 1
-            gstep += 1
+        res = {
+            "nll": round(nll_sum / max(tot_pw, 1e-8), 5),
+            "win_kind_acc": round(k_hit / max(k_tot, 1.0), 4),
+        }
+        if ref_model is not None:
+            res["kl"] = round(kl_sum / max(float(n_eval), 1.0), 5)
+        if train_critic and cw_sum_v > 0:
+            res["v_mse"] = round(v_loss_sum / cw_sum_v, 4)
+            if model.has_stage_head:
+                res["stage_ce"] = round(st_loss_sum / cw_sum_v, 4)
+            pw_np = np.concatenate(pred_w_all)
+            tw_np = np.concatenate(true_w_all)
+            cw_np = np.concatenate(cw_all).astype(np.float64)
+            mean_y = float((cw_np * tw_np).sum() / cw_np.sum())
+            mse_p = float((cw_np * ((np.clip(pw_np, 0, 1) - tw_np) ** 2)).sum() / cw_np.sum())
+            var_y = float((cw_np * ((tw_np - mean_y) ** 2)).sum() / cw_np.sum())
+            res["v_r2"] = round(1.0 - mse_p / max(var_y, 1e-9), 4)
+            a12_m = np.concatenate(is_a12_shop)
+            if a12_m.sum() >= 50:
+                cw12 = cw_np[a12_m]
+                y12 = tw_np[a12_m]
+                p12 = np.clip(pw_np[a12_m], 0, 1)
+                my12 = float((cw12 * y12).sum() / cw12.sum())
+                mp12 = float((cw12 * ((p12 - y12) ** 2)).sum() / cw12.sum())
+                vy12 = float((cw12 * ((y12 - my12) ** 2)).sum() / cw12.sum())
+                res["a12_shop_r2"] = round(1.0 - mp12 / max(vy12, 1e-9), 4)
+        return res
 
-        val_m = eval_split(val_idx)
+    base_val = eval_split(val_data, val_idx)
+    n_win_runs = len(win_runs_set)
+    n_loss_runs = len(loss_runs_set)
+    print(
+        f"RFT train: {total_train_moves:,} train moves, {len(val_idx):,} val moves "
+        f"({n_win_runs:,} train wins + {n_loss_runs:,} train losses) | base val={base_val} | "
+        f"lr={a.lr:.1e}->{a.lr_end:.1e}, round_loss_w={a.round_loss_weight}, "
+        f"v_coef={a.value_coef}, st_coef={a.stage_coef}",
+        flush=True,
+    )
+
+    best_score = float("inf")
+    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    history: list[dict] = []
+    gstep = 0
+
+    for ep in range(int(a.epochs)):
+        t_ep = time.time()
+        model.train()
+        tr_nll = tr_v = tr_st = 0.0
+        n_steps = 0
+        moves_seen = 0
+
+        if stream_mode:
+            order = list(train_chunks)
+            rng.shuffle(order)
+            groups = [order[i:i + chunk_group] for i in range(0, len(order), chunk_group)]
+        else:
+            groups = [None]
+
+        for grp in groups:
+            if grp is not None:
+                d_grp = _load_chunks(grp, w_map, a.round_loss_weight, gamma_b, depth_power)
+                perm = rng.permutation(d_grp["n"])
+            else:
+                d_grp = mem_train_data
+                perm = rng.permutation(mem_train_idx)
+
+            # Drop tiny remainder when compiled so static tensor shapes never trigger recompilation.
+            n_use = (len(perm) // B) * B if (getattr(a, "compile", False) and len(perm) >= B) else len(perm)
+            for off in range(0, n_use, B):
+                mb = perm[off:off + B]
+                if gstep < warmup_steps:
+                    lr_now = float(a.lr) * float(gstep + 1) / float(warmup_steps)
+                else:
+                    frac = min(1.0, (gstep - warmup_steps) / max(total_steps - warmup_steps - 1, 1))
+                    lr_now = float(a.lr_end) + 0.5 * (float(a.lr) - float(a.lr_end)) * (1.0 + math.cos(math.pi * frac))
+                for g in opt.param_groups:
+                    g["lr"] = lr_now
+                opt.zero_grad(set_to_none=True)
+                mb_n = len(mb)
+                mb_nll = mb_v = mb_st = 0.0
+                for c in range(0, mb_n, micro):
+                    sub = mb[c:c + micro]
+                    if getattr(a, "compile", False) and len(sub) != micro:
+                        continue
+                    scale = len(sub) / mb_n
+                    x = torch.from_numpy(d_grp["obs"][sub].astype(np.float32)).to(device)
+                    lg = torch.from_numpy(d_grp["legal"][sub]).to(device)
+                    kd = torch.from_numpy(d_grp["kind"][sub].astype(np.int64)).to(device)
+                    sl = torch.from_numpy(d_grp["slot"][sub].astype(np.int64)).to(device)
+                    tt = torch.from_numpy(d_grp["to"][sub].astype(np.int64)).to(device)
+                    cd = torch.from_numpy(unpack_cards_bool(d_grp["cards_u32"][sub])).to(device)
+                    pw = torch.from_numpy(d_grp["pol_w"][sub]).to(device)
+                    with tp.autocast(torch, device):
+                        h, present, cls_cur = model.encode(x)
+                        kl_cur = model.kind_logits(cls_cur, lg)
+                        logp = tp.cat_logp(torch, kl_cur, kd)
+                        sl_l, sok = model.slot_logits(h, present, cls_cur, kd)
+                        sl_l, sok = pp.refine_slot_logits(x, kd, sl_l, sok)
+                        has_slot = torch.isin(kd, torch.tensor(list(tp.SLOT_GROUP), device=device)) & sok.any(1)
+                        slot_tok = pp.slot_token(kd, sl)
+                        logp = logp + torch.where(has_slot, tp.cat_logp(torch, sl_l, slot_tok), torch.zeros_like(logp))
+                        tl_l, tok = model.to_logits(h, present, cls_cur, kd, slot_tok)
+                        has_to = torch.isin(kd, torch.tensor(tp.HAS_TO, device=device)) & tok.any(1)
+                        to_tok = pp.slot_token(kd, tt)
+                        logp = logp + torch.where(has_to, tp.cat_logp(torch, tl_l, to_tok), torch.zeros_like(logp))
+                        lo, hi = pp.lo_hi(kd, x, sl)
+                        has_cards = (hi > 0) & ~(pp.is_candidate(kd, sl) & has_slot)
+                        cl_l, here = model.card_logits(h, present, cls_cur, kd, slot_tok, pp.forced(x) & has_cards[:, None])
+                        cl_l, here = pp.refine_card_logits(x, kd, sl, cl_l, here)
+                        has_cards = has_cards & here.any(1)
+                        if has_cards.any():
+                            idx_c = has_cards.nonzero(as_tuple=True)[0]
+                            logp = logp.index_add(
+                                0, idx_c, tp.cards_logp(torch, cl_l[idx_c], here[idx_c], cd[idx_c], lo[idx_c], hi[idx_c])
+                            )
+                        v = model.value(cls_cur if train_critic else cls_cur.detach())
+                        st_log = model.stage_logits(cls_cur) if (train_critic and model.has_stage_head) else None
+
+                    pw_sum = pw.sum()
+                    if float(pw_sum.item()) > 1e-6:
+                        nll_loss = (-logp.float() * pw).sum() / pw_sum
+                    else:
+                        nll_loss = logp.float().sum() * 0.0
+                    loss = nll_loss
+
+                    if ref_model is not None and float(a.kl_coef) > 0.0:
+                        with torch.no_grad(), tp.autocast(torch, device):
+                            _, _, cls_ref = ref_model.encode(x)
+                            kl_ref = ref_model.kind_logits(cls_ref, lg)
+                        loss = loss + float(a.kl_coef) * kind_kl_div(torch, kl_ref, kl_cur).mean()
+
+                    if train_critic:
+                        cw_t = torch.from_numpy(d_grp["critic_w"][sub]).to(device)
+                        yw_t = torch.from_numpy(d_grp["y_win"][sub]).to(device)
+                        yd_t = torch.from_numpy(d_grp["y_depth"][sub]).to(device)
+                        cw_den = cw_t.sum().clamp(min=1e-6)
+                        vl = (
+                            (v[:, tp.WIN].float() - yw_t / sig_win) ** 2
+                            + (v[:, tp.DEPTH].float() - yd_t / sig_dep) ** 2
+                        )
+                        v_loss = (vl * cw_t).sum() / cw_den
+                        loss = loss + float(a.value_coef) * v_loss
+                        mb_v += float(v_loss.detach()) * scale
+                        if st_log is not None:
+                            es_t = torch.from_numpy(d_grp["end_stage"][sub].astype(np.int64)).to(device)
+                            st_loss = (f.cross_entropy(st_log, es_t, reduction="none") * cw_t).sum() / cw_den
+                            loss = loss + float(a.stage_coef) * st_loss
+                            mb_st += float(st_loss.detach()) * scale
+
+                    (loss * scale).backward()
+                    mb_nll += float(nll_loss.detach()) * scale
+                torch.nn.utils.clip_grad_norm_(train_params, float(a.max_grad))
+                opt.step()
+                tr_nll += mb_nll
+                tr_v += mb_v
+                tr_st += mb_st
+                n_steps += 1
+                gstep += 1
+                moves_seen += mb_n
+                if n_steps % 250 == 0:
+                    dt_so_far = max(time.time() - t_ep, 1e-3)
+                    print(
+                        f"  ep {ep+1} step {n_steps}: nll={tr_nll/n_steps:.4f} v={tr_v/n_steps:.4f} "
+                        f"st={tr_st/n_steps:.4f} ({moves_seen/dt_so_far:,.0f} moves/s, lr={lr_now:.2e})",
+                        flush=True,
+                    )
+            if grp is not None:
+                del d_grp
+
+        val_m = eval_split(val_data, val_idx)
         score = val_m["nll"] if val_m["nll"] is not None else (tr_nll / max(n_steps, 1))
         if score <= best_score:
             best_score = score
@@ -828,7 +934,7 @@ def train_rft(a) -> dict:
         "init": tp.shown(a.init) if a.init else "fresh",
         "data": tp.shown(a.data),
         "out": tp.shown(out_path),
-        "train_moves": len(train_idx),
+        "train_moves": total_train_moves,
         "val_moves": len(val_idx),
         "winning_runs": n_win_runs,
         "losing_runs": n_loss_runs,
@@ -944,7 +1050,9 @@ def main() -> None:
     t.add_argument("--report", type=str, default=None)
     t.add_argument("--epochs", type=int, default=6)
     t.add_argument("--batch", type=int, default=1024)
-    t.add_argument("--micro", type=int, default=128)
+    t.add_argument("--micro", type=int, default=256)
+    t.add_argument("--chunk-group", type=int, default=3, help="Chunks loaded in RAM at once when streaming (>=4 chunks)")
+    t.add_argument("--compile", action="store_true", help="torch.compile model.encode for faster GPU throughput")
     t.add_argument("--lr", type=float, default=3e-4)
     t.add_argument("--lr-end", type=float, default=2e-5)
     t.add_argument("--warmup-steps", type=int, default=200)
