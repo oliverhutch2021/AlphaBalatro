@@ -2354,6 +2354,9 @@ def ppo(a) -> dict:
         critic = build_model(torch, **ccfg).to(device)
         if ck and "critic" in ck:
             critic.load_state_dict(ck["critic"])
+        elif getattr(a, "critic_init_actor", False) and ccfg["d"] == model.cfg["d"] and ccfg["layers"] == model.cfg["layers"]:
+            critic.load_state_dict(model.state_dict(), strict=False)
+            print("Initialized separate critic backbone from Actor weights (strict=False).", flush=True)
         critic_opt = torch.optim.Adam(critic.parameters(), lr=float(getattr(a, "critic_lr", 1.5e-4)), eps=1e-5)
         if ck and "critic_opt" in ck:
             critic_opt.load_state_dict(ck["critic_opt"])
@@ -3105,6 +3108,8 @@ def main() -> None:
     p.add_argument("--critic-layers", type=int, default=4)
     p.add_argument("--critic-heads", type=int, default=4)
     p.add_argument("--critic-lr", type=float, default=1.5e-4)
+    p.add_argument("--critic-init-actor", action="store_true",
+                   help="warm-start separate critic backbone from Actor weights when widths/layers match")
     p.add_argument("--stage-coef", type=float, default=0.15,
                    help="weight on online 25-stage ending auxiliary cross-entropy when model has stage_head")
     p.add_argument("--init-beta", type=float, default=None,
