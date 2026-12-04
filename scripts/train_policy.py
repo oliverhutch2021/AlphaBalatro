@@ -2278,6 +2278,7 @@ def ppo(a) -> dict:
     best_path = folder / "best.pt"
     rng = random.Random(a.seed)
     torch.manual_seed(a.seed)  # the network's start and its sampling repeat for a seed (preflight's resume check)
+    init_ck = None
     if latest.exists():
         model, ck = load_model(torch, latest, device)
         state = ck["state"]
@@ -2354,6 +2355,11 @@ def ppo(a) -> dict:
         critic = build_model(torch, **ccfg).to(device)
         if ck and "critic" in ck:
             critic.load_state_dict(ck["critic"])
+        elif (init_ck and "critic" in init_ck
+              and ccfg["d"] == (init_ck.get("critic_cfg") or {}).get("d")
+              and ccfg["layers"] == (init_ck.get("critic_cfg") or {}).get("layers")):
+            critic.load_state_dict(init_ck["critic"])
+            print("Initialized separate critic from --init checkpoint's critic weights.", flush=True)
         elif getattr(a, "critic_init_actor", False) and ccfg["d"] == model.cfg["d"] and ccfg["layers"] == model.cfg["layers"]:
             critic.load_state_dict(model.state_dict(), strict=False)
             print("Initialized separate critic backbone from Actor weights (strict=False).", flush=True)

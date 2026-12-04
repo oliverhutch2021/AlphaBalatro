@@ -61,6 +61,109 @@ pub fn asks(run: &Run) -> [f64; ASKS] {
     ]
 }
 
+/// True when left-to-right order of the played cards in `mask` can change score (e.g. Hanging Chad, Photograph,
+/// Glass/Polychrome multipliers, Triboulet, Idol, Ancient, Bloodstone) and no card in hand is face down.
+pub fn play_order_matters(run: &Run, mask: u64) -> bool {
+    use crate::card::{Edition, Enhancement};
+    use crate::joker_data::JokerKind as J;
+    if mask.count_ones() < 2 || run.hand.iter().any(|&id| run.card(id).face_down) {
+        return false;
+    }
+    if run.has_joker(J::HangingChad)
+        || run.has_joker(J::Photograph)
+        || run.has_joker(J::Triboulet)
+        || run.has_joker(J::TheIdol)
+        || run.has_joker(J::AncientJoker)
+        || run.has_joker(J::Bloodstone)
+    {
+        return true;
+    }
+    for i in 0..run.hand.len() {
+        if (mask >> i) & 1 == 1 {
+            let c = run.card(run.hand[i]);
+            if c.enhancement == Enhancement::Glass || c.edition == Edition::Polychrome {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Optimal left-to-right ordering for playing `mask` on an already-fair-copied `Run`: tries moving each played card
+/// to the leftmost or rightmost played position (up to 2 moves), returning `(best_score, moves, updated_mask)`.
+/// Fast zero-allocation path when `!play_order_matters(fair, mask)`.
+pub fn best_play_order(
+    fair: &Run,
+    mask: u64,
+) -> (crate::scoring::HandScore, Vec<(usize, usize)>, u64) {
+    let base = crate::bots::preview(fair, mask);
+    if !play_order_matters(fair, mask) {
+        return (base, Vec::new(), mask);
+    }
+    let mut cur = fair.clone();
+    let mut cur_mask = mask;
+    let mut best_score = base;
+    let mut moves = Vec::new();
+    for _ in 0..2 {
+        let played: Vec<usize> = (0..cur.hand.len())
+            .filter(|&i| (cur_mask >> i) & 1 == 1)
+            .collect();
+        if played.len() < 2 {
+            break;
+        }
+        let ids: Vec<u32> = played.iter().map(|&i| cur.hand[i]).collect();
+        let first = played[0];
+        let last = played[played.len() - 1];
+        let mut step_best: Option<(usize, usize, u64, crate::scoring::HandScore)> = None;
+        let mut threshold = best_score.score * 1.001 + 1.0;
+        for &p in &played {
+            for to in [first, last] {
+                if p == to {
+                    continue;
+                }
+                let mut trial = cur.clone();
+                if trial.move_hand_card(p, to).is_err() {
+                    continue;
+                }
+                let m = (0..trial.hand.len())
+                    .filter(|&i| ids.contains(&trial.hand[i]))
+                    .fold(0u64, |acc, i| acc | (1u64 << i));
+                let hs = crate::bots::preview(&trial, m);
+                if hs.score > threshold {
+                    threshold = hs.score;
+                    step_best = Some((p, to, m, hs));
+                }
+            }
+        }
+        let Some((p, to, next_mask, next_score)) = step_best else {
+            break;
+        };
+        if cur.move_hand_card(p, to).is_err() {
+            break;
+        }
+        moves.push((p, to));
+        cur_mask = next_mask;
+        best_score = next_score;
+    }
+    (best_score, moves, cur_mask)
+}
+
+/// Like `planner::quick_best`, but scores each candidate under `best_play_order` so capacity sees Photochad & Glass
+/// order power in the shop and rounds.
+fn learner_quick_best(fair: &Run) -> f64 {
+    let mut best = 0.0f64;
+    for m in crate::planner::shape_candidates(fair) {
+        if m == 0 || m.count_ones() > 5 {
+            continue;
+        }
+        let s = best_play_order(fair, m).0.score;
+        if s > best {
+            best = s;
+        }
+    }
+    best
+}
+
 /// Distinct-hand-type capacity under The Eye: sum of the best score for each distinct hand type, up to `hands` hands.
 fn eye_capacity(run: &Run, hands: usize) -> f64 {
     let mut best_by_type = [0.0f64; 12];
@@ -68,7 +171,7 @@ fn eye_capacity(run: &Run, hands: usize) -> f64 {
         if m == 0 || m.count_ones() > 5 {
             continue;
         }
-        let h = crate::bots::preview(run, m);
+        let h = best_play_order(run, m).0;
         let idx = h.hand as usize;
         if idx < best_by_type.len() && h.score > best_by_type[idx] {
             best_by_type[idx] = h.score;
@@ -158,7 +261,7 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
                 }
                 _ => {}
             }
-            let (best, _) = crate::planner::quick_best(&b);
+            let best = learner_quick_best(&b);
             let hands = b.hands_left.max(1) as f64;
             (best.max(1.0) * hands).ln()
         }
@@ -188,7 +291,7 @@ pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
                 break;
             }
         }
-        let (best, _) = crate::planner::quick_best(&c);
+        let best = learner_quick_best(&c);
         let hands = c.hands_left.max(1) as f64;
         let ln_k = (best.max(1.0) * hands).ln();
         let boss_ln_k = boss_deal_ln(&c, run_in_round, run.boss, k as usize, best, ln_k);
@@ -279,7 +382,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         seen.push(m);
         out.push(Candidate {
             mask: m,
-            score: crate::bots::preview(&fair, m),
+            score: best_play_order(&fair, m).0,
         });
     }
     // Best first; equal scores keep the planner's order (stable).
@@ -963,6 +1066,52 @@ mod tests {
             "Sellable fodder joker must improve Verdant Leaf boss margin vs all-eternal: sellable={:.3}, eternal={:.3}",
             c_leaf_sellable.margin[1],
             c_leaf_eternal.margin[1]
+        );
+    }
+
+    #[test]
+    fn photochad_and_glass_card_ordering_boosts_play_candidates() {
+        use crate::card::{Edition, Enhancement, Rank, Seal, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // Default rank-sorted hand puts Ace left of King: playing Two Pair (A, A, K, K) with
+        // Photograph + Hanging Chad would retrigger Ace instead of King unless King is moved first!
+        let mut run = Run::new(crate::RunConfig::new("PHOTO1"));
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let specs = [
+            (Rank::Ace, Suit::Spades),
+            (Rank::Ace, Suit::Hearts),
+            (Rank::King, Suit::Clubs),
+            (Rank::King, Suit::Diamonds),
+            (Rank::Seven, Suit::Spades),
+            (Rank::Five, Suit::Clubs),
+            (Rank::Three, Suit::Hearts),
+            (Rank::Two, Suit::Diamonds),
+        ];
+        for (i, &(r, s)) in specs.iter().enumerate() {
+            let c = run.card_mut(run.hand[i]);
+            c.rank = r;
+            c.suit = s;
+            c.enhancement = Enhancement::None;
+            c.edition = Edition::None;
+            c.seal = Seal::None;
+        }
+        run.jokers.push(Joker::new(J::Photograph, 1));
+        run.jokers.push(Joker::new(J::HangingChad, 2));
+
+        let two_pair_mask = 0b0000_1111u64; // A, A, K, K (Aces leftmost!)
+        let raw_score = crate::bots::preview(&run, two_pair_mask).score;
+        let (opt_hs, moves, _) = best_play_order(&run, two_pair_mask);
+        assert!(
+            !moves.is_empty() && opt_hs.score > raw_score * 3.0,
+            "Photochad card reordering must move King left of Aces for ~4x-8x score jump: raw={raw_score}, opt={}, moves={moves:?}",
+            opt_hs.score
+        );
+        let cands = play_candidates(&run, 7);
+        assert!(
+            cands[0].score.score >= opt_hs.score - 1e-6,
+            "play_candidates must expose the reordered Photochad score"
         );
     }
 }

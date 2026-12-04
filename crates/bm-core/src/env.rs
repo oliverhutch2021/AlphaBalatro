@@ -680,6 +680,41 @@ impl Env {
             };
         };
         let in_round = self.run.phase == Phase::Round;
+        let mut arg = arg;
+        // With `auto`: before a legal Play where left-to-right card order changes scoring (Hanging Chad,
+        // Photograph, Glass/Polychrome...), emit legal MoveCard step(s) on a fair copy so the played cards
+        // score in optimal order — recorded in `self.log` and `self.tally` just like `auto_steps`'s MoveJoker.
+        if self.auto && k == MoveKind::Play && in_round && self.run.hands_left > 0 {
+            let n = self.run.hand.len();
+            let valid_mask = arg != 0
+                && arg.count_ones() <= 5
+                && (n >= 64 || (arg >> n) == 0)
+                && self.run.forced_card().is_none_or(|f| (arg >> f) & 1 == 1);
+            if valid_mask && crate::learner::play_order_matters(&self.run, arg) {
+                let mut sv = Vec::new();
+                encode(&screen(&self.run), &mut sv);
+                let salt = crate::learner::screen_salt(&sv) ^ 0xCA2D_02DE;
+                let fair = crate::observe::fair_copy(&self.run, salt);
+                let (_, moves, new_mask) = crate::learner::best_play_order(&fair, arg);
+                if !moves.is_empty() {
+                    let mut ok_all = true;
+                    for (from, to) in moves {
+                        let marg = (from | (to << 8)) as u64;
+                        let mpending = Tally::before(&self.run, MoveKind::MoveCard, marg);
+                        if apply(&mut self.run, MoveKind::MoveCard, marg).is_ok() {
+                            self.tally.after(&self.run, mpending, false);
+                            self.log.push((MoveKind::MoveCard as i64, marg));
+                        } else {
+                            ok_all = false;
+                            break;
+                        }
+                    }
+                    if ok_all {
+                        arg = new_mask;
+                    }
+                }
+            }
+        }
         if self.measure_order && k == MoveKind::Play && in_round && self.run.jokers.len() >= 2 {
             let (used, best) =
                 crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
@@ -1368,5 +1403,62 @@ mod learner_tests {
             couponed: false,
         });
         assert!(legal_kinds(&e.run)[MoveKind::BuyAndUse as usize]);
+    }
+
+    #[test]
+    fn auto_env_reorders_photochad_play_and_log_replays_bit_exact() {
+        use crate::card::{Edition, Enhancement, Rank, Seal, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let mut e = Env::new(91, 1);
+        e.auto = true;
+        e.start("PHOTOENV1");
+        e.step(MoveKind::SelectBlind as i64, 0);
+        assert_eq!(e.run.phase, Phase::Round);
+        let specs = [
+            (Rank::Ace, Suit::Spades),
+            (Rank::Ace, Suit::Hearts),
+            (Rank::King, Suit::Clubs),
+            (Rank::King, Suit::Diamonds),
+            (Rank::Seven, Suit::Spades),
+            (Rank::Five, Suit::Clubs),
+            (Rank::Three, Suit::Hearts),
+            (Rank::Two, Suit::Diamonds),
+        ];
+        for (i, &(r, s)) in specs.iter().enumerate() {
+            let c = e.run.card_mut(e.run.hand[i]);
+            c.rank = r;
+            c.suit = s;
+            c.enhancement = Enhancement::None;
+            c.edition = Edition::None;
+            c.seal = Seal::None;
+        }
+        e.run.jokers.push(Joker::new(J::Photograph, 1));
+        e.run.jokers.push(Joker::new(J::HangingChad, 2));
+        if let Some(b) = e.run.blind.as_mut() {
+            b.chips = 1_000_000.0; // stay in Round after play so we inspect exact round_chips
+        }
+        let baseline_run = e.run.clone();
+        let mask = 0b0000_1111u64; // A, A, K, K (Aces leftmost)
+        let raw = crate::bots::preview(&baseline_run, mask).score;
+
+        let log_before = e.log.len();
+        let info = e.step(MoveKind::Play as i64, mask);
+        assert!(!info.refused);
+        assert!(
+            e.run.round_chips > raw * 3.0,
+            "Env auto play must reorder King leftmost for Photochad: raw={raw}, got={}",
+            e.run.round_chips
+        );
+        // Replay emitted moves on baseline_run and verify exact bit-for-bit score match!
+        let mut replay = baseline_run;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert!(
+            (replay.round_chips - e.run.round_chips).abs() < 1e-9,
+            "Replayed MoveCard + Play log must match Env score bit-for-bit"
+        );
     }
 }
