@@ -1369,12 +1369,20 @@ function renderTraining() {
     : `Latest u${curU} ante (raw)`;
   const warmBase = ser.find(p => (p.u || 0) >= 12 && p.win_ma != null && p.win_ma > 0)
     || ser.find(p => (p.u || 0) >= 2 && p.win_ma != null && p.win_ma > 0) || null;
+  const cleanSer = ser.filter(p => !p.resume_dip);
+  const peakRawWin = cleanSer.reduce((best, p) => (p.win != null && (!best || p.win > best.win) ? p : best), null);
+  const peakRawAnte = cleanSer.reduce((best, p) => (p.ante != null && (!best || p.ante > best.ante) ? p : best), null);
+  const peakMaWin = cleanSer.reduce((best, p) => (p.win_ma != null && (p.u || 0) >= 10 && (!best || p.win_ma > best.win_ma) ? p : best), null)
+    || cleanSer.reduce((best, p) => (p.win_ma != null && (!best || p.win_ma > best.win_ma) ? p : best), null);
+  const peakMaAnte = cleanSer.reduce((best, p) => (p.ante_ma != null && (p.u || 0) >= 10 && (!best || p.ante_ma > best.ante_ma) ? p : best), null)
+    || cleanSer.reduce((best, p) => (p.ante_ma != null && (!best || p.ante_ma > best.ante_ma) ? p : best), null);
+
   let winSub = (!cur.active && lastEv)
     ? `10,000 unseen ${esc(meta.eval_label)} seeds`
-    : 'last 2,000 sampled runs';
+    : (peakRawWin ? `raw peak ${pct(peakRawWin.win, 2)} @ u${peakRawWin.u}` : 'last 2,000 sampled runs');
   let anteSub = (!cur.active && lastEv)
     ? `10,000 unseen ${esc(meta.eval_label)} seeds`
-    : 'out of 9 (win)';
+    : (peakRawAnte ? `raw peak ${peakRawAnte.ante.toFixed(2)} @ u${peakRawAnte.u}` : 'out of 9 (win)');
   if (cur.active && curU <= 15 && l.kl === 0) winSub = 'value warmup (actor frozen)';
   h += `<div class="kpi2">` +
     `<div class="kcard k-win"><span class="kl">${winLabel}</span>` +
@@ -1384,30 +1392,34 @@ function renderTraining() {
     `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
     `<span class="kd">${anteSub}</span></div></div>`;
 
-  // 3b. Dedicated MA20 Row (completely separate from raw)
+  // 3b. Dedicated MA20 Row (completely separate from raw, with its own MA20 peak)
   if (cur.active && (liveWinMA != null || liveAnteMA != null)) {
-    let maWinSub = `${MA_WIN}-update moving avg`;
+    const maWinPeak = peakMaWin ? `peak ${pct(peakMaWin.win_ma, 2)} @ u${peakMaWin.u}` : '';
+    let maWinDelta = '';
     let maWinCls = '';
     if (liveWinMA != null && refAtU && refAtU.win_ma != null) {
       const dw = (liveWinMA - refAtU.win_ma) * 100;
-      maWinSub = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs ${esc(refRun.name)} @ u${refAtU.u}`;
+      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs ${esc(refRun.name)}`;
       maWinCls = dw >= 0 ? ' up' : ' dn';
     } else if (liveWinMA != null && warmBase && curU > warmBase.u) {
       const dw = (liveWinMA - warmBase.win_ma) * 100;
-      maWinSub = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts since u${warmBase.u}`;
+      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts since u${warmBase.u}`;
       maWinCls = dw >= 0 ? ' up' : ' dn';
     }
-    let maAnteSub = `${MA_WIN}-update moving avg`;
+    const maAntePeak = peakMaAnte ? `peak ${peakMaAnte.ante_ma.toFixed(2)} @ u${peakMaAnte.u}` : '';
+    let maAnteDelta = '';
     let maAnteCls = '';
     if (liveAnteMA != null && refAtU && refAtU.ante_ma != null) {
       const da = liveAnteMA - refAtU.ante_ma;
-      maAnteSub = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs ${esc(refRun.name)} @ u${refAtU.u}`;
+      maAnteDelta = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs ${esc(refRun.name)}`;
       maAnteCls = da >= 0 ? ' up' : ' dn';
     } else if (liveAnteMA != null && warmBase && warmBase.ante_ma != null && curU > warmBase.u) {
       const da = liveAnteMA - warmBase.ante_ma;
-      maAnteSub = `${da >= 0 ? '+' : ''}${da.toFixed(2)} since u${warmBase.u}`;
+      maAnteDelta = `${da >= 0 ? '+' : ''}${da.toFixed(2)} since u${warmBase.u}`;
       maAnteCls = da >= 0 ? ' up' : ' dn';
     }
+    const maWinSub = [maWinPeak, maWinDelta].filter(Boolean).join(' · ') || `${MA_WIN}-update moving avg`;
+    const maAnteSub = [maAntePeak, maAnteDelta].filter(Boolean).join(' · ') || `${MA_WIN}-update moving avg`;
     h += `<div class="kpi2">` +
       `<div class="kcard"><span class="kl">MA${MA_WIN} win %</span>` +
       `<span class="kv-big gold" style="font-size:21px">${liveWinMA != null ? pct(liveWinMA, liveWinMA < 0.1 ? 2 : 1) : '—'}</span>` +
@@ -1417,33 +1429,20 @@ function renderTraining() {
       `<span class="kd${maAnteCls}">${maAnteSub}</span></div></div>`;
   }
 
-  // 3c. Dedicated Record Row (10k eval record on this stake + MA20 peak)
+  // 3c. Dedicated Official 10k Eval Record Row (strictly 10,000-seed greedy eval records on this stake)
   const sameStakeEvals = runs
     .filter(r => ((r.meta && r.meta.eval_stake) || 1) === meta.eval_stake)
     .flatMap(r => (r.evals || []).map(ev => ({ ...ev, runName: r.name })));
   const bestEvWin = sameStakeEvals.reduce((best, ev) => (ev.win_rate != null && (!best || ev.win_rate > best.win_rate) ? ev : best), null);
   const bestEvAnte = sameStakeEvals.reduce((best, ev) => (ev.mean_ante != null && (!best || ev.mean_ante > best.mean_ante) ? ev : best), null);
-  const cleanSer = ser.filter(p => !p.resume_dip);
-  const peakMaWin = cleanSer.reduce((best, p) => (p.win_ma != null && (p.u || 0) >= 10 && (!best || p.win_ma > best.win_ma) ? p : best), null)
-    || cleanSer.reduce((best, p) => (p.win_ma != null && (!best || p.win_ma > best.win_ma) ? p : best), null);
-  const peakMaAnte = cleanSer.reduce((best, p) => (p.ante_ma != null && (p.u || 0) >= 10 && (!best || p.ante_ma > best.ante_ma) ? p : best), null)
-    || cleanSer.reduce((best, p) => (p.ante_ma != null && (!best || p.ante_ma > best.ante_ma) ? p : best), null);
-  const recWinVal = bestEvWin ? bestEvWin.win_rate : (peakMaWin ? peakMaWin.win_ma : null);
-  const recWinSub = bestEvWin
-    ? `10k ${esc(bestEvWin.runName)} u${bestEvWin.updates}` + (peakMaWin ? ` · MA${MA_WIN} peak ${pct(peakMaWin.win_ma, 2)}` : '')
-    : (peakMaWin ? `MA${MA_WIN} peak @ u${peakMaWin.u}` : '');
-  const recAnteVal = bestEvAnte ? bestEvAnte.mean_ante : (peakMaAnte ? peakMaAnte.ante_ma : null);
-  const recAnteSub = bestEvAnte
-    ? `10k ${esc(bestEvAnte.runName)} u${bestEvAnte.updates}` + (peakMaAnte ? ` · MA${MA_WIN} peak ${peakMaAnte.ante_ma.toFixed(2)}` : '')
-    : (peakMaAnte ? `MA${MA_WIN} peak @ u${peakMaAnte.u}` : '');
-  if (recWinVal != null || recAnteVal != null) {
+  if (bestEvWin || bestEvAnte) {
     h += `<div class="kpi2">` +
-      `<div class="kcard"><span class="kl">Record ${esc(meta.eval_short)} win %</span>` +
-      `<span class="kv-big gold" style="font-size:21px">${recWinVal != null ? pct(recWinVal, recWinVal < 0.1 ? 2 : 1) : '—'}</span>` +
-      `<span class="kd">${recWinSub}</span></div>` +
-      `<div class="kcard"><span class="kl">Record ${esc(meta.eval_short)} ante avg</span>` +
-      `<span class="kv-big chips" style="font-size:21px">${recAnteVal != null ? recAnteVal.toFixed(2) : '—'}</span>` +
-      `<span class="kd">${recAnteSub}</span></div></div>`;
+      `<div class="kcard"><span class="kl">Record 10k ${esc(meta.eval_short)} win %</span>` +
+      `<span class="kv-big gold" style="font-size:21px">${bestEvWin ? pct(bestEvWin.win_rate, bestEvWin.win_rate < 0.1 ? 2 : 1) : '—'}</span>` +
+      `<span class="kd">${bestEvWin ? `${esc(bestEvWin.runName)} @ u${bestEvWin.updates} (greedy)` : 'no 10k eval yet'}</span></div>` +
+      `<div class="kcard"><span class="kl">Record 10k ${esc(meta.eval_short)} ante</span>` +
+      `<span class="kv-big chips" style="font-size:21px">${bestEvAnte ? bestEvAnte.mean_ante.toFixed(2) : '—'}</span>` +
+      `<span class="kd">${bestEvAnte ? `${esc(bestEvAnte.runName)} @ u${bestEvAnte.updates} (greedy)` : 'no 10k eval yet'}</span></div></div>`;
   }
 
   // Store chart hover metadata on S._tcharts so pointermove snaps smoothly with crosshair + tooltip
