@@ -2009,7 +2009,8 @@ def gae(xp, r, vals, last_v, done, gamma, lam: float):
 
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
-              warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0) -> dict:
+              warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0,
+              critic=None) -> dict:
     """Adds PPO's loss gradients on minibatch `mb` (indices into `batch`) to the network's, worked out `micro`
     positions at a time so a big minibatch fits in the GPU's memory: the same gradients as the whole minibatch at
     once. Returns the minibatch's mean policy, value and entropy losses, clipped share and approximate KL divergence
@@ -2024,8 +2025,30 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
     for c in range(0, n, micro):
         sub = mb[c:c + micro]
         w = len(sub) / n
+        if critic is not None and warm:
+            # Warmup with disjoint critic: train only the separate critic backbone + stage head (2x faster, zero actor drift).
+            with autocast(torch, device):
+                _, _, c_cls = critic.encode(fx[sub].float())
+                v = critic.value(c_cls)
+            vl = ((v - fret[sub]) ** 2).sum(-1).mean()
+            loss = value_coef * vl
+            if fstage is not None and stage_coef > 0.0 and getattr(critic, "has_stage_head", False):
+                st_t = fstage[sub].long()
+                valid_st = st_t >= 0
+                if valid_st.any():
+                    st_l = torch.nn.functional.cross_entropy(critic.stage_logits(c_cls[valid_st]), st_t[valid_st])
+                    loss = loss + stage_coef * st_l
+            (loss * w).backward()
+            out["value"] += float(vl.detach()) * w
+            continue
         with autocast(torch, device):
-            lp, ent, v = pp.evaluate(fx[sub].float(), fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
+            lp, ent, v_actor = pp.evaluate(fx[sub].float(), fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
+            if critic is not None:
+                _, _, c_cls = critic.encode(fx[sub].float())
+                v = critic.value(c_cls)
+            else:
+                c_cls = pp.last_cls
+                v = v_actor
         log_ratio = (lp - flp[sub]).clamp(-20.0, 20.0)
         ratio = torch.exp(log_ratio)
         adv = fadv[sub]
@@ -2052,14 +2075,15 @@ def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef:
         is_free = torch.isin(fk[sub], torch.tensor(FREE, device=device))
         ew = torch.where(is_free, torch.zeros_like(ew), ew)
         loss = value_coef * vl if warm else pg + value_coef * vl - ent_coef * ew.mean()
-        if fstage is not None and stage_coef > 0.0 and getattr(pp.m, "has_stage_head", False):
+        st_owner = critic if critic is not None else pp.m
+        if fstage is not None and stage_coef > 0.0 and getattr(st_owner, "has_stage_head", False):
             st_t = fstage[sub].long()
             valid_st = st_t >= 0
             if valid_st.any():
-                cls_st = pp.last_cls[valid_st]
-                if pp.value_detached:
+                cls_st = c_cls[valid_st]
+                if critic is None and pp.value_detached:
                     cls_st = cls_st.detach()
-                st_l = torch.nn.functional.cross_entropy(pp.m.stage_logits(cls_st), st_t[valid_st])
+                st_l = torch.nn.functional.cross_entropy(st_owner.stage_logits(cls_st), st_t[valid_st])
                 loss = loss + stage_coef * st_l
         (loss * w).backward()
         out["policy"] += float(pg.detach()) * w
@@ -2312,6 +2336,30 @@ def ppo(a) -> dict:
     opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
     if ck and "opt" in ck:
         opt.load_state_dict(ck["opt"])
+    critic = None
+    critic_opt = None
+    use_sep_critic = bool(getattr(a, "separate_critic", False) or (ck and "critic" in ck))
+    if use_sep_critic:
+        ccfg = dict(ck["critic_cfg"]) if (ck and "critic_cfg" in ck) else {
+            "d": int(getattr(a, "critic_width", 256)),
+            "layers": int(getattr(a, "critic_layers", 4)),
+            "heads": int(getattr(a, "critic_heads", 4)),
+            "ff": int(getattr(a, "critic_width", 256)) * 3,
+            "discards": model.discards,
+            "effects": model.effects,
+            "full_actions": full_actions,
+            "no_move_card": no_move_card,
+            "stage_head": True,
+        }
+        critic = build_model(torch, **ccfg).to(device)
+        if ck and "critic" in ck:
+            critic.load_state_dict(ck["critic"])
+        critic_opt = torch.optim.Adam(critic.parameters(), lr=float(getattr(a, "critic_lr", 1.5e-4)), eps=1e-5)
+        if ck and "critic_opt" in ck:
+            critic_opt.load_state_dict(ck["critic_opt"])
+        print(f"Separate critic: w={ccfg['d']}, L={ccfg['layers']}, H={ccfg['heads']}, stage_head=True "
+              f"({sum(p.numel() for p in critic.parameters()):,} weights, lr={getattr(a, 'critic_lr', 1.5e-4):.1e}).",
+              flush=True)
     pp = Parts(torch, model, value_detached=True)
     N, T = a.envs, a.steps
     # The learner's engine (lab #38): the engine makes the moves with no decision in them and refuses a null move.
@@ -2337,9 +2385,13 @@ def ppo(a) -> dict:
     held_set = set(held_out)
     if a.compile:
         t0 = time.time()
-        how = compile_encode(torch, model, device, torch.from_numpy(env.observe().copy()).to(device),
-                             min(a.micro, a.minibatch))
+        sample_obs = torch.from_numpy(env.observe().copy()).to(device)
+        how = compile_encode(torch, model, device, sample_obs, min(a.micro, a.minibatch))
         print(f"The network: {how} ({time.time() - t0:.0f} s).", flush=True)
+        if critic is not None:
+            t0c = time.time()
+            how_c = compile_encode(torch, critic, device, sample_obs, min(a.micro, a.minibatch))
+            print(f"The critic: {how_c} ({time.time() - t0c:.0f} s).", flush=True)
     lay = layout()
     obs_len = e.OBS_LEN
     buf_x = torch.zeros(T, N, obs_len, dtype=torch.float16, device=device)
@@ -2396,7 +2448,12 @@ def ppo(a) -> dict:
         state["seconds"] = seconds0 + time.time() - t_start
         state["stats"], state["recent"], state["history"] = stats, recent[-5000:], watch.history
         state["book"] = book.state()
-        save(torch, latest, model, {"opt": opt.state_dict(), "state": state})
+        extra = {"opt": opt.state_dict(), "state": state}
+        if critic is not None:
+            extra["critic"] = critic.state_dict()
+            extra["critic_cfg"] = dict(critic.cfg)
+            extra["critic_opt"] = critic_opt.state_dict()
+        save(torch, latest, model, extra)
 
     guard = Guard(N, skips=a.skips, shop_cap=a.shop_cap, full_actions=full_actions, no_move_card=no_move_card)
     spread = Spread(state=state.get("spread"))
@@ -2433,6 +2490,8 @@ def ppo(a) -> dict:
                 cur_snap_prob = next_prob
                 env.set_snapshots(cur_snap_prob, a.snapshot_min_ante, a.snapshot_max_ante)
         model.eval()
+        if critic is not None:
+            critic.eval()
         buf_stage.fill_(-1)
         ep_start.fill(0)
         t_play = time.time()
@@ -2444,6 +2503,9 @@ def ppo(a) -> dict:
             legal = torch.from_numpy(legal_np).to(device)
             with torch.no_grad(), autocast(torch, device):
                 kind, slot, to, cards, logp, v = pp.act(x, legal)
+                if critic is not None:
+                    _, _, c_cls = critic.encode(x)
+                    v = critic.value(c_cls)
             kind_np = kind.cpu().numpy()
             slot_np, to_np, cards_np = slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy()
             args = to_moves(kind_np, slot_np, to_np, cards_np)
@@ -2467,8 +2529,9 @@ def ppo(a) -> dict:
                 after = torch.from_numpy(env.observe().copy()).to(device)
                 idx = np.flatnonzero(cut)
                 with torch.no_grad(), autocast(torch, device):
-                    _, _, cls_cut = model.encode(after[idx])
-                    v_cut = model.value(cls_cut).float().cpu().numpy() * np.array(spread.sigma())
+                    v_mod = critic if critic is not None else model
+                    _, _, cls_cut = v_mod.encode(after[idx])
+                    v_cut = v_mod.value(cls_cut).float().cpu().numpy() * np.array(spread.sigma())
                 r_win = r_win.astype(np.float64)
                 r_win[idx] += g[idx] * v_cut[:, WIN]
                 r_depth[idx] += g[idx] * v_cut[:, DEPTH]
@@ -2541,8 +2604,9 @@ def ppo(a) -> dict:
             break  # a part-played batch isn't learned from; the runs start afresh on the next start
         # Advantages (GAE) from the value of where the runs are now.
         with torch.no_grad(), autocast(torch, device):
-            _, _, last_cls = model.encode(torch.from_numpy(x_np).to(device))
-            last_v = model.value(last_cls).float()
+            v_mod = critic if critic is not None else model
+            _, _, last_cls = v_mod.encode(torch.from_numpy(x_np).to(device))
+            last_v = v_mod.value(last_cls).float()
         # Each head's GAE in returns (its values times its spread), discounted by each transition's own discount.
         sig = torch.tensor(spread.sigma(), device=device)
         vals = buf_v * sig
@@ -2555,7 +2619,7 @@ def ppo(a) -> dict:
         # The play's advantage: the win head's plus beta times the depth head's (normalised below).
         adv = adv2[..., WIN] + state["beta"] * adv2[..., DEPTH]
         # The spreads take in this batch's returns; the value targets are in the new units.
-        spread.update(torch, model, ret2)
+        spread.update(torch, critic if critic is not None else model, ret2)
         state["spread"] = spread.state()
         ret = ret2 / torch.tensor(spread.sigma(), device=device)
         # The update.
@@ -2567,6 +2631,8 @@ def ppo(a) -> dict:
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         model.train()
+        if critic is not None:
+            critic.train()
         flat = lambda z: z.reshape(T * N, *z.shape[2:])
         fx, fl, fk, fs, ft, fc = (flat(buf_x), flat(buf_legal), flat(buf_kind), flat(buf_slot), flat(buf_to),
                                   flat(buf_cards))
@@ -2587,8 +2653,8 @@ def ppo(a) -> dict:
         # The first updates from a copied network train its value head only, on the network's own runs: how it
         # plays stays exactly the copy until the value can judge its moves.
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
-        # With --joint-value, allow value gradients through the transformer backbone once warmup ends.
-        pp.value_detached = True if (warm or not getattr(a, "joint_value", False)) else False
+        # With --separate-critic, Actor NEVER gets value gradients; with --joint-value, shared backbone does after warmup.
+        pp.value_detached = True if (critic is not None or warm or not getattr(a, "joint_value", False)) else False
         batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh, fstage)
         braked = False
         brake_at = None
@@ -2614,6 +2680,8 @@ def ppo(a) -> dict:
             perm = torch.randperm(T * N, device=device)
             for k in range(0, T * N, a.minibatch):
                 opt.zero_grad(set_to_none=True)
+                if critic_opt is not None:
+                    critic_opt.zero_grad(set_to_none=True)
                 # Out of GPU memory (lab #38: the candidates' tokens add to every step, and a run started unattended
                 # must not crash on it): the micro-batch halves and the minibatch is tried again. The micro-batch
                 # only splits the gradient's sum, so the step is the same.
@@ -2621,7 +2689,7 @@ def ppo(a) -> dict:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
                                         a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip,
-                                        float(getattr(a, "stage_coef", 0.0)))
+                                        float(getattr(a, "stage_coef", 0.0)), critic=critic)
                         if device.type == "cuda" and a.micro > 256:
                             # Clear of the card's memory (lab #38): what the allocator holds is checked after every
                             # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
@@ -2640,6 +2708,8 @@ def ppo(a) -> dict:
                         if a.micro <= 64:
                             raise
                         opt.zero_grad(set_to_none=True)
+                        if critic_opt is not None:
+                            critic_opt.zero_grad(set_to_none=True)
                         torch.cuda.empty_cache()
                         if device.type == "cuda":
                             torch.cuda.reset_peak_memory_stats(device)  # B: the failed attempt's peak doesn't count
@@ -2670,13 +2740,20 @@ def ppo(a) -> dict:
                     for g, lr0 in zip(opt.param_groups, base_lr, strict=True):
                         g["lr"] = lr0 * scale
                 scale_sum += scale
-                if warm:
-                    value_only(model)
-                # The value head's gradient is clipped apart from the policy's (B, lab #38), so a spike in the value
-                # loss (the first wins) can't shrink the policy's step.
-                torch.nn.utils.clip_grad_norm_(policy_params, a.max_grad)
-                torch.nn.utils.clip_grad_norm_(value_params, a.max_grad)
-                opt.step()
+                if critic is not None:
+                    torch.nn.utils.clip_grad_norm_(critic.parameters(), a.max_grad)
+                    critic_opt.step()
+                    if not warm:
+                        torch.nn.utils.clip_grad_norm_(policy_params, a.max_grad)
+                        opt.step()
+                else:
+                    if warm:
+                        value_only(model)
+                    # The value head's gradient is clipped apart from the policy's (B, lab #38), so a spike in the value
+                    # loss (the first wins) can't shrink the policy's step.
+                    torch.nn.utils.clip_grad_norm_(policy_params, a.max_grad)
+                    torch.nn.utils.clip_grad_norm_(value_params, a.max_grad)
+                    opt.step()
                 for key in losses:
                     losses[key] += got[key]
                 nb += 1
@@ -2836,8 +2913,11 @@ def ppo(a) -> dict:
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / "evals.jsonl", "a") as fh:
                 fh.write(json.dumps(ev) + "\n")
-            save(torch, folder / f"eval-{state['updates']:06d}.pt", model,
-                 {"eval": ev, "state": {"spread": spread.state(), "beta": state["beta"]}})
+            ev_extra = {"eval": ev, "state": {"spread": spread.state(), "beta": state["beta"]}}
+            if critic is not None:
+                ev_extra["critic"] = critic.state_dict()
+                ev_extra["critic_cfg"] = dict(critic.cfg)
+            save(torch, folder / f"eval-{state['updates']:06d}.pt", model, ev_extra)
             rich_s = ""
             if "money_spent_per_run" in ev:
                 ex_h = (ev.get("cohorts") or {}).get("excl_hallucination") or {}
@@ -2863,7 +2943,11 @@ def ppo(a) -> dict:
             state["best"] = {"win": sum(w for w, _ in judged) / len(judged),
                              "ante": sum(an for _, an in judged) / len(judged), "update": state["updates"],
                              "runs": stats["runs"]}
-            save(torch, best_path, model, {"best": state["best"], "spread": spread.state()})
+            best_extra = {"best": state["best"], "spread": spread.state()}
+            if critic is not None:
+                best_extra["critic"] = critic.state_dict()
+                best_extra["critic_cfg"] = dict(critic.cfg)
+            save(torch, best_path, model, best_extra)
         elif verdict == "collapse":
             b = state["best"]
             state["rollbacks"] = state.get("rollbacks", 0) + 1
@@ -2873,6 +2957,9 @@ def ppo(a) -> dict:
                   f"Back to that network; learning rate now x{state['lr_scale']:g}.", flush=True)
             best_ck = torch.load(best_path, map_location=device, weights_only=False)
             model.load_state_dict(best_ck["model"])
+            if critic is not None and "critic" in best_ck:
+                critic.load_state_dict(best_ck["critic"])
+                critic_opt = torch.optim.Adam(critic.parameters(), lr=float(getattr(a, "critic_lr", 1.5e-4)), eps=1e-5)
             if "spread" in best_ck:
                 spread = Spread(state=best_ck["spread"])
                 state["spread"] = spread.state()
@@ -3012,6 +3099,12 @@ def main() -> None:
     p.add_argument("--value-warmup", type=int, default=20, help="updates that train only the value, from --init")
     p.add_argument("--joint-value", action="store_true",
                    help="backpropagate value-head gradients into the transformer backbone after value warmup")
+    p.add_argument("--separate-critic", action="store_true",
+                   help="use a disjoint Critic Transformer (zero value-gradient interference with Actor)")
+    p.add_argument("--critic-width", type=int, default=256)
+    p.add_argument("--critic-layers", type=int, default=4)
+    p.add_argument("--critic-heads", type=int, default=4)
+    p.add_argument("--critic-lr", type=float, default=1.5e-4)
     p.add_argument("--stage-coef", type=float, default=0.15,
                    help="weight on online 25-stage ending auxiliary cross-entropy when model has stage_head")
     p.add_argument("--init-beta", type=float, default=None,
