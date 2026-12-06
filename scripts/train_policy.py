@@ -553,6 +553,7 @@ class Parts:
         self._c_aura = ckeys.index("c_aura") if "c_aura" in ckeys else -1
         self._c_fool = ckeys.index("c_fool") if "c_fool" in ckeys else -1
         self._j_credit_card = (2 + jkeys.index("j_credit_card")) if "j_credit_card" in jkeys else -1
+        self._j_invisible = (2 + jkeys.index("j_invisible")) if "j_invisible" in jkeys else -1
         if ckeys:
             def _mask(names):
                 s = set(names)
@@ -647,6 +648,39 @@ class Parts:
             return money + torch.where(has_cc, torch.full_like(money, 20.0), torch.zeros_like(money))
         return money
 
+    def _swap_joker_info(self, x):
+        """Returns `(can_free_slot, max_after_spend)` matching Rust `can_swap_buy_joker`/`can_swap_pack_joker`."""
+        torch = self.t
+        B = x.shape[0]
+        gs, _, _ = self.m.lay["global"]
+        js, jn, jw = self.m.lay["jokers"]
+        jk = x[:, js:js + jn * jw].reshape(B, jn, jw)
+        present = jk[:, :, 0] > 0.5
+        not_eternal = jk[:, :, 7] <= 0.5
+        not_neg = jk[:, :, 6] <= 0.5
+        j_ids = self.m._joker_ids(jk[:, :, 1], present)
+        not_invis = (j_ids != self._j_invisible) if self._j_invisible >= 0 else torch.ones_like(present)
+        swappable = present & not_eternal & not_neg & not_invis
+        has_swappable = swappable.any(1)
+        money = torch.round(x[:, gs + 9].float() * 25.0)
+        sell_val = torch.round(jk[:, :, 11].float() * 5.0)
+        if self._j_credit_card >= 0:
+            is_cc = present & (j_ids == self._j_credit_card)
+            n_cc = is_cc.sum(1, keepdim=True)
+            has_other_cc = (n_cc - is_cc.long()) > 0
+            after_spend = money[:, None] + sell_val + torch.where(
+                has_other_cc, torch.full_like(sell_val, 20.0), torch.zeros_like(sell_val)
+            )
+        else:
+            after_spend = money[:, None] + sell_val
+        max_after_spend = torch.where(
+            swappable, after_spend, torch.full_like(after_spend, -1e9)
+        ).max(1).values
+        j_len = torch.round(x[:, gs + 17].float() * 5.0).long()
+        j_cap = torch.round(x[:, gs + 13].float() * 5.0).long()
+        can_free_slot = (j_len == j_cap) & has_swappable
+        return can_free_slot, max_after_spend
+
     def refine_slot_logits(self, x, kind, sl, sok):
         """Mask structurally illegal slots (eternal SellJoker, unaffordable/full-slot Buy/OpenBooster/RedeemVoucher,
         unusable consumables/BuyAndUse/PackChoose) purely from x so act() and evaluate() match bit-for-bit."""
@@ -669,7 +703,8 @@ class Parts:
             c_rows = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
             usable = self._consumable_usable(x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True)
             ok[:, a:b] = torch.where(is_use[:, None], ok[:, a:b] & usable, ok[:, a:b])
-        # 3. Buy: affordable shop items that fit in joker/consumable slots (Negative always fits).
+        # 3. Buy: affordable shop items that fit in slots (Negative always fits; full-slot jokers can atomically
+        #    swap out the weakest swappable held joker under `auto=true`).
         is_buy = kind == BUY
         if is_buy.any() and self._n_cons:
             a, b = self.m.spans["shop_row"]
@@ -684,10 +719,13 @@ class Parts:
             spendable = self._spendable(x)
             cost = torch.round(sr[:, :, sw - 1].float() * 5.0)
             afford = (cost <= 0.0) | (cost <= spendable[:, None])
-            j_ok = (sr[:, :, 0] > 0.5) & ((sr[:, :, 3 + 6] > 0.5) | joker_room[:, None])
-            c_ok = (sr[:, :, 1] > 0.5) & ((sr[:, :, 3 + jw + self._n_cons] > 0.5) | cons_room[:, None])
-            card_ok = sr[:, :, 2] > 0.5
-            ok[:, a:b] = torch.where(is_buy[:, None], ok[:, a:b] & afford & (j_ok | c_ok | card_ok), ok[:, a:b])
+            can_free_slot, max_after_spend = self._swap_joker_info(x)
+            j_fits = (sr[:, :, 3 + 6] > 0.5) | joker_room[:, None]
+            j_swap = (~j_fits) & can_free_slot[:, None] & ((cost <= 0.0) | (cost <= max_after_spend[:, None]))
+            j_ok = (sr[:, :, 0] > 0.5) & ((j_fits & afford) | j_swap)
+            c_ok = (sr[:, :, 1] > 0.5) & afford & ((sr[:, :, 3 + jw + self._n_cons] > 0.5) | cons_room[:, None])
+            card_ok = (sr[:, :, 2] > 0.5) & afford
+            ok[:, a:b] = torch.where(is_buy[:, None], ok[:, a:b] & (j_ok | c_ok | card_ok), ok[:, a:b])
         # 4. BuyAndUse: only affordable shop consumables usable immediately in Shop (never targeted Tarots).
         is_bau = kind == BUY_AND_USE
         if is_bau.any() and self._n_cons:
@@ -721,7 +759,7 @@ class Parts:
             cost = torch.round(vo[:, :, vw - 1].float() * 10.0)
             afford = (vo[:, :, 0] > 0.5) & (cost <= spendable[:, None])
             ok[:, a:b] = torch.where(is_vouch[:, None], ok[:, a:b] & afford, ok[:, a:b])
-        # 7. PackChoose: usable consumables, Negative or room-fitting jokers, and any playing card.
+        # 7. PackChoose: usable consumables, Negative/room-fitting/swappable jokers, and any playing card.
         is_pack = kind == PACK_CHOOSE
         if is_pack.any() and self._n_cons:
             a, b = self.m.spans["pack"]
@@ -729,8 +767,9 @@ class Parts:
             jw = self.m.lay["jokers"][2]
             pk = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
             gs, _, _ = self.m.lay["global"]
-            joker_room = torch.round(x[:, gs + 17] * 5.0).long() < torch.round(x[:, gs + 13] * 5.0).long()
-            j_ok = (pk[:, :, 0] > 0.5) & ((pk[:, :, 3 + 6] > 0.5) | joker_room[:, None])
+            joker_room = torch.round(x[:, gs + 17].float() * 5.0).long() < torch.round(x[:, gs + 13].float() * 5.0).long()
+            can_free_slot, _ = self._swap_joker_info(x)
+            j_ok = (pk[:, :, 0] > 0.5) & ((pk[:, :, 3 + 6] > 0.5) | joker_room[:, None] | can_free_slot[:, None])
             c_ok = self._consumable_usable(x, pk[:, :, 3 + jw:3 + jw + self._n_cons], pk[:, :, 1] > 0.5, from_slots=False)
             card_ok = pk[:, :, 2] > 0.5
             p_ok = j_ok | c_ok | card_ok
@@ -2320,6 +2359,14 @@ def ppo(a) -> dict:
             state["beta"] = float(a.init_beta)
         elif "beta" in init_state:
             state["beta"] = init_state["beta"]
+        if getattr(a, "boost_skip_bias", 0.0) != 0.0:
+            with torch.no_grad():
+                model.kind_head[-1].bias[SKIP_BLIND] += float(a.boost_skip_bias)
+            print(f"Boosted kind_head bias[SkipBlind] by {a.boost_skip_bias:+.2f} at init for on-policy skip exploration.", flush=True)
+        if getattr(a, "boost_bau_bias", 0.0) != 0.0:
+            with torch.no_grad():
+                model.kind_head[-1].bias[BUY_AND_USE] += float(a.boost_bau_bias)
+            print(f"Boosted kind_head bias[BuyAndUse] by {a.boost_bau_bias:+.2f} at init for on-policy BuyAndUse exploration.", flush=True)
     if getattr(a, "full_actions", False) and not getattr(model, "full_actions", False):
         model.set_full_actions(True)
         print("Unlocked full actions (BuyAndUse + RerollBoss) on loaded checkpoint.", flush=True)
@@ -3120,6 +3167,10 @@ def main() -> None:
                    help="weight on online 25-stage ending auxiliary cross-entropy when model has stage_head")
     p.add_argument("--init-beta", type=float, default=None,
                    help="initial depth-head weight beta (overrides --init checkpoint beta; default: inherit or 1.0)")
+    p.add_argument("--boost-skip-bias", type=float, default=0.0,
+                   help="one-time init-only logit bias nudge on SkipBlind for on-policy tag-skip exploration")
+    p.add_argument("--boost-bau-bias", type=float, default=0.0,
+                   help="one-time init-only logit bias nudge on BuyAndUse for on-policy exploration")
     p.add_argument("--judge-runs", type=int, default=2000, help="runs the best network and collapses are judged on")
     p.add_argument("--rollback-drop", type=float, default=1.0,
                    help="a fall in final ante below the best that counts as a collapse (back to the best network)")

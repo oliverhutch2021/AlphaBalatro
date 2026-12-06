@@ -299,7 +299,7 @@ pub fn fast_capacity_with_previews(
     }
     let asks = asks(run);
     let run_in_round = run.phase == Phase::Round;
-    let offered: Vec<(usize, &crate::jokers::Joker)> = if preview_shop {
+    let offered: Vec<(usize, &crate::jokers::Joker, Option<i64>)> = if preview_shop {
         match run.phase {
             Phase::Shop => run
                 .shop
@@ -310,7 +310,7 @@ pub fn fast_capacity_with_previews(
                         .enumerate()
                         .take(SHOP_PREVIEW_SLOTS)
                         .filter_map(|(i, r)| match &r.item {
-                            crate::shop::RowItem::Joker(j) => Some((i, j)),
+                            crate::shop::RowItem::Joker(j) => Some((i, j, Some(r.cost))),
                             _ => None,
                         })
                         .collect()
@@ -325,7 +325,7 @@ pub fn fast_capacity_with_previews(
                         .enumerate()
                         .take(SHOP_PREVIEW_SLOTS)
                         .filter_map(|(i, c)| match c {
-                            crate::packs::PackCard::Joker(j) => Some((i, j)),
+                            crate::packs::PackCard::Joker(j) => Some((i, j, None)),
                             _ => None,
                         })
                         .collect()
@@ -378,53 +378,47 @@ pub fn fast_capacity_with_previews(
         let boss_ask_ln = asks[1].max(1.0).ln();
         let showman = run.has_joker(crate::joker_data::JokerKind::Showman);
         let slots_full = (run.jokers.len() as i32) >= run.joker_slots;
-        let non_eternal: Vec<usize> = run
-            .jokers
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| !j.eternal)
-            .map(|(idx, _)| idx)
-            .collect();
-        // If slots are full, find the single non-eternal joker whose removal hurts deal 0 the least.
-        let weakest_drop: Option<usize> = if slots_full && !non_eternal.is_empty() {
-            let base0 = &saved_deals[0].0;
-            non_eternal
-                .iter()
-                .copied()
-                .max_by(|&a, &b| {
-                    let score_without = |rm: usize| {
-                        let mut t = base0.clone();
-                        if rm < t.jokers.len() {
-                            t.jokers.remove(rm);
-                        }
-                        learner_quick_best(&t)
-                    };
-                    score_without(a).total_cmp(&score_without(b))
-                })
+        let can_free_slot = (run.jokers.len() as i32) == run.joker_slots;
+        let base0 = &saved_deals[0].0;
+        let weakest_free = if slots_full && can_free_slot {
+            best_swap_out_on_deal(base0, run, None)
         } else {
             None
         };
 
         let m_deals = saved_deals.len() as f64;
-        for (slot_i, joker) in offered {
+        for (slot_i, joker, cost_opt) in offered {
             if !showman && run.jokers.iter().any(|own| own.kind == joker.kind) {
                 continue;
             }
             let is_neg = joker.edition == crate::card::Edition::Negative;
-            if slots_full && !is_neg && weakest_drop.is_none() {
-                continue;
-            }
+            let drop_idx = if slots_full && !is_neg {
+                if !can_free_slot {
+                    continue;
+                }
+                let chosen = match cost_opt {
+                    Some(c) if c > 0 && !run.can_afford(c) => {
+                        best_swap_out_on_deal(base0, run, Some(c))
+                    }
+                    _ => weakest_free,
+                };
+                match chosen {
+                    Some(rm) => Some(rm),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let mut sum_dln = 0.0f64;
             let mut sum_dbclear = 0.0f64;
             for (di, (base_c, base_ln, base_bln)) in saved_deals.iter().enumerate() {
                 let mut t = base_c.clone();
-                if slots_full && !is_neg {
-                    if let Some(rm) = weakest_drop {
-                        if rm < t.jokers.len() {
-                            t.jokers[rm] = joker.clone();
-                        } else {
-                            t.jokers.push(joker.clone());
-                        }
+                t.jokers = run.jokers.clone();
+                if let Some(rm) = drop_idx {
+                    if rm < t.jokers.len() {
+                        t.jokers[rm] = joker.clone();
+                    } else {
+                        t.jokers.push(joker.clone());
                     }
                 } else {
                     t.jokers.push(joker.clone());
@@ -450,6 +444,166 @@ pub fn fast_capacity_with_previews(
     }
 
     (Some(Capacity { ln, margin, clear }), previews)
+}
+
+/// Whether held joker `j` can be atomically sold to free a joker slot when `auto=true` buys or takes a joker
+/// into a full roster. Excludes Eternal (unsellable), Negative (selling shrinks `joker_slots` by 1 so it frees
+/// no slot), and Invisible Joker (keep for explicit manual `SellJoker` so it never duplicates into the freed slot).
+pub fn is_swappable_joker(j: &crate::jokers::Joker) -> bool {
+    !j.eternal
+        && j.edition != crate::card::Edition::Negative
+        && j.kind != crate::joker_data::JokerKind::InvisibleJoker
+}
+
+/// Spendable dollars immediately after selling held joker `idx`.
+pub fn spendable_after_selling_joker(run: &Run, idx: usize) -> i64 {
+    let j = &run.jokers[idx];
+    let has_other_cc = run
+        .jokers
+        .iter()
+        .enumerate()
+        .any(|(k, x)| k != idx && x.kind == crate::joker_data::JokerKind::CreditCard);
+    let bankrupt_after = if has_other_cc { -20 } else { 0 };
+    (run.money + j.sell_cost) - bankrupt_after
+}
+
+/// Whether `slot` in Shop can be bought via full-slot atomic `SellJoker(weakest) + Buy(slot)` under `auto=true`.
+pub fn can_swap_buy_joker(run: &Run, slot: &crate::shop::RowSlot) -> bool {
+    let crate::shop::RowItem::Joker(j) = &slot.item else {
+        return false;
+    };
+    if j.edition == crate::card::Edition::Negative
+        || (run.jokers.len() as i32) != run.joker_slots
+    {
+        return false;
+    }
+    run.jokers.iter().enumerate().any(|(idx, held)| {
+        is_swappable_joker(held)
+            && (slot.cost <= 0 || spendable_after_selling_joker(run, idx) >= slot.cost)
+    })
+}
+
+/// Whether `card` in Pack can be chosen via full-slot atomic `SellJoker(weakest) + PackChoose(slot)` under `auto=true`.
+pub fn can_swap_pack_joker(run: &Run, card: &crate::packs::PackCard) -> bool {
+    let crate::packs::PackCard::Joker(j) = card else {
+        return false;
+    };
+    if j.edition == crate::card::Edition::Negative
+        || (run.jokers.len() as i32) != run.joker_slots
+    {
+        return false;
+    }
+    run.jokers.iter().any(is_swappable_joker)
+}
+
+/// Small tie-breaker bonus (in ln-score units) so atomic swap replaces dead Perishables/Rentals before
+/// non-scoring utility/econ jokers when deal-0 scoring loss is equal. Uses only visible screen facts.
+fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
+    use crate::joker_data::JokerKind as J;
+    if j.debuffed && j.perishable && j.perish_tally <= 0 {
+        return -10.0;
+    }
+    let mut b = 0.0;
+    if j.debuffed {
+        b -= 2.0;
+    }
+    if j.rental {
+        b -= 0.12;
+    }
+    if j.perishable && j.perish_tally <= 1 {
+        b -= 0.10;
+    }
+    b += match j.kind {
+        J::Perkeo
+        | J::Chicot
+        | J::BurntJoker
+        | J::DNA
+        | J::TradingCard
+        | J::Certificate
+        | J::Astronomer
+        | J::Vagabond
+        | J::FourFingers
+        | J::Shortcut
+        | J::SmearedJoker
+        | J::Splash
+        | J::Pareidolia
+        | J::OopsAllSixes
+        | J::Showman => 0.25,
+        J::Rocket
+        | J::ToTheMoon
+        | J::Cloud9
+        | J::GoldenJoker
+        | J::MailInRebate
+        | J::GiftCard
+        | J::Egg
+        | J::Satellite
+        | J::BusinessCard
+        | J::ReservedParking
+        | J::DelayedGratification
+        | J::FacelessJoker
+        | J::RoughGem
+        | J::MidasMask
+        | J::Matador
+        | J::Luchador
+        | J::DietCola => 0.10,
+        _ => 0.0,
+    };
+    b
+}
+
+/// Choose the single weakest swappable held joker on a pre-dealt fair round `deal` (for both shop previews
+/// and atomic full-slot `Buy`/`PackChoose` execution). Deterministic by slot index; never reads `sort_id`.
+pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option<usize> {
+    let mut best_idx: Option<usize> = None;
+    let mut best_val = f64::NEG_INFINITY;
+    for (idx, held) in run.jokers.iter().enumerate() {
+        if !is_swappable_joker(held) {
+            continue;
+        }
+        if let Some(c) = cost {
+            if c > 0 && spendable_after_selling_joker(run, idx) < c {
+                continue;
+            }
+        }
+        let mut t = deal.clone();
+        t.jokers = run.jokers.clone();
+        if idx < t.jokers.len() {
+            t.jokers.remove(idx);
+        }
+        t.refresh_frame_values();
+        while let Some(m) = crate::teacher::reorder(&t) {
+            if crate::env::apply(&mut t, m.0, m.1).is_err() {
+                break;
+            }
+        }
+        let sc = learner_quick_best(&t).max(1.0).ln() - swap_keep_bonus(held);
+        if sc > best_val + 1e-12 {
+            best_val = sc;
+            best_idx = Some(idx);
+        }
+    }
+    best_idx
+}
+
+/// Fair-copy wrapper around `best_swap_out_on_deal` for `Env::step` atomic full-slot joker swaps.
+pub fn best_swap_out_joker(run: &Run, salt: u64, cost: Option<i64>) -> Option<usize> {
+    if let Some(deal) = next_round_fair(run, salt) {
+        return best_swap_out_on_deal(&deal, run, cost);
+    }
+    // Fallback if next_round_fair is unavailable: still pick a legal swappable joker by lowest keep bonus.
+    run.jokers
+        .iter()
+        .enumerate()
+        .filter(|&(idx, held)| {
+            is_swappable_joker(held)
+                && cost.is_none_or(|c| c <= 0 || spendable_after_selling_joker(run, idx) >= c)
+        })
+        .min_by(|&(ia, a), &(ib, b)| {
+            swap_keep_bonus(a)
+                .total_cmp(&swap_keep_bonus(b))
+                .then_with(|| ia.cmp(&ib))
+        })
+        .map(|(i, _)| i)
 }
 
 /// A fair copy moved on to the start of its coming round (`value::next_round`), or the round it is in.
@@ -1398,5 +1552,35 @@ mod tests {
             prev[0],
             prev[2]
         );
+    }
+
+    #[test]
+    fn atomic_swap_picks_debuffed_perishable_and_respects_eternal_negative() {
+        use crate::card::Edition;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let mut run = Run::new(crate::RunConfig::new("SWAP1"));
+        run.joker_slots = 4;
+        let mut et = Joker::new(J::Joker, 1);
+        et.eternal = true;
+        let mut neg = Joker::new(J::Joker, 2);
+        neg.edition = Edition::Negative;
+        let carry = Joker::new(J::Cavendish, 3);
+        let mut dead_p = Joker::new(J::AbstractJoker, 4);
+        dead_p.perishable = true;
+        dead_p.perish_tally = 0;
+        dead_p.debuffed = true;
+        run.jokers = vec![et, neg, carry, dead_p];
+        run.joker_slots = 4;
+
+        // Eternal (0) and Negative (1) must be excluded; dead debuffed Perishable (3) must beat Cavendish (2).
+        assert!(!is_swappable_joker(&run.jokers[0]));
+        assert!(!is_swappable_joker(&run.jokers[1]));
+        assert_eq!(best_swap_out_joker(&run, 42, None), Some(3));
+
+        // If slot 3 is not debuffed and we compare plain Joker (+4) vs Cavendish (x3), plain Joker must be picked.
+        run.jokers[3] = Joker::new(J::Joker, 5);
+        assert_eq!(best_swap_out_joker(&run, 42, None), Some(3));
     }
 }

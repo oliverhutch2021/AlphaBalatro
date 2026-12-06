@@ -812,7 +812,9 @@ impl VecEnv {
                     }
                     if let Some(shop) = run.shop.as_ref() {
                         for (i, r) in shop.row.iter().enumerate() {
-                            if run.can_buy_slot(r) {
+                            if run.can_buy_slot(r)
+                                || (e.auto && bm_core::learner::can_swap_buy_joker(run, r))
+                            {
                                 cands.push((MoveKind::Buy as i64, i as u64, false));
                             }
                             if e.full_actions {
@@ -860,7 +862,9 @@ impl VecEnv {
                             if matches!(c, PackCard::Joker(_)) {
                                 has_pack_joker = true;
                             }
-                            if run.can_choose_pack_card(c) {
+                            if run.can_choose_pack_card(c)
+                                || (e.auto && bm_core::learner::can_swap_pack_joker(run, c))
+                            {
                                 let needs_cards = matches!(
                                     c,
                                     PackCard::Consumable(cons) if cons.kind.selection_limits().is_some()
@@ -983,6 +987,44 @@ impl RolloutSlot {
             return;
         }
         let in_round = self.run.phase == Phase::Round;
+        if let Some(k) = MoveKind::from_index(kind) {
+            if k == MoveKind::Buy && self.run.phase == Phase::Shop {
+                let slot_idx = (arg & 0xff) as usize;
+                let swap_cost = self
+                    .run
+                    .shop
+                    .as_ref()
+                    .and_then(|s| s.row.get(slot_idx))
+                    .filter(|r| bm_core::learner::can_swap_buy_joker(&self.run, r))
+                    .map(|r| r.cost);
+                if let Some(cost) = swap_cost {
+                    let mut sv = Vec::new();
+                    bm_core::observe::encode(&bm_core::observe::screen(&self.run), &mut sv);
+                    let salt = bm_core::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                    if let Some(w) =
+                        bm_core::learner::best_swap_out_joker(&self.run, salt, Some(cost))
+                    {
+                        let _ = apply(&mut self.run, MoveKind::SellJoker, w as u64);
+                    }
+                }
+            } else if k == MoveKind::PackChoose && self.run.phase == Phase::Pack {
+                let slot_idx = (arg & 0xff) as usize;
+                let do_swap = self
+                    .run
+                    .pack
+                    .as_ref()
+                    .and_then(|p| p.cards.get(slot_idx))
+                    .is_some_and(|c| bm_core::learner::can_swap_pack_joker(&self.run, c));
+                if do_swap {
+                    let mut sv = Vec::new();
+                    bm_core::observe::encode(&bm_core::observe::screen(&self.run), &mut sv);
+                    let salt = bm_core::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                    if let Some(w) = bm_core::learner::best_swap_out_joker(&self.run, salt, None) {
+                        let _ = apply(&mut self.run, MoveKind::SellJoker, w as u64);
+                    }
+                }
+            }
+        }
         let ok = MoveKind::from_index(kind).is_some_and(|k| apply(&mut self.run, k, arg).is_ok());
         if !ok {
             self.refused = true;

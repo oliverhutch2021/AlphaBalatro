@@ -785,6 +785,51 @@ impl Env {
                 }
             }
         }
+        if self.auto && k == MoveKind::Buy && self.run.phase == Phase::Shop {
+            let slot_idx = (arg & 0xff) as usize;
+            let swap_cost = self
+                .run
+                .shop
+                .as_ref()
+                .and_then(|s| s.row.get(slot_idx))
+                .filter(|r| crate::learner::can_swap_buy_joker(&self.run, r))
+                .map(|r| r.cost);
+            if let Some(cost) = swap_cost {
+                let mut sv = Vec::new();
+                encode(&screen(&self.run), &mut sv);
+                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                if let Some(w) = crate::learner::best_swap_out_joker(&self.run, salt, Some(cost)) {
+                    let sarg = w as u64;
+                    let spending = Tally::before(&self.run, MoveKind::SellJoker, sarg);
+                    if apply(&mut self.run, MoveKind::SellJoker, sarg).is_ok() {
+                        self.tally.after(&self.run, spending, false);
+                        self.log.push((MoveKind::SellJoker as i64, sarg));
+                    }
+                }
+            }
+        }
+        if self.auto && k == MoveKind::PackChoose && self.run.phase == Phase::Pack {
+            let slot_idx = (arg & 0xff) as usize;
+            let do_swap = self
+                .run
+                .pack
+                .as_ref()
+                .and_then(|p| p.cards.get(slot_idx))
+                .is_some_and(|c| crate::learner::can_swap_pack_joker(&self.run, c));
+            if do_swap {
+                let mut sv = Vec::new();
+                encode(&screen(&self.run), &mut sv);
+                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                if let Some(w) = crate::learner::best_swap_out_joker(&self.run, salt, None) {
+                    let sarg = w as u64;
+                    let spending = Tally::before(&self.run, MoveKind::SellJoker, sarg);
+                    if apply(&mut self.run, MoveKind::SellJoker, sarg).is_ok() {
+                        self.tally.after(&self.run, spending, false);
+                        self.log.push((MoveKind::SellJoker as i64, sarg));
+                    }
+                }
+            }
+        }
         if self.measure_order && k == MoveKind::Play && in_round && self.run.jokers.len() >= 2 {
             let (used, best) =
                 crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
@@ -862,6 +907,21 @@ pub fn learner_kinds_full(
             }
         }
         k[MoveKind::MoveJoker as usize] = false;
+        // With `auto`, buying/taking a non-Negative joker into a full roster atomically sells the
+        // weakest swappable held joker first (recorded as legal SellJoker + Buy/PackChoose in log).
+        if run.phase == Phase::Shop && !k[MoveKind::Buy as usize] {
+            k[MoveKind::Buy as usize] = run
+                .shop
+                .as_ref()
+                .is_some_and(|s| s.row.iter().any(|r| crate::learner::can_swap_buy_joker(run, r)));
+        }
+        if run.phase == Phase::Pack && !k[MoveKind::PackChoose as usize] {
+            k[MoveKind::PackChoose as usize] = run.pack.as_ref().is_some_and(|p| {
+                p.cards
+                    .iter()
+                    .any(|c| crate::learner::can_swap_pack_joker(run, c))
+            });
+        }
     }
     if !skips {
         k[MoveKind::SkipBlind as usize] = false;
@@ -1604,5 +1664,95 @@ mod learner_tests {
             assert_eq!((rc.rank, rc.suit, rc.enhancement, rc.edition, rc.seal),
                        (ec.rank, ec.suit, ec.enhancement, ec.edition, ec.seal));
         }
+    }
+
+    #[test]
+    fn auto_buy_and_pack_choose_atomically_swap_weakest_joker_and_replay_bit_exact() {
+        use crate::content::{PackKind, BOOSTERS};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::packs::{OpenPack, PackCard};
+        use crate::shop::{RowItem, RowSlot, Shop};
+
+        // 1. Full-slot Shop Buy: holds 4 Eternal Cavendishes + 1 plain Joker (+4 Mult, sell=$1), money=$4,
+        //    Shop offers Hologram ($5) -> affordable only via selling plain Joker ($4+$1=$5) and freeing slot 4!
+        let mut e = Env::new(19, 8);
+        e.auto = true;
+        e.full_actions = true;
+        e.run.phase = Phase::Shop;
+        e.run.money = 4;
+        e.run.joker_slots = 5;
+        e.run.jokers.clear();
+        for i in 0..4u64 {
+            let mut c = Joker::new(J::Cavendish, i + 1);
+            c.eternal = true;
+            e.run.jokers.push(c);
+        }
+        let mut weak = Joker::new(J::Joker, 10);
+        weak.sell_cost = 1;
+        e.run.jokers.push(weak);
+        e.run.shop = Some(Shop {
+            row: vec![RowSlot {
+                item: RowItem::Joker(Joker::new(J::Hologram, 20)),
+                cost: 5,
+                couponed: false,
+            }],
+            vouchers: vec![],
+            boosters: vec![None, None],
+        });
+
+        assert!(e.learner_kinds()[MoveKind::Buy as usize], "Full-slot atomic Buy must be legal");
+        let base_shop = e.run.clone();
+        let log_before = e.log.len();
+        let info = e.step(MoveKind::Buy as i64, 0);
+        assert!(!info.refused, "Atomic SwapJoker Buy must succeed");
+        assert_eq!(e.run.jokers.len(), 5);
+        assert!(e.run.jokers.iter().any(|j| j.kind == J::Hologram));
+        assert!(!e.run.jokers.iter().any(|j| j.kind == J::Joker));
+        assert_eq!(e.run.money, 0);
+        // Verify bit-exact replay from `e.log` on `base_shop`.
+        let mut replay = base_shop;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(replay.money, e.run.money);
+        assert_eq!(
+            replay.jokers.iter().map(|j| j.kind).collect::<Vec<_>>(),
+            e.run.jokers.iter().map(|j| j.kind).collect::<Vec<_>>()
+        );
+
+        // 2. Full-slot Buffoon Pack PackChoose: replace plain Joker with Blueprint in one atomic step!
+        e.run.phase = Phase::Pack;
+        e.run.jokers.pop();
+        let mut dead = Joker::new(J::AbstractJoker, 30);
+        dead.perishable = true;
+        dead.perish_tally = 0;
+        dead.debuffed = true;
+        e.run.jokers.push(dead);
+        let buffoon_id = BOOSTERS
+            .iter()
+            .position(|b| b.kind == PackKind::Buffoon)
+            .unwrap() as u8;
+        e.run.pack = Some(OpenPack {
+            booster: buffoon_id,
+            cards: vec![PackCard::Joker(Joker::new(J::Blueprint, 31))],
+            choices_left: 1,
+            return_to: Phase::Shop,
+        });
+        assert!(e.learner_kinds()[MoveKind::PackChoose as usize], "Full-slot atomic PackChoose must be legal");
+        let base_pack = e.run.clone();
+        let log_before2 = e.log.len();
+        let info2 = e.step(MoveKind::PackChoose as i64, 0);
+        assert!(!info2.refused, "Atomic SwapJoker PackChoose must succeed");
+        assert!(e.run.jokers.iter().any(|j| j.kind == J::Blueprint));
+        assert!(!e.run.jokers.iter().any(|j| j.kind == J::AbstractJoker));
+        let mut replay2 = base_pack;
+        for &(mk, marg) in &e.log[log_before2..] {
+            apply(&mut replay2, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(
+            replay2.jokers.iter().map(|j| j.kind).collect::<Vec<_>>(),
+            e.run.jokers.iter().map(|j| j.kind).collect::<Vec<_>>()
+        );
     }
 }

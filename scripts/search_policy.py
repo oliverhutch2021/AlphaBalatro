@@ -154,16 +154,38 @@ def _batched_act(torch, pp, device, x_np: np.ndarray, legal_np: np.ndarray, gree
     return kinds, args
 
 
-def _batched_value(torch, model, device, x_np: np.ndarray, sig_np: np.ndarray, micro: int) -> np.ndarray:
+def _batched_value(
+    torch,
+    value_model,
+    device,
+    x_np: np.ndarray,
+    sig_np: np.ndarray,
+    micro: int,
+    value_source: str = "critic",
+) -> np.ndarray:
     n = x_np.shape[0]
     out = np.empty((n, tp.N_VALUES), dtype=np.float32)
+    has_stage = bool(getattr(value_model, "has_stage_head", False))
+    stage_idx = None
+    if has_stage and value_source in ("stage_win", "blend"):
+        stage_idx = torch.arange(25, dtype=torch.float32, device=device) / 24.0
     for start in range(0, n, micro):
         end = min(start + micro, n)
         x = torch.from_numpy(x_np[start:end]).to(device)
         with torch.no_grad(), tp.autocast(torch, device):
-            _, _, cls = model.encode(x)
-            v = model.value(cls).float().cpu().numpy()
-        out[start:end] = v * sig_np[None, :]
+            _, _, cls = value_model.encode(x)
+            v = value_model.value(cls).float().cpu().numpy() * sig_np[None, :]
+            if has_stage and value_source in ("stage_win", "blend"):
+                p = torch.softmax(value_model.stage_logits(cls).float(), dim=-1)
+                p_win = p[:, 24].cpu().numpy()
+                e_stage = (p * stage_idx[None, :]).sum(dim=-1).cpu().numpy()
+                if value_source == "stage_win":
+                    v[:, tp.WIN] = p_win
+                    v[:, tp.DEPTH] = e_stage
+                else:  # blend
+                    v[:, tp.WIN] = 0.5 * v[:, tp.WIN] + 0.5 * p_win
+                    v[:, tp.DEPTH] = 0.5 * v[:, tp.DEPTH] + 0.5 * e_stage
+        out[start:end] = v
     return out
 
 
@@ -171,6 +193,8 @@ def _eval_candidates_fair(
     torch,
     pp,
     model,
+    value_model,
+    value_source: str,
     device,
     env: VecEnv,
     search_envs: list[int],
@@ -301,7 +325,9 @@ def _eval_candidates_fair(
     if alive.size > 0:
         obs_alive = obs_buf[: alive.size]
         pool.obs_into_active(alive.tolist(), obs_alive)
-        vals = _batched_value(torch, model, device, obs_alive, sig_np, micro=micro)
+        vals = _batched_value(
+            torch, value_model, device, obs_alive, sig_np, micro=micro, value_source=value_source
+        )
         v_win[alive] = vals[:, tp.WIN]
         v_depth[alive] = vals[:, tp.DEPTH]
 
@@ -355,7 +381,28 @@ def run_benchmark(a) -> dict:
     if a.allow_move_card and getattr(model, "no_move_card", False):
         model.set_no_move_card(False)
     pp = tp.Parts(torch, model)
-    spread = tp.Spread(state=(ck.get("state") or {}).get("spread"))
+    critic_ck = ck
+    if a.critic_model:
+        critic_ck = torch.load(Path(a.critic_model), map_location=device, weights_only=False)
+    value_source = a.value_source
+    if value_source == "actor" or "critic" not in critic_ck:
+        value_model = model
+        if value_source == "auto":
+            value_source = "actor"
+        print(f"Value model: Actor value_head (source={value_source}).", flush=True)
+    else:
+        ccfg = dict(critic_ck["critic_cfg"])
+        value_model = tp.build_model(torch, **ccfg).to(device)
+        value_model.load_state_dict(critic_ck["critic"])
+        value_model.eval()
+        if value_source == "auto":
+            value_source = "critic"
+        print(
+            f"Value model: Separate Disjoint Critic w={ccfg['d']}, L={ccfg['layers']}, "
+            f"H={ccfg['heads']}, stage_head={ccfg.get('stage_head', False)} (source={value_source}).",
+            flush=True,
+        )
+    spread = tp.Spread(state=(critic_ck.get("state") or {}).get("spread"))
     sig_np = np.asarray(spread.sigma(), dtype=np.float32)
 
     fa = bool(getattr(model, "full_actions", False))
@@ -448,6 +495,7 @@ def run_benchmark(a) -> dict:
             with torch.no_grad(), tp.autocast(torch, device):
                 h_all, pres_all, cls_all = model.encode(x_t)
                 k_sub, a_sub = _greedy_from_encoded(torch, pp, model, x_t, leg_t, h_all, pres_all, cls_all)
+                kind_probs = torch.softmax(model.kind_logits(cls_all, leg_t), dim=-1).cpu().numpy()
 
             antes = env.antes()
             positions = env.positions_now()
@@ -461,6 +509,10 @@ def run_benchmark(a) -> dict:
                 seen: set[tuple[int, int]] = set()
                 for k_c, a_c, needs_cards in rc:
                     if not leg_sub[j, k_c]:
+                        continue
+                    if a.actor_min_prob > 0.0 and float(kind_probs[j, k_c]) < a.actor_min_prob:
+                        continue
+                    if a.no_sell_joker and k_c == tp.SELL_JOKER:
                         continue
                     if needs_cards and k_c == tp.PACK_CHOOSE:
                         with torch.no_grad(), tp.autocast(torch, device):
@@ -487,7 +539,7 @@ def run_benchmark(a) -> dict:
                 s_batches += 1
                 s_branch_total += sum(len(c) for c in cands_per_env) * a.k
                 q_lists = _eval_candidates_fair(
-                    torch, pp, model, device, env,
+                    torch, pp, model, value_model, value_source, device, env,
                     active_search_envs, cands_per_env,
                     phases, antes, positions, slot_run, step_id, sig_np,
                     k_copies=a.k,
@@ -622,6 +674,13 @@ def run_benchmark(a) -> dict:
 def main() -> None:
     p = argparse.ArgumentParser(description="Fair-copy neural lookahead search benchmark")
     p.add_argument("--model", required=True, help="Policy+value checkpoint (.pt)")
+    p.add_argument("--critic-model", default="", help="Optional separate checkpoint to load Disjoint Critic from")
+    p.add_argument(
+        "--value-source",
+        default="auto",
+        choices=("auto", "critic", "stage_win", "blend", "actor"),
+        help="Value head to score leaves: auto (separate critic TD head if present), stage_win (25-stage P(win)), blend (50/50), or actor",
+    )
     p.add_argument("--stake", type=int, default=8)
     p.add_argument("--runs", type=int, default=500)
     p.add_argument("--seed-base", type=int, default=tp.EVAL_BASE)
@@ -640,6 +699,8 @@ def main() -> None:
     p.add_argument("--depth-power", type=float, default=2.0)
     p.add_argument("--pos-tiebreak", type=float, default=0.0, help="Unbiased final_pos/24 tie-breaker for full MC")
     p.add_argument("--min-gain", type=float, default=0.0, help="Require Q_best - Q_policy > min_gain to override")
+    p.add_argument("--actor-min-prob", type=float, default=0.0, help="Only search candidate kinds with Actor prob >= this")
+    p.add_argument("--no-sell-joker", action="store_true", help="Exclude SellJoker from search overrides unless Actor picks it")
     p.add_argument("--max-rollout-steps", type=int, default=350)
     p.add_argument("--shop-cap", type=int, default=32)
     p.add_argument("--rollout-sample", action="store_true", help="Sample rollout policy instead of greedy")
