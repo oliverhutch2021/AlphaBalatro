@@ -667,15 +667,46 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     let fair = crate::observe::fair_copy(run, salt ^ 0xC4_4D5);
     let mut seen: Vec<u64> = Vec::new();
     let mut out: Vec<Candidate> = Vec::new();
-    for m in crate::planner::shape_candidates(&fair) {
+    let mut push_cand = |m: u64| {
         if m == 0 || m.count_ones() > 5 || seen.contains(&m) {
-            continue;
+            return;
         }
         seen.push(m);
         out.push(Candidate {
             mask: m,
             score: best_play_order(&fair, m).0,
         });
+    };
+    for m in crate::planner::shape_candidates(&fair) {
+        push_cand(m);
+    }
+    // On The Eye (no repeat hand types) or locked The Mouth (only one hand type allowed), also check
+    // 1-card High Card and 2-card Pair subsets so a legal scoring play is always surfaced even when
+    // higher-rank shapes (e.g. Flush / Two Pair / Trips) are disallowed by the boss.
+    let active_boss = fair.blind.as_ref().and_then(|b| b.active_boss());
+    if matches!(active_boss, Some(crate::blinds::Boss::Eye | crate::blinds::Boss::Mouth)) {
+        let forced = fair.forced_card();
+        let n = fair.hand.len();
+        for i in 0..n {
+            if forced.is_none_or(|f| f == i) {
+                push_cand(1u64 << i);
+            }
+            for j in (i + 1)..n {
+                if forced.is_some_and(|f| f != i && f != j) {
+                    continue;
+                }
+                let ci = fair.card(fair.hand[i]);
+                let cj = fair.card(fair.hand[j]);
+                if !ci.face_down && !cj.face_down && ci.rank == cj.rank {
+                    push_cand((1u64 << i) | (1u64 << j));
+                }
+            }
+        }
+    }
+    // If any candidate is allowed by the active boss (scores > 0), drop disallowed 0-chip boss plays
+    // (Psychic <5 cards, Eye repeat hand, Mouth wrong hand) so they never occupy candidate slots.
+    if out.iter().any(|c| !c.score.not_allowed) {
+        out.retain(|c| !c.score.not_allowed);
     }
     // Best first; equal scores keep the planner's order (stable).
     out.sort_by(|a, b| {
@@ -1582,5 +1613,54 @@ mod tests {
         // If slot 3 is not debuffed and we compare plain Joker (+4) vs Cavendish (x3), plain Joker must be picked.
         run.jokers[3] = Joker::new(J::Joker, 5);
         assert_eq!(best_swap_out_joker(&run, 42, None), Some(3));
+    }
+
+    #[test]
+    fn boss_zero_score_plays_are_filtered_on_psychic_eye_and_mouth() {
+        use crate::blinds::{BlindKind, Boss};
+        use crate::card::{Rank, Suit};
+        use crate::poker::HandType;
+
+        let mut run = Run::new(crate::RunConfig::new("BOSS0P1"));
+        run.boss = Boss::Psychic;
+        run.slots[0] = crate::blinds::SlotState::Defeated;
+        run.slots[1] = crate::blinds::SlotState::Defeated;
+        run.slots[2] = crate::blinds::SlotState::Select;
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        assert!(matches!(
+            run.blind.as_ref().map(|b| b.kind),
+            Some(BlindKind::Boss(Boss::Psychic))
+        ));
+        let pc_psy = play_candidates(&run, 5);
+        assert!(!pc_psy.is_empty());
+        assert!(
+            pc_psy.iter().all(|c| !c.score.not_allowed && c.mask.count_ones() == 5),
+            "Active Psychic must filter out all <5-card 0-chip candidates"
+        );
+
+        // Locked Mouth on Pair: even when hand has Two Pair, a legal 2-card Pair candidate must be surfaced
+        // and all disallowed Two Pair / High Card plays must be filtered out.
+        let mut mouth = Run::new(crate::RunConfig::new("BOSS0P2"));
+        mouth.boss = Boss::Mouth;
+        mouth.slots[0] = crate::blinds::SlotState::Defeated;
+        mouth.slots[1] = crate::blinds::SlotState::Defeated;
+        mouth.slots[2] = crate::blinds::SlotState::Select;
+        crate::env::apply(&mut mouth, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let ranks = [
+            Rank::King, Rank::King, Rank::Queen, Rank::Queen,
+            Rank::Nine, Rank::Seven, Rank::Four, Rank::Two,
+        ];
+        for (i, &r) in ranks.iter().enumerate() {
+            let c = mouth.card_mut(mouth.hand[i]);
+            c.rank = r;
+            c.suit = if i % 2 == 0 { Suit::Spades } else { Suit::Hearts };
+        }
+        mouth.blind.as_mut().unwrap().mouth_hand = Some(HandType::Pair);
+        let pc_mouth = play_candidates(&mouth, 7);
+        assert!(!pc_mouth.is_empty());
+        assert!(
+            pc_mouth.iter().all(|c| !c.score.not_allowed && c.score.hand == HandType::Pair),
+            "Locked Mouth (Pair) must surface legal Pair plays and filter disallowed 0-chip hands"
+        );
     }
 }

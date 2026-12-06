@@ -774,6 +774,23 @@ class Parts:
             card_ok = pk[:, :, 2] > 0.5
             p_ok = j_ok | c_ok | card_ok
             ok[:, a:b] = torch.where(is_pack[:, None], ok[:, a:b] & p_ok, ok[:, a:b])
+        # 8. Play: mask boss-disallowed 0-chip candidates when any legal scoring candidate exists, and on active
+        #    The Eye / The Mouth mask the Free Pick slot whenever legal scoring candidates exist so the card head
+        #    never accidentally submits a 0-chip repeat or wrong-type hand.
+        is_play = kind == PLAY
+        if is_play.any() and "cands" in self.m.spans:
+            a, b = self.m.spans["cands"]
+            cs, cn, cw = self.m.lay["cands"]
+            cd = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
+            is_cand = (cd[:, :, 0] > 0.5) & (cd[:, :, 23] <= 0.5)
+            not_allowed = is_cand & (cd[:, :, 21] > 0.5)
+            has_good = (is_cand & ~not_allowed).any(1)
+            gs, _, _ = self.m.lay["global"]
+            boss_active = x[:, gs + 53] <= 0.5
+            eye_or_mouth = boss_active & ((x[:, gs + 26] > 0.5) | (x[:, gs + 35] > 0.5))
+            is_free = cd[:, :, 23] > 0.5
+            drop = (not_allowed | (is_free & eye_or_mouth[:, None])) & has_good[:, None]
+            ok[:, a:b] = torch.where(is_play[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
         # Safety fallback: never produce an all-masked row if an edge case or synthetic input has no match.
         ok = torch.where(ok.any(1, keepdim=True), ok, sok)
         return sl.masked_fill(~ok, -1e9), ok
@@ -811,6 +828,13 @@ class Parts:
             a, b = CARD_RANGE[k]
             lo = torch.where(kind == k, torch.full_like(kind, a), lo)
             hi = torch.where(kind == k, torch.full_like(kind, b), hi)
+        if x is not None:
+            # Active The Psychic requires playing 5 cards (0 chips otherwise); enforce lo=5 when hand has >=5 cards.
+            gs, _, _ = self.m.lay["global"]
+            psychic = (x[:, gs + 40] > 0.5) & (x[:, gs + 53] <= 0.5)
+            hand_len = torch.round(x[:, gs + 16].float() * 8.0).long()
+            force_five = (kind == PLAY) & psychic & (hand_len >= 5)
+            lo = torch.where(force_five, torch.full_like(lo, 5), lo)
         if x is not None and slot is not None and self._sel_lo is not None:
             dev = kind.device
             if self._sel_lo.device != dev:
