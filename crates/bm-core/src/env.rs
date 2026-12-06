@@ -74,15 +74,135 @@ impl MoveKind {
     }
 }
 
+/// Strictly typed player move (discriminated union) — replaces untyped bit-packed `(i64, u64)` inside the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    SelectBlind,
+    SkipBlind,
+    CashOut,
+    LeaveShop,
+    SortRank,
+    SortSuit,
+    Play(u64),
+    Discard(u64),
+    MoveCard { from: usize, to: usize },
+    MoveJoker { from: usize, to: usize },
+    SellJoker(usize),
+    Reroll,
+    Buy(usize),
+    BuyAndUse(usize),
+    RedeemVoucher(usize),
+    OpenBooster(usize),
+    SellConsumable(usize),
+    UseConsumable { slot: usize, hand: u64 },
+    PackChoose { slot: usize, hand: u64 },
+    PackSkip,
+    RerollBoss,
+}
+
+impl Action {
+    pub fn from_raw(kind: i64, arg: u64) -> Option<Self> {
+        let idx = (arg & 0xff) as usize;
+        let hi = (arg >> 8) & 0xff;
+        Some(match MoveKind::from_index(kind)? {
+            MoveKind::SelectBlind => Self::SelectBlind,
+            MoveKind::SkipBlind => Self::SkipBlind,
+            MoveKind::CashOut => Self::CashOut,
+            MoveKind::LeaveShop => Self::LeaveShop,
+            MoveKind::SortRank => Self::SortRank,
+            MoveKind::SortSuit => Self::SortSuit,
+            MoveKind::Play => Self::Play(arg),
+            MoveKind::Discard => Self::Discard(arg),
+            MoveKind::MoveCard => Self::MoveCard { from: idx, to: hi as usize },
+            MoveKind::MoveJoker => Self::MoveJoker { from: idx, to: hi as usize },
+            MoveKind::SellJoker => Self::SellJoker(idx),
+            MoveKind::Reroll => Self::Reroll,
+            MoveKind::Buy => Self::Buy(idx),
+            MoveKind::BuyAndUse => Self::BuyAndUse(idx),
+            MoveKind::RedeemVoucher => Self::RedeemVoucher(idx),
+            MoveKind::OpenBooster => Self::OpenBooster(idx),
+            MoveKind::SellConsumable => Self::SellConsumable(idx),
+            MoveKind::UseConsumable => Self::UseConsumable { slot: idx, hand: arg >> 8 },
+            MoveKind::PackChoose => Self::PackChoose { slot: idx, hand: arg >> 8 },
+            MoveKind::PackSkip => Self::PackSkip,
+            MoveKind::RerollBoss => Self::RerollBoss,
+        })
+    }
+
+    pub fn kind(self) -> MoveKind {
+        match self {
+            Self::SelectBlind => MoveKind::SelectBlind,
+            Self::SkipBlind => MoveKind::SkipBlind,
+            Self::CashOut => MoveKind::CashOut,
+            Self::LeaveShop => MoveKind::LeaveShop,
+            Self::SortRank => MoveKind::SortRank,
+            Self::SortSuit => MoveKind::SortSuit,
+            Self::Play(_) => MoveKind::Play,
+            Self::Discard(_) => MoveKind::Discard,
+            Self::MoveCard { .. } => MoveKind::MoveCard,
+            Self::MoveJoker { .. } => MoveKind::MoveJoker,
+            Self::SellJoker(_) => MoveKind::SellJoker,
+            Self::Reroll => MoveKind::Reroll,
+            Self::Buy(_) => MoveKind::Buy,
+            Self::BuyAndUse(_) => MoveKind::BuyAndUse,
+            Self::RedeemVoucher(_) => MoveKind::RedeemVoucher,
+            Self::OpenBooster(_) => MoveKind::OpenBooster,
+            Self::SellConsumable(_) => MoveKind::SellConsumable,
+            Self::UseConsumable { .. } => MoveKind::UseConsumable,
+            Self::PackChoose { .. } => MoveKind::PackChoose,
+            Self::PackSkip => MoveKind::PackSkip,
+            Self::RerollBoss => MoveKind::RerollBoss,
+        }
+    }
+
+    pub fn to_raw(self) -> (MoveKind, u64) {
+        let arg = match self {
+            Self::SelectBlind
+            | Self::SkipBlind
+            | Self::CashOut
+            | Self::LeaveShop
+            | Self::SortRank
+            | Self::SortSuit
+            | Self::Reroll
+            | Self::PackSkip
+            | Self::RerollBoss => 0,
+            Self::Play(m) | Self::Discard(m) => m,
+            Self::MoveCard { from, to } | Self::MoveJoker { from, to } => (from | (to << 8)) as u64,
+            Self::SellJoker(i)
+            | Self::Buy(i)
+            | Self::BuyAndUse(i)
+            | Self::RedeemVoucher(i)
+            | Self::OpenBooster(i)
+            | Self::SellConsumable(i) => i as u64,
+            Self::UseConsumable { slot, hand } | Self::PackChoose { slot, hand } => {
+                (slot as u64) | (hand << 8)
+            }
+        };
+        (self.kind(), arg)
+    }
+}
+
 /// Hand positions in a bitmask, ascending.
 pub fn mask_positions(mask: u64) -> Vec<usize> {
     (0..64).filter(|i| mask & (1u64 << i) != 0).collect()
 }
 
-/// Apply one move. `Err` if the game refuses it (the run is unchanged).
+/// Zero-allocation hand-position decoder into a stack slice.
+fn mask_positions_slice(mut mask: u64, buf: &mut [usize; 64]) -> &[usize] {
+    let mut n = 0;
+    while mask != 0 {
+        let bit = mask.trailing_zeros() as usize;
+        buf[n] = bit;
+        n += 1;
+        mask &= mask - 1;
+    }
+    &buf[..n]
+}
+
+/// Apply one move. `Err` if the game refuses it (the run is unchanged). Zero heap allocation.
 pub fn apply(run: &mut Run, kind: MoveKind, arg: u64) -> Result<(), crate::Refused> {
     let idx = (arg & 0xff) as usize;
-    let hand = mask_positions(arg >> 8);
+    let mut pos_buf = [0usize; 64];
     match kind {
         MoveKind::SelectBlind => run.select_blind(),
         MoveKind::SkipBlind => run.skip_blind(),
@@ -90,8 +210,8 @@ pub fn apply(run: &mut Run, kind: MoveKind, arg: u64) -> Result<(), crate::Refus
         MoveKind::LeaveShop => run.leave_shop(),
         MoveKind::SortRank => run.sort_hand_by(SortMode::Rank),
         MoveKind::SortSuit => run.sort_hand_by(SortMode::Suit),
-        MoveKind::Play => run.play(&mask_positions(arg)).map(|_| ()),
-        MoveKind::Discard => run.discard(&mask_positions(arg)),
+        MoveKind::Play => run.play(mask_positions_slice(arg, &mut pos_buf)).map(|_| ()),
+        MoveKind::Discard => run.discard(mask_positions_slice(arg, &mut pos_buf)),
         MoveKind::MoveCard => run.move_hand_card(idx, ((arg >> 8) & 0xff) as usize),
         MoveKind::MoveJoker => run.move_joker(idx, ((arg >> 8) & 0xff) as usize),
         MoveKind::SellJoker => run.sell_joker(idx).map(|_| ()),
@@ -101,11 +221,146 @@ pub fn apply(run: &mut Run, kind: MoveKind, arg: u64) -> Result<(), crate::Refus
         MoveKind::RedeemVoucher => run.redeem_voucher(idx),
         MoveKind::OpenBooster => run.open_booster(idx),
         MoveKind::SellConsumable => run.sell_consumable(idx).map(|_| ()),
-        MoveKind::UseConsumable => run.use_consumable(idx, &hand),
-        MoveKind::PackChoose => run.pack_choose(idx, &hand),
+        MoveKind::UseConsumable => {
+            run.use_consumable(idx, mask_positions_slice(arg >> 8, &mut pos_buf))
+        }
+        MoveKind::PackChoose => {
+            run.pack_choose(idx, mask_positions_slice(arg >> 8, &mut pos_buf))
+        }
         MoveKind::PackSkip => run.pack_skip(),
         MoveKind::RerollBoss => run.reroll_boss(),
     }
+}
+
+/// Unified `auto=true` pre-move planner and executor shared by `Env::step` and `bm-py` `RolloutSlot`:
+/// emits legal `MoveCard` (Photochad/Glass play ordering, Death Tarot orientation) or `SellJoker`
+/// (atomic full-slot Shop/Pack joker swap) via `exec`, returning the updated `Action` to apply next.
+pub fn run_auto_premoves(
+    run: &mut Run,
+    action: Action,
+    mut exec: impl FnMut(&mut Run, MoveKind, u64) -> bool,
+) -> Action {
+    match action {
+        Action::Play(mask) if run.phase == Phase::Round && run.hands_left > 0 => {
+            let n = run.hand.len();
+            let valid = mask != 0
+                && mask.count_ones() <= 5
+                && (n >= 64 || (mask >> n) == 0)
+                && run.forced_card().is_none_or(|f| (mask >> f) & 1 == 1);
+            if !valid || !crate::learner::play_order_matters(run, mask) {
+                return action;
+            }
+            let mut sv = Vec::new();
+            encode(&screen(run), &mut sv);
+            let fair = crate::observe::fair_copy(run, crate::learner::screen_salt(&sv) ^ 0xCA2D_02DE);
+            let (_, moves, new_mask) = crate::learner::best_play_order(&fair, mask);
+            if moves.is_empty() {
+                return action;
+            }
+            if moves
+                .into_iter()
+                .all(|(from, to)| exec(run, MoveKind::MoveCard, (from | (to << 8)) as u64))
+            {
+                Action::Play(new_mask)
+            } else {
+                action
+            }
+        }
+        Action::UseConsumable { slot, hand: mask } => {
+            let is_death = run
+                .consumables
+                .get(slot)
+                .is_some_and(|c| c.kind == crate::content::ConsumableKind::Death);
+            if !is_death {
+                return action;
+            }
+            if let Some(new_mask) = try_auto_orient_death(run, slot, mask, false, &mut exec) {
+                Action::UseConsumable { slot, hand: new_mask }
+            } else {
+                action
+            }
+        }
+        Action::PackChoose { slot, hand: mask } if run.phase == Phase::Pack => {
+            let pack_item = run.pack.as_ref().and_then(|p| p.cards.get(slot));
+            if let Some(crate::packs::PackCard::Consumable(c)) = pack_item {
+                if c.kind == crate::content::ConsumableKind::Death {
+                    if let Some(new_mask) = try_auto_orient_death(run, slot, mask, true, &mut exec) {
+                        return Action::PackChoose { slot, hand: new_mask };
+                    }
+                }
+                return action;
+            }
+            if pack_item.is_some_and(|c| crate::learner::can_swap_pack_joker(run, c)) {
+                let mut sv = Vec::new();
+                encode(&screen(run), &mut sv);
+                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                if let Some(w) = crate::learner::best_swap_out_joker(run, salt, None) {
+                    let _ = exec(run, MoveKind::SellJoker, w as u64);
+                }
+            }
+            action
+        }
+        Action::Buy(slot) if run.phase == Phase::Shop => {
+            let swap_cost = run
+                .shop
+                .as_ref()
+                .and_then(|s| s.row.get(slot))
+                .filter(|r| crate::learner::can_swap_buy_joker(run, r))
+                .map(|r| r.cost);
+            if let Some(cost) = swap_cost {
+                let mut sv = Vec::new();
+                encode(&screen(run), &mut sv);
+                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
+                if let Some(w) = crate::learner::best_swap_out_joker(run, salt, Some(cost)) {
+                    let _ = exec(run, MoveKind::SellJoker, w as u64);
+                }
+            }
+            action
+        }
+        _ => action,
+    }
+}
+
+fn try_auto_orient_death(
+    run: &mut Run,
+    slot: usize,
+    mask: u64,
+    from_pack: bool,
+    exec: &mut impl FnMut(&mut Run, MoveKind, u64) -> bool,
+) -> Option<u64> {
+    let n = run.hand.len();
+    if mask.count_ones() != 2 || (n < 64 && (mask >> n) != 0) {
+        return None;
+    }
+    let left = mask.trailing_zeros() as usize;
+    let right = (mask & !(1u64 << left)).trailing_zeros() as usize;
+    let left_id = run.hand[left];
+    let right_id = run.hand[right];
+    if run.card(left_id).face_down || run.card(right_id).face_down {
+        return None;
+    }
+    if crate::value::card_value(run, left_id) <= crate::value::card_value(run, right_id) + 1e-6 {
+        return None;
+    }
+    let usable = if from_pack {
+        run.pack
+            .as_ref()
+            .and_then(|p| p.cards.get(slot))
+            .is_some_and(|pc| match pc {
+                crate::packs::PackCard::Consumable(c) => {
+                    run.can_use_consumable(c, &[left_id, right_id], crate::consumables::UseFrom::Pack)
+                }
+                _ => false,
+            })
+    } else {
+        run.consumables.get(slot).is_some_and(|c| {
+            run.can_use_consumable(c, &[left_id, right_id], crate::consumables::UseFrom::Slots)
+        })
+    };
+    if !usable || !exec(run, MoveKind::MoveCard, (left | (right << 8)) as u64) {
+        return None;
+    }
+    Some((1u64 << (right - 1)) | (1u64 << right))
 }
 
 /// Which move kinds are legal now (arguments still have to be valid).
@@ -669,7 +924,7 @@ impl Env {
     /// Apply a move; at the end of an episode (lost, or won by beating
     /// ante 8) report it and start a new one. A refused move changes nothing.
     pub fn step(&mut self, kind: i64, arg: u64) -> StepInfo {
-        let Some(k) = MoveKind::from_index(kind) else {
+        let Some(action) = Action::from_raw(kind, arg) else {
             self.tally.refused += 1;
             return StepInfo {
                 refused: true,
@@ -680,156 +935,22 @@ impl Env {
             };
         };
         let in_round = self.run.phase == Phase::Round;
-        let mut arg = arg;
-        // With `auto`: before a legal Play where left-to-right card order changes scoring (Hanging Chad,
-        // Photograph, Glass/Polychrome...), emit legal MoveCard step(s) on a fair copy so the played cards
-        // score in optimal order — recorded in `self.log` and `self.tally` just like `auto_steps`'s MoveJoker.
-        if self.auto && k == MoveKind::Play && in_round && self.run.hands_left > 0 {
-            let n = self.run.hand.len();
-            let valid_mask = arg != 0
-                && arg.count_ones() <= 5
-                && (n >= 64 || (arg >> n) == 0)
-                && self.run.forced_card().is_none_or(|f| (arg >> f) & 1 == 1);
-            if valid_mask && crate::learner::play_order_matters(&self.run, arg) {
-                let mut sv = Vec::new();
-                encode(&screen(&self.run), &mut sv);
-                let salt = crate::learner::screen_salt(&sv) ^ 0xCA2D_02DE;
-                let fair = crate::observe::fair_copy(&self.run, salt);
-                let (_, moves, new_mask) = crate::learner::best_play_order(&fair, arg);
-                if !moves.is_empty() {
-                    let mut ok_all = true;
-                    for (from, to) in moves {
-                        let marg = (from | (to << 8)) as u64;
-                        let mpending = Tally::before(&self.run, MoveKind::MoveCard, marg);
-                        if apply(&mut self.run, MoveKind::MoveCard, marg).is_ok() {
-                            self.tally.after(&self.run, mpending, false);
-                            self.log.push((MoveKind::MoveCard as i64, marg));
-                        } else {
-                            ok_all = false;
-                            break;
-                        }
-                    }
-                    if ok_all {
-                        arg = new_mask;
-                    }
+        let action = if self.auto {
+            let (tally, log) = (&mut self.tally, &mut self.log);
+            run_auto_premoves(&mut self.run, action, |r, mk, ma| {
+                let p = Tally::before(r, mk, ma);
+                if apply(r, mk, ma).is_ok() {
+                    tally.after(r, p, false);
+                    log.push((mk as i64, ma));
+                    true
+                } else {
+                    false
                 }
-            }
-        }
-        if self.auto && matches!(k, MoveKind::UseConsumable | MoveKind::PackChoose) {
-            let idx = (arg & 0xff) as usize;
-            let mask = arg >> 8;
-            let is_death = match k {
-                MoveKind::UseConsumable => self
-                    .run
-                    .consumables
-                    .get(idx)
-                    .is_some_and(|c| c.kind == crate::content::ConsumableKind::Death),
-                MoveKind::PackChoose => self
-                    .run
-                    .pack
-                    .as_ref()
-                    .and_then(|p| p.cards.get(idx))
-                    .is_some_and(|pc| {
-                        matches!(
-                            pc,
-                            crate::packs::PackCard::Consumable(c)
-                                if c.kind == crate::content::ConsumableKind::Death
-                        )
-                    }),
-                _ => false,
-            };
-            let n = self.run.hand.len();
-            if is_death && mask.count_ones() == 2 && (n >= 64 || (mask >> n) == 0) {
-                let left = mask.trailing_zeros() as usize;
-                let right = (mask & !(1u64 << left)).trailing_zeros() as usize;
-                let left_id = self.run.hand[left];
-                let right_id = self.run.hand[right];
-                if !self.run.card(left_id).face_down && !self.run.card(right_id).face_down {
-                    let v_left = crate::value::card_value(&self.run, left_id);
-                    let v_right = crate::value::card_value(&self.run, right_id);
-                    if v_left > v_right + 1e-6 {
-                        let usable = match k {
-                            MoveKind::UseConsumable => self.run.consumables.get(idx).is_some_and(|c| {
-                                self.run.can_use_consumable(
-                                    c,
-                                    &[left_id, right_id],
-                                    crate::consumables::UseFrom::Slots,
-                                )
-                            }),
-                            MoveKind::PackChoose => self
-                                .run
-                                .pack
-                                .as_ref()
-                                .and_then(|p| p.cards.get(idx))
-                                .is_some_and(|pc| match pc {
-                                    crate::packs::PackCard::Consumable(c) => self.run.can_use_consumable(
-                                        c,
-                                        &[left_id, right_id],
-                                        crate::consumables::UseFrom::Pack,
-                                    ),
-                                    _ => false,
-                                }),
-                            _ => false,
-                        };
-                        if usable {
-                            let marg = (left | (right << 8)) as u64;
-                            let mpending = Tally::before(&self.run, MoveKind::MoveCard, marg);
-                            if apply(&mut self.run, MoveKind::MoveCard, marg).is_ok() {
-                                self.tally.after(&self.run, mpending, false);
-                                self.log.push((MoveKind::MoveCard as i64, marg));
-                                let new_mask = (1u64 << (right - 1)) | (1u64 << right);
-                                arg = (idx as u64) | (new_mask << 8);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if self.auto && k == MoveKind::Buy && self.run.phase == Phase::Shop {
-            let slot_idx = (arg & 0xff) as usize;
-            let swap_cost = self
-                .run
-                .shop
-                .as_ref()
-                .and_then(|s| s.row.get(slot_idx))
-                .filter(|r| crate::learner::can_swap_buy_joker(&self.run, r))
-                .map(|r| r.cost);
-            if let Some(cost) = swap_cost {
-                let mut sv = Vec::new();
-                encode(&screen(&self.run), &mut sv);
-                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
-                if let Some(w) = crate::learner::best_swap_out_joker(&self.run, salt, Some(cost)) {
-                    let sarg = w as u64;
-                    let spending = Tally::before(&self.run, MoveKind::SellJoker, sarg);
-                    if apply(&mut self.run, MoveKind::SellJoker, sarg).is_ok() {
-                        self.tally.after(&self.run, spending, false);
-                        self.log.push((MoveKind::SellJoker as i64, sarg));
-                    }
-                }
-            }
-        }
-        if self.auto && k == MoveKind::PackChoose && self.run.phase == Phase::Pack {
-            let slot_idx = (arg & 0xff) as usize;
-            let do_swap = self
-                .run
-                .pack
-                .as_ref()
-                .and_then(|p| p.cards.get(slot_idx))
-                .is_some_and(|c| crate::learner::can_swap_pack_joker(&self.run, c));
-            if do_swap {
-                let mut sv = Vec::new();
-                encode(&screen(&self.run), &mut sv);
-                let salt = crate::learner::screen_salt(&sv) ^ 0x5A0F_10CE;
-                if let Some(w) = crate::learner::best_swap_out_joker(&self.run, salt, None) {
-                    let sarg = w as u64;
-                    let spending = Tally::before(&self.run, MoveKind::SellJoker, sarg);
-                    if apply(&mut self.run, MoveKind::SellJoker, sarg).is_ok() {
-                        self.tally.after(&self.run, spending, false);
-                        self.log.push((MoveKind::SellJoker as i64, sarg));
-                    }
-                }
-            }
-        }
+            })
+        } else {
+            action
+        };
+        let (k, arg) = action.to_raw();
         if self.measure_order && k == MoveKind::Play && in_round && self.run.jokers.len() >= 2 {
             let (used, best) =
                 crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
@@ -837,23 +958,49 @@ impl Env {
             self.tally.order_check(used, best, needed);
         }
         let pending = Tally::before(&self.run, k, arg);
-        // With `auto`, a move that leaves the screen as it was is a move with nothing in it (re-sorting a sorted hand,
-        // a card moved onto itself): it counts as refused (lab #38, B's test 3).
-        let before = self.auto.then(|| {
-            let mut v = Vec::new();
-            encode(&screen(&self.run), &mut v);
-            v
-        });
+        // Zero-allocation O(1) no-op detection (re-sorting a sorted hand, moving a card/joker onto itself).
+        // Avoids allocating two full 3,613-float Screen encodings on every single step!
+        let noop_before = if self.auto {
+            match action {
+                Action::SortRank | Action::SortSuit => Some((
+                    self.run.sort_mode,
+                    self.run.hand.len(),
+                    {
+                        let mut h = [0u32; crate::observe::MAX_HAND];
+                        let n = self.run.hand.len().min(h.len());
+                        h[..n].copy_from_slice(&self.run.hand[..n]);
+                        h
+                    },
+                )),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let applied = apply(&mut self.run, k, arg).is_ok();
         let mut refused = !applied;
-        if let Some(b) = before.filter(|_| !refused) {
-            let mut v = Vec::new();
-            encode(&screen(&self.run), &mut v);
-            refused = v == b;
+        if self.auto && !refused {
+            match action {
+                Action::MoveCard { from, to } | Action::MoveJoker { from, to } if from == to => {
+                    refused = true;
+                }
+                Action::SortRank | Action::SortSuit => {
+                    if let Some((old_mode, old_len, old_h)) = noop_before {
+                        let n = self.run.hand.len().min(old_h.len());
+                        if self.run.sort_mode == old_mode
+                            && self.run.hand.len() == old_len
+                            && self.run.hand[..n] == old_h[..n]
+                        {
+                            refused = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         self.tally.after(&self.run, pending, refused);
         if applied {
-            self.log.push((kind, arg));
+            self.log.push((k as i64, arg));
         }
         let won = self.run.won;
         let done = won || self.run.phase == Phase::GameOver;

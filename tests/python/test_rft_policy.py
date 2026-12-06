@@ -124,22 +124,28 @@ def test_rft_train_freezes_value_head_and_preserves_spread_and_beta(tmp_path: Pa
         packed_runs.append({
             "run_id": rid,
             "stake": st,
+            "won": 1,
+            "end_stage": 24,
+            "critic_weight": 1.0,
             "obs": np.stack(b["obs"], axis=0),
             "legal": np.stack(b["legal"], axis=0),
             "kind": np.asarray(b["kind"], dtype=np.uint8),
             "slot": np.asarray(b["slot"], dtype=np.int8),
             "to": np.asarray(b["to"], dtype=np.int8),
             "cards": np.asarray(b["cards"], dtype=np.uint32),
+            "pos": np.arange(len(b["kind"]), dtype=np.int32),
         })
     rp.flush_chunk(data_dir, 0, packed_runs)
 
     out_path = tmp_path / "rft_out.pt"
     report_path = tmp_path / "rft_report.json"
     args_ns = argparse.Namespace(
-        cpu=True, bf16=False, init=str(init_path), data=str(data_dir), out=str(out_path),
-        report=str(report_path), epochs=2, batch=8, micro=8, lr=5e-3, lr_end=1e-3,
-        kl_coef=0.25, weight_decay=0.0, max_grad=1.0, val_frac=0.0,
-        stake_weights="6:1.0,8:2.5", seed=7,
+        cpu=True, bf16=False, init=str(init_path), fresh=False, width=32, layers=1, heads=2,
+        stage_head=False, train_critic=False, data=str(data_dir), out=str(out_path),
+        report=str(report_path), epochs=2, batch=8, micro=8, chunk_group=3, compile=False,
+        lr=5e-3, lr_end=1e-3, warmup_steps=0, kl_coef=0.25, round_loss_weight=0.0,
+        value_coef=0.5, stage_coef=0.3, gamma_blind=0.995, depth_power=2.0, init_beta=None,
+        weight_decay=0.0, max_grad=1.0, val_frac=0.0, stake_weights="6:1.0,8:2.5", seed=7,
     )
     rep = rp.train_rft(args_ns)
     assert rep["winning_runs"] == 2 and rep["train_moves"] == 24

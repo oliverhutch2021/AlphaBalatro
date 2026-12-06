@@ -244,10 +244,9 @@ pub fn detect(played: &[&Card], rules: DetectRules) -> Detection {
             g3[0].iter().chain(g2[0].iter()).copied().collect()
         }
         HandType::StraightFlush => {
-            let f = flush.clone().unwrap();
-            let mut v = f.clone();
-            for i in straight.clone().unwrap() {
-                if !f.contains(&i) {
+            let mut v = flush.unwrap();
+            for i in straight.unwrap() {
+                if !v.contains(&i) {
                     v.push(i);
                 }
             }
@@ -258,8 +257,8 @@ pub fn detect(played: &[&Card], rules: DetectRules) -> Detection {
             .or(g5.first())
             .map(|g| (*g).clone())
             .unwrap_or_default(),
-        HandType::Flush => flush.clone().unwrap(),
-        HandType::Straight => straight.clone().unwrap(),
+        HandType::Flush => flush.unwrap(),
+        HandType::Straight => straight.unwrap(),
         HandType::ThreeOfAKind => g3
             .first()
             .or(g4.first())

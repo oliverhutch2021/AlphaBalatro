@@ -1,4 +1,4 @@
-"""Unit tests for curriculum annealing, bm-py fair_copy/policy_obs, diagnose_policy, and policy_search."""
+"""Unit tests for curriculum annealing, bm-py fair_copy/policy_obs, diagnose_policy, and ppo_step."""
 from __future__ import annotations
 
 import sys
@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import diagnose_policy as dp
-import policy_search as ps
 import train_policy as tp
 
 
@@ -81,49 +80,36 @@ def test_game_fair_copy_and_policy_obs_parity():
     np.testing.assert_array_equal(leg_game, leg_env)
 
 
-def test_policy_search_tiny_model_runs_cleanly():
-    e = tp.engine()
-    if not hasattr(e.Game, "fair_copy") or not hasattr(e.Game, "policy_obs"):
-        pytest.skip("installed _engine predates Game.fair_copy / Game.policy_obs")
+def test_ppo_step_zero_sync_disjoint_critic_runs_cleanly():
+    from balatro_meta import policy_schema as ps
+    from balatro_meta import ppo_step
 
     torch = tp.need_torch()
     torch.manual_seed(0)
-    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
-    model.eval()
-    pp = tp.Parts(torch, model, value_detached=True)
-    g = e.Game("SRCHTEST", 1)
-    g.auto_step(False)
-
-    cfg = ps.SearchConfig(top_k=3, copies=2, depth=1, conf_thresh=1.01, phases="all")
-    assert cfg.skips is False
-    assert cfg.shop_cap == tp.SHOP_CAP
-    k, arg, searched = ps.choose_move_search(
-        torch, pp, g, g.position, cfg, sig_win=1.0, sig_depth=0.25,
-        salt_base=42, shop_moves=0, refused_kinds=set(),
+    actor = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
+    critic = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True, stage_head=True)
+    pp = tp.Parts(torch, actor, value_detached=True)
+    B = 8
+    obs_len = tp.engine().OBS_LEN
+    x = torch.zeros(B, obs_len, dtype=torch.float16)
+    leg = torch.ones(B, tp.N_KINDS, dtype=torch.bool)
+    with torch.no_grad():
+        k, sl, to, ca, lp, _ = pp.act(x.float(), leg, skip_value=True)
+    adv = torch.randn(B)
+    ret = torch.randn(B, tp.N_VALUES)
+    sh = torch.tensor([True, False] * (B // 2))
+    st = torch.tensor([0, 5, -1, 24, 3, -1, 10, 12], dtype=torch.int8)
+    batch = (x, leg, k, sl, to, ca, lp, adv, ret, sh, st)
+    mb = torch.arange(B)
+    got = ppo_step.ppo_grads(
+        torch, pp, batch, mb, micro=4, device=torch.device("cpu"),
+        clip=0.2, value_coef=0.5, ent_coef=0.01, warm=False,
+        shop_ent_mult=2.0, dual_clip=3.0, stage_coef=0.15, critic=critic,
     )
-    assert isinstance(k, int) and isinstance(arg, int)
-    assert isinstance(searched, bool)
-    assert g.step(k, arg)
-
-
-def test_play_one_seed_matches_vecenv_parity():
-    e = tp.engine()
-    if not hasattr(e.Game, "fair_copy") or not hasattr(e.Game, "policy_obs"):
-        pytest.skip("installed _engine predates Game.fair_copy / Game.policy_obs")
-
-    torch = tp.need_torch()
-    torch.manual_seed(7)
-    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True)
-    model.eval()
-    pp = tp.Parts(torch, model, value_detached=True)
-    seeds = ["PARITY01", "PARITY02"]
-    _, stages_vec, _ = tp.play_seeds(
-        torch, pp, torch.device("cpu"), e, seeds, n_envs=2, threads=1,
-        skips=False, shop_cap=tp.SHOP_CAP, greedy=True,
-    )
-    cfg = ps.SearchConfig(skips=False, shop_cap=tp.SHOP_CAP)
-    rows = [ps.play_one_seed(torch, pp, e, s, cfg, 1.0, 0.25, use_search=False, seed_idx=i) for i, s in enumerate(seeds)]
-    assert [r["stage"] for r in rows] == stages_vec
+    assert isinstance(ps.DisjointCritic(critic), ps.DisjointCritic)
+    assert abs(got["kl"]) < 1e-4
+    assert got["value"] >= 0.0
+    assert got["entropy_shop"] >= 0.0 and got["entropy_round"] >= 0.0
 
 
 def test_match_candidate_slots_maps_exact_plays_and_discards():

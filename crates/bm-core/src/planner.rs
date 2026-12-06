@@ -991,7 +991,7 @@ fn farm_step(run: &Run, farm: Farm, given: Option<(f64, u64)>) -> ((MoveKind, u6
                     })
                     .collect()
             } else {
-                spare.clone()
+                spare
             };
             if run.hands_left > 1 && pool.len() >= c && !single_done {
                 ((MoveKind::Play, extra_play(run, &pool, c)), true)

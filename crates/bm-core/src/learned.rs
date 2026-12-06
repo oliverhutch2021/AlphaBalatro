@@ -929,7 +929,7 @@ mod tests {
         short.pop();
         assert!(Net::from_bytes(&short).is_err());
         // Another input layout.
-        let mut other = good.clone();
+        let mut other = good;
         other[8..12].copy_from_slice(&(VALUE_INPUT_VERSION + 1).to_le_bytes());
         let e = Net::from_bytes(&other).unwrap_err();
         assert!(e.contains("retrain"), "{e}");

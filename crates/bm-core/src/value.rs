@@ -2889,7 +2889,7 @@ mod tests {
         let base = value(&run, 7);
         let mut with = run.clone();
         with.add_joker(JokerKind::Joker); // +4 mult
-        let mut strong = run.clone();
+        let mut strong = run;
         strong.add_joker(JokerKind::Cavendish);
         let (v1, v2) = (value(&with, 7), value(&strong, 7));
         assert!(v1 > base, "+4 mult is worth something: {base} -> {v1}");
@@ -2923,7 +2923,7 @@ mod tests {
         let run = first_shop("VALUE3");
         let o = outlook(&run, 5, SAMPLES).unwrap();
         let base = value(&run, 5);
-        let mut lv = run.clone();
+        let mut lv = run;
         lv.hand_levels.level_up(o.main, 3);
         assert!(value(&lv, 5) > base, "three levels of {:?}", o.main);
     }
@@ -3122,7 +3122,7 @@ mod tests {
         let base = deck_power(&run, 3, DECK_DEALS);
         assert_eq!(
             base,
-            deck_power(&run.clone(), 3, DECK_DEALS),
+            deck_power(&run, 3, DECK_DEALS),
             "the same deals each time"
         );
         // One suit deals flushes, with no joker asking for them.
@@ -3156,7 +3156,7 @@ mod tests {
         let without = deck_power(&plain, 3, DECK_DEALS) - base;
         assert!(with_baron > without + 0.1, "{with_baron} vs {without}");
         // The Idol pays for every copy of its card.
-        let mut idol = run.clone();
+        let mut idol = run;
         idol.add_joker(JokerKind::TheIdol);
         let before = deck_power(&idol, 3, DECK_DEALS);
         let (r, s) = idol.idol;
@@ -3219,7 +3219,7 @@ mod tests {
     #[test]
     fn growth_is_counted_for_a_growing_joker() {
         let run = first_shop("VALUE4");
-        let mut g = run.clone();
+        let mut g = run;
         g.add_joker(JokerKind::GreenJoker);
         let o = outlook(&g, 9, SAMPLES).unwrap();
         let f = flows(&g, o.main);

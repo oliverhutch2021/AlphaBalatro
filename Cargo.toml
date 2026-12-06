@@ -18,3 +18,13 @@ debug = 1
 
 [profile.test]
 opt-level = 2
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+redundant_clone = "deny"
+cloned_instead_of_copied = "deny"
+dbg_macro = "deny"

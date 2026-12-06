@@ -220,7 +220,7 @@ mod tests {
         let a6 = ante_score(&bare, 6, Some(Boss::Hook), TRIES, 7).unwrap();
         assert!(a1[3] > a6[3], "ante 1 {a1:?} against ante 6 {a6:?}");
         assert!((a1[3] - a1[0] * a1[1] * a1[2]).abs() < 1e-12);
-        let mut strong = bare.clone();
+        let mut strong = bare;
         for k in [
             JokerKind::Cavendish,
             JokerKind::Triboulet,

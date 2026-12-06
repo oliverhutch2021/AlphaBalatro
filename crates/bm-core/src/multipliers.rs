@@ -494,7 +494,7 @@ mod tests {
         let mut c = run.clone();
         (get("hand-size+1").apply)(&mut c);
         assert_eq!(c.hand_size(), run.hand_size() + 1);
-        let mut c = run.clone();
+        let mut c = run;
         (get("joker:Blueprint").apply)(&mut c);
         assert!(c.jokers.iter().any(|j| j.kind == JokerKind::Blueprint));
         assert!(c.jokers.len() as i32 <= c.joker_slots);

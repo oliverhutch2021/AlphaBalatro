@@ -95,7 +95,8 @@ pub fn play_order_matters(run: &Run, mask: u64) -> bool {
 
 /// Optimal left-to-right ordering for playing `mask` on an already-fair-copied `Run`: tries moving each played card
 /// to the leftmost or rightmost played position (up to 2 moves), returning `(best_score, moves, updated_mask)`.
-/// Fast zero-allocation path when `!play_order_matters(fair, mask)`.
+/// Zero-allocation fast path when `!play_order_matters(fair, mask)`, and reuses a thread-local scratch `Run`
+/// with in-place `hand` mutation + restore (zero inner `Run::clone()`s).
 pub fn best_play_order(
     fair: &Run,
     mask: u64,
@@ -104,52 +105,79 @@ pub fn best_play_order(
     if !play_order_matters(fair, mask) {
         return (base, Vec::new(), mask);
     }
-    let mut cur = fair.clone();
-    let mut cur_mask = mask;
-    let mut best_score = base;
-    let mut moves = Vec::new();
-    for _ in 0..2 {
-        let played: Vec<usize> = (0..cur.hand.len())
-            .filter(|&i| (cur_mask >> i) & 1 == 1)
-            .collect();
-        if played.len() < 2 {
-            break;
-        }
-        let ids: Vec<u32> = played.iter().map(|&i| cur.hand[i]).collect();
-        let first = played[0];
-        let last = played[played.len() - 1];
-        let mut step_best: Option<(usize, usize, u64, crate::scoring::HandScore)> = None;
-        let mut threshold = best_score.score * 1.001 + 1.0;
-        for &p in &played {
-            for to in [first, last] {
-                if p == to {
-                    continue;
-                }
-                let mut trial = cur.clone();
-                if trial.move_hand_card(p, to).is_err() {
-                    continue;
-                }
-                let m = (0..trial.hand.len())
-                    .filter(|&i| ids.contains(&trial.hand[i]))
-                    .fold(0u64, |acc, i| acc | (1u64 << i));
-                let hs = crate::bots::preview(&trial, m);
-                if hs.score > threshold {
-                    threshold = hs.score;
-                    step_best = Some((p, to, m, hs));
+    thread_local! {
+        static ORDER_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+    }
+    ORDER_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let cur = match slot.as_mut() {
+            Some(r) => {
+                r.clone_from(fair);
+                r
+            }
+            None => slot.insert(fair.clone()),
+        };
+        let mut cur_mask = mask;
+        let mut best_score = base;
+        let mut moves = Vec::new();
+        let mut saved_hand = [0u32; crate::observe::MAX_HAND];
+        let mut played = [0usize; 5];
+        let mut ids = [0u32; 5];
+        for _ in 0..2 {
+            let hlen = cur.hand.len();
+            if hlen > saved_hand.len() {
+                break;
+            }
+            let mut n_played = 0usize;
+            for i in 0..hlen {
+                if (cur_mask >> i) & 1 == 1 && n_played < 5 {
+                    played[n_played] = i;
+                    ids[n_played] = cur.hand[i];
+                    n_played += 1;
                 }
             }
+            if n_played < 2 {
+                break;
+            }
+            saved_hand[..hlen].copy_from_slice(&cur.hand);
+            let first = played[0];
+            let last = played[n_played - 1];
+            let mut step_best: Option<(usize, usize, u64, crate::scoring::HandScore)> = None;
+            let mut threshold = best_score.score * 1.001 + 1.0;
+            for &p in &played[..n_played] {
+                for to in [first, last] {
+                    if p == to {
+                        continue;
+                    }
+                    if cur.move_hand_card(p, to).is_err() {
+                        continue;
+                    }
+                    let mut m = 0u64;
+                    for (i, &cid) in cur.hand.iter().enumerate() {
+                        if ids[..n_played].contains(&cid) {
+                            m |= 1u64 << i;
+                        }
+                    }
+                    let hs = crate::bots::preview(cur, m);
+                    cur.hand.copy_from_slice(&saved_hand[..hlen]);
+                    if hs.score > threshold {
+                        threshold = hs.score;
+                        step_best = Some((p, to, m, hs));
+                    }
+                }
+            }
+            let Some((p, to, next_mask, next_score)) = step_best else {
+                break;
+            };
+            if cur.move_hand_card(p, to).is_err() {
+                break;
+            }
+            moves.push((p, to));
+            cur_mask = next_mask;
+            best_score = next_score;
         }
-        let Some((p, to, next_mask, next_score)) = step_best else {
-            break;
-        };
-        if cur.move_hand_card(p, to).is_err() {
-            break;
-        }
-        moves.push((p, to));
-        cur_mask = next_mask;
-        best_score = next_score;
-    }
-    (best_score, moves, cur_mask)
+        (best_score, moves, cur_mask)
+    })
 }
 
 /// Like `planner::quick_best`, but scores each candidate under `best_play_order` so capacity sees Photochad & Glass
@@ -233,41 +261,53 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
         | Boss::CrimsonHeart
         | Boss::CeruleanBell
         | Boss::VerdantLeaf => {
-            let mut b = c.clone();
-            b.hands_left = full_hands;
-            b.force_blind(BlindKind::Boss(boss));
-            match boss {
-                Boss::Manacle => {
-                    let max_h = b.hand_size().max(0) as usize;
-                    while b.hand.len() > max_h {
-                        if let Some(id) = b.hand.pop() {
-                            b.deck.push(id);
+            thread_local! {
+                static BOSS_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+            }
+            BOSS_SCRATCH.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let b = match slot.as_mut() {
+                    Some(r) => {
+                        r.clone_from(c);
+                        r
+                    }
+                    None => slot.insert(c.clone()),
+                };
+                b.hands_left = full_hands;
+                b.force_blind(BlindKind::Boss(boss));
+                match boss {
+                    Boss::Manacle => {
+                        let max_h = b.hand_size().max(0) as usize;
+                        while b.hand.len() > max_h {
+                            if let Some(id) = b.hand.pop() {
+                                b.deck.push(id);
+                            }
                         }
                     }
-                }
-                Boss::CrimsonHeart if !b.jokers.is_empty() => {
-                    // Deterministic round-robin over visible joker slots (never hidden sort_id).
-                    let pick = deal_idx % b.jokers.len();
-                    for i in 0..b.jokers.len() {
-                        b.set_joker_debuff(i, i == pick);
+                    Boss::CrimsonHeart if !b.jokers.is_empty() => {
+                        // Deterministic round-robin over visible joker slots (never hidden sort_id).
+                        let pick = deal_idx % b.jokers.len();
+                        for i in 0..b.jokers.len() {
+                            b.set_joker_debuff(i, i == pick);
+                        }
                     }
-                }
-                Boss::CeruleanBell if !b.hand.is_empty() => {
-                    // Deterministic pick over visible hand order (never hidden sort_id).
-                    let pick = deal_idx % b.hand.len();
-                    let id = b.hand[pick];
-                    b.card_mut(id).forced = true;
-                }
-                Boss::VerdantLeaf => {
-                    if let Some(m) = crate::teacher::verdant_sale(&b) {
-                        let _ = crate::env::apply(&mut b, m.0, m.1);
+                    Boss::CeruleanBell if !b.hand.is_empty() => {
+                        // Deterministic pick over visible hand order (never hidden sort_id).
+                        let pick = deal_idx % b.hand.len();
+                        let id = b.hand[pick];
+                        b.card_mut(id).forced = true;
                     }
+                    Boss::VerdantLeaf => {
+                        if let Some(m) = crate::teacher::verdant_sale(b) {
+                            let _ = crate::env::apply(b, m.0, m.1);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            let best = learner_quick_best(&b);
-            let hands = b.hands_left.max(1) as f64;
-            (best.max(1.0) * hands).ln()
+                let best = learner_quick_best(b);
+                let hands = b.hands_left.max(1) as f64;
+                (best.max(1.0) * hands).ln()
+            })
         }
         _ => {
             if run_in_round {
@@ -387,60 +427,72 @@ pub fn fast_capacity_with_previews(
         };
 
         let m_deals = saved_deals.len() as f64;
-        for (slot_i, joker, cost_opt) in offered {
-            if !showman && run.jokers.iter().any(|own| own.kind == joker.kind) {
-                continue;
-            }
-            let is_neg = joker.edition == crate::card::Edition::Negative;
-            let drop_idx = if slots_full && !is_neg {
-                if !can_free_slot {
+        thread_local! {
+            static PREVIEW_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+        }
+        PREVIEW_SCRATCH.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            for (slot_i, joker, cost_opt) in offered {
+                if !showman && run.jokers.iter().any(|own| own.kind == joker.kind) {
                     continue;
                 }
-                let chosen = match cost_opt {
-                    Some(c) if c > 0 && !run.can_afford(c) => {
-                        best_swap_out_on_deal(base0, run, Some(c))
+                let is_neg = joker.edition == crate::card::Edition::Negative;
+                let drop_idx = if slots_full && !is_neg {
+                    if !can_free_slot {
+                        continue;
                     }
-                    _ => weakest_free,
+                    let chosen = match cost_opt {
+                        Some(c) if c > 0 && !run.can_afford(c) => {
+                            best_swap_out_on_deal(base0, run, Some(c))
+                        }
+                        _ => weakest_free,
+                    };
+                    match chosen {
+                        Some(rm) => Some(rm),
+                        None => continue,
+                    }
+                } else {
+                    None
                 };
-                match chosen {
-                    Some(rm) => Some(rm),
-                    None => continue,
-                }
-            } else {
-                None
-            };
-            let mut sum_dln = 0.0f64;
-            let mut sum_dbclear = 0.0f64;
-            for (di, (base_c, base_ln, base_bln)) in saved_deals.iter().enumerate() {
-                let mut t = base_c.clone();
-                t.jokers = run.jokers.clone();
-                if let Some(rm) = drop_idx {
-                    if rm < t.jokers.len() {
-                        t.jokers[rm] = joker.clone();
+                let mut sum_dln = 0.0f64;
+                let mut sum_dbclear = 0.0f64;
+                for (di, (base_c, base_ln, base_bln)) in saved_deals.iter().enumerate() {
+                    let t = match slot.as_mut() {
+                        Some(r) => {
+                            r.clone_from(base_c);
+                            r
+                        }
+                        None => slot.insert(base_c.clone()),
+                    };
+                    t.jokers.clone_from(&run.jokers);
+                    if let Some(rm) = drop_idx {
+                        if rm < t.jokers.len() {
+                            t.jokers[rm] = joker.clone();
+                        } else {
+                            t.jokers.push(joker.clone());
+                        }
                     } else {
                         t.jokers.push(joker.clone());
                     }
-                } else {
-                    t.jokers.push(joker.clone());
-                }
-                t.refresh_frame_values();
-                while let Some(mv) = crate::teacher::reorder(&t) {
-                    if crate::env::apply(&mut t, mv.0, mv.1).is_err() {
-                        break;
+                    t.refresh_frame_values();
+                    while let Some(mv) = crate::teacher::reorder(t) {
+                        if crate::env::apply(t, mv.0, mv.1).is_err() {
+                            break;
+                        }
                     }
+                    let best = learner_quick_best(t);
+                    let hands = t.hands_left.max(1) as f64;
+                    let new_ln = (best.max(1.0) * hands).ln();
+                    let new_bln = boss_deal_ln(t, false, run.boss, di, best, new_ln);
+                    sum_dln += new_ln - base_ln;
+                    let c0 = f64::from(*base_bln >= boss_ask_ln);
+                    let c1 = f64::from(new_bln >= boss_ask_ln);
+                    sum_dbclear += c1 - c0;
                 }
-                let best = learner_quick_best(&t);
-                let hands = t.hands_left.max(1) as f64;
-                let new_ln = (best.max(1.0) * hands).ln();
-                let new_bln = boss_deal_ln(&t, false, run.boss, di, best, new_ln);
-                sum_dln += new_ln - base_ln;
-                let c0 = f64::from(*base_bln >= boss_ask_ln);
-                let c1 = f64::from(new_bln >= boss_ask_ln);
-                sum_dbclear += c1 - c0;
+                previews[2 * slot_i] = ((sum_dln / m_deals) / 2.0).clamp(-1.0, 1.0) as f32;
+                previews[2 * slot_i + 1] = (sum_dbclear / m_deals).clamp(-1.0, 1.0) as f32;
             }
-            previews[2 * slot_i] = ((sum_dln / m_deals) / 2.0).clamp(-1.0, 1.0) as f32;
-            previews[2 * slot_i + 1] = (sum_dbclear / m_deals).clamp(-1.0, 1.0) as f32;
-        }
+        });
     }
 
     (Some(Capacity { ln, margin, clear }), previews)
@@ -554,35 +606,47 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
 /// Choose the single weakest swappable held joker on a pre-dealt fair round `deal` (for both shop previews
 /// and atomic full-slot `Buy`/`PackChoose` execution). Deterministic by slot index; never reads `sort_id`.
 pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option<usize> {
-    let mut best_idx: Option<usize> = None;
-    let mut best_val = f64::NEG_INFINITY;
-    for (idx, held) in run.jokers.iter().enumerate() {
-        if !is_swappable_joker(held) {
-            continue;
-        }
-        if let Some(c) = cost {
-            if c > 0 && spendable_after_selling_joker(run, idx) < c {
+    thread_local! {
+        static SWAP_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+    }
+    SWAP_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let mut best_idx: Option<usize> = None;
+        let mut best_val = f64::NEG_INFINITY;
+        for (idx, held) in run.jokers.iter().enumerate() {
+            if !is_swappable_joker(held) {
                 continue;
             }
-        }
-        let mut t = deal.clone();
-        t.jokers = run.jokers.clone();
-        if idx < t.jokers.len() {
-            t.jokers.remove(idx);
-        }
-        t.refresh_frame_values();
-        while let Some(m) = crate::teacher::reorder(&t) {
-            if crate::env::apply(&mut t, m.0, m.1).is_err() {
-                break;
+            if let Some(c) = cost {
+                if c > 0 && spendable_after_selling_joker(run, idx) < c {
+                    continue;
+                }
+            }
+            let t = match slot.as_mut() {
+                Some(r) => {
+                    r.clone_from(deal);
+                    r
+                }
+                None => slot.insert(deal.clone()),
+            };
+            t.jokers.clone_from(&run.jokers);
+            if idx < t.jokers.len() {
+                t.jokers.remove(idx);
+            }
+            t.refresh_frame_values();
+            while let Some(m) = crate::teacher::reorder(t) {
+                if crate::env::apply(t, m.0, m.1).is_err() {
+                    break;
+                }
+            }
+            let sc = learner_quick_best(t).max(1.0).ln() - swap_keep_bonus(held);
+            if sc > best_val + 1e-12 {
+                best_val = sc;
+                best_idx = Some(idx);
             }
         }
-        let sc = learner_quick_best(&t).max(1.0).ln() - swap_keep_bonus(held);
-        if sc > best_val + 1e-12 {
-            best_val = sc;
-            best_idx = Some(idx);
-        }
-    }
-    best_idx
+        best_idx
+    })
 }
 
 /// Fair-copy wrapper around `best_swap_out_on_deal` for `Env::step` atomic full-slot joker swaps.

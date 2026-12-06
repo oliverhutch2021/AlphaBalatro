@@ -149,7 +149,7 @@ fn wants(run: &Run, kind: JokerKind) -> Option<String> {
     let low = ranks.iter().map(|r| r.1).fold(f64::MAX, f64::min);
     let paid: Vec<u8> = ranks.iter().filter(|r| r.1 > low).map(|r| r.0).collect();
     if !paid.is_empty() {
-        let mut ids = paid.clone();
+        let mut ids = paid;
         ids.sort_unstable();
         let faces = ids == [11, 12, 13];
         let run_of = ids.len() > 2 && ids.windows(2).all(|w| w[1] == w[0] + 1);

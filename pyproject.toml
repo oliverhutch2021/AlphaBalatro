@@ -22,4 +22,22 @@ features = ["pyo3/extension-module"]
 testpaths = ["tests/python"]
 
 [tool.ruff]
+target-version = "py311"
 line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "C90", "PERF", "RUF"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E402"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+strict = [
+    "python/balatro_meta/policy_schema.py",
+    "python/balatro_meta/ppo_step.py",
+]

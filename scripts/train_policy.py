@@ -38,6 +38,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "python"))
+
+from balatro_meta import policy_schema as SCHEMA  # noqa: E402
+from balatro_meta import ppo_step as ppo_mod  # noqa: E402
 
 N_KINDS = 21
 # Move kinds (env.rs).
@@ -554,6 +558,17 @@ class Parts:
         self._c_fool = ckeys.index("c_fool") if "c_fool" in ckeys else -1
         self._j_credit_card = (2 + jkeys.index("j_credit_card")) if "j_credit_card" in jkeys else -1
         self._j_invisible = (2 + jkeys.index("j_invisible")) if "j_invisible" in jkeys else -1
+        # Precomputed per-kind lookup tables (replaces 40+ per-step CUDA kernel loops with O(1) indexing).
+        span_start = [0] * N_KINDS
+        has_slot_kind = [False] * N_KINDS
+        for k, g in SLOT_GROUP.items():
+            span_start[k] = self.m.spans[g][0]
+            has_slot_kind[k] = True
+        has_to_kind = [k in HAS_TO for k in range(N_KINDS)]
+        self._span_start_cpu = torch.tensor(span_start, dtype=torch.long)
+        self._has_slot_cpu = torch.tensor(has_slot_kind, dtype=torch.bool)
+        self._has_to_cpu = torch.tensor(has_to_kind, dtype=torch.bool)
+        self._dev_tables: dict[str, tuple] = {}
         if ckeys:
             def _mask(names):
                 s = set(names)
@@ -648,6 +663,18 @@ class Parts:
             return money + torch.where(has_cc, torch.full_like(money, 20.0), torch.zeros_like(money))
         return money
 
+    def _tables(self, device):
+        key = str(device)
+        t = self._dev_tables.get(key)
+        if t is None:
+            t = (
+                self._span_start_cpu.to(device),
+                self._has_slot_cpu.to(device),
+                self._has_to_cpu.to(device),
+            )
+            self._dev_tables[key] = t
+        return t
+
     def _swap_joker_info(self, x):
         """Returns `(can_free_slot, max_after_spend)` matching Rust `can_swap_buy_joker`/`can_swap_pack_joker`."""
         torch = self.t
@@ -655,15 +682,15 @@ class Parts:
         gs, _, _ = self.m.lay["global"]
         js, jn, jw = self.m.lay["jokers"]
         jk = x[:, js:js + jn * jw].reshape(B, jn, jw)
-        present = jk[:, :, 0] > 0.5
-        not_eternal = jk[:, :, 7] <= 0.5
-        not_neg = jk[:, :, 6] <= 0.5
-        j_ids = self.m._joker_ids(jk[:, :, 1], present)
+        present = jk[:, :, SCHEMA.JOKER_PRESENT] > 0.5
+        not_eternal = jk[:, :, SCHEMA.JOKER_ETERNAL] <= 0.5
+        not_neg = jk[:, :, SCHEMA.JOKER_EDITION_NEG] <= 0.5
+        j_ids = self.m._joker_ids(jk[:, :, SCHEMA.JOKER_ID_SCALAR], present)
         not_invis = (j_ids != self._j_invisible) if self._j_invisible >= 0 else torch.ones_like(present)
         swappable = present & not_eternal & not_neg & not_invis
         has_swappable = swappable.any(1)
-        money = torch.round(x[:, gs + 9].float() * 25.0)
-        sell_val = torch.round(jk[:, :, 11].float() * 5.0)
+        money = torch.round(x[:, gs + SCHEMA.GLOBAL_MONEY_DIV25].float() * 25.0)
+        sell_val = torch.round(jk[:, :, SCHEMA.JOKER_SELL_DIV5].float() * 5.0)
         if self._j_credit_card >= 0:
             is_cc = present & (j_ids == self._j_credit_card)
             n_cc = is_cc.sum(1, keepdim=True)
@@ -676,8 +703,8 @@ class Parts:
         max_after_spend = torch.where(
             swappable, after_spend, torch.full_like(after_spend, -1e9)
         ).max(1).values
-        j_len = torch.round(x[:, gs + 17].float() * 5.0).long()
-        j_cap = torch.round(x[:, gs + 13].float() * 5.0).long()
+        j_len = torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_LEN_DIV5].float() * 5.0).long()
+        j_cap = torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_SLOTS_DIV5].float() * 5.0).long()
         can_free_slot = (j_len == j_cap) & has_swappable
         return can_free_slot, max_after_spend
 
@@ -781,16 +808,17 @@ class Parts:
         if is_play.any() and "cands" in self.m.spans:
             a, b = self.m.spans["cands"]
             cs, cn, cw = self.m.lay["cands"]
-            cd = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
-            is_cand = (cd[:, :, 0] > 0.5) & (cd[:, :, 23] <= 0.5)
-            not_allowed = is_cand & (cd[:, :, 21] > 0.5)
-            has_good = (is_cand & ~not_allowed).any(1)
-            gs, _, _ = self.m.lay["global"]
-            boss_active = x[:, gs + 53] <= 0.5
-            eye_or_mouth = boss_active & ((x[:, gs + 26] > 0.5) | (x[:, gs + 35] > 0.5))
-            is_free = cd[:, :, 23] > 0.5
-            drop = (not_allowed | (is_free & eye_or_mouth[:, None])) & has_good[:, None]
-            ok[:, a:b] = torch.where(is_play[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
+            if x.shape[1] >= cs + cn * cw:
+                cd = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
+                is_cand = (cd[:, :, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, :, SCHEMA.CAND_IS_FREE] <= 0.5)
+                not_allowed = is_cand & (cd[:, :, SCHEMA.CAND_NOT_ALLOWED] > 0.5)
+                has_good = (is_cand & ~not_allowed).any(1)
+                gs, _, _ = self.m.lay["global"]
+                boss_active = x[:, gs + SCHEMA.GLOBAL_BOSS_DISABLED] <= 0.5
+                eye_or_mouth = boss_active & ((x[:, gs + SCHEMA.GLOBAL_BOSS_EYE] > 0.5) | (x[:, gs + SCHEMA.GLOBAL_BOSS_MOUTH] > 0.5))
+                is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
+                drop = (not_allowed | (is_free & eye_or_mouth[:, None])) & has_good[:, None]
+                ok[:, a:b] = torch.where(is_play[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
         # Safety fallback: never produce an all-masked row if an edge case or synthetic input has no match.
         ok = torch.where(ok.any(1, keepdim=True), ok, sok)
         return sl.masked_fill(~ok, -1e9), ok
@@ -831,8 +859,8 @@ class Parts:
         if x is not None:
             # Active The Psychic requires playing 5 cards (0 chips otherwise); enforce lo=5 when hand has >=5 cards.
             gs, _, _ = self.m.lay["global"]
-            psychic = (x[:, gs + 40] > 0.5) & (x[:, gs + 53] <= 0.5)
-            hand_len = torch.round(x[:, gs + 16].float() * 8.0).long()
+            psychic = (x[:, gs + SCHEMA.GLOBAL_BOSS_PSYCHIC] > 0.5) & (x[:, gs + SCHEMA.GLOBAL_BOSS_DISABLED] <= 0.5)
+            hand_len = torch.round(x[:, gs + SCHEMA.GLOBAL_HAND_LEN_DIV8].float() * 8.0).long()
             force_five = (kind == PLAY) & psychic & (hand_len >= 5)
             lo = torch.where(force_five, torch.full_like(lo, 5), lo)
         if x is not None and slot is not None and self._sel_lo is not None:
@@ -872,11 +900,8 @@ class Parts:
         return lo, hi
 
     def slot_token(self, kind, slot):
-        torch = self.t
-        start = torch.zeros_like(kind)
-        for k, g in SLOT_GROUP.items():
-            start = torch.where(kind == k, torch.full_like(kind, self.m.spans[g][0]), start)
-        return torch.where(slot >= 0, start + slot.clamp(min=0), torch.zeros_like(kind))
+        span_start, _, _ = self._tables(kind.device)
+        return self.t.where(slot >= 0, span_start[kind] + slot.clamp(min=0), 0)
 
     def forced(self, x):
         s, n, w = self.m.lay["hand"]
@@ -905,23 +930,22 @@ class Parts:
     def evaluate(self, x, legal, kind, slot, to, cards):
         """log pi(move), entropy and value for given moves (as parts)."""
         torch, m = self.t, self.m
+        _, has_slot_t, has_to_t = self._tables(x.device)
         h, present, cls = m.encode(x)
         kl = m.kind_logits(cls, legal)
         logp = cat_logp(torch, kl, kind)
         ent = cat_entropy(torch, kl)
         sl, sok = m.slot_logits(h, present, cls, kind)
         sl, sok = self.refine_slot_logits(x, kind, sl, sok)
-        # A slot (and a target) only when there is one to pick, exactly as act() decides: otherwise the move was
-        # judged with a term it was never played with.
-        has_slot = torch.isin(kind, torch.tensor(list(SLOT_GROUP), device=x.device)) & sok.any(1)
+        has_slot = has_slot_t[kind] & sok.any(1)
         slot_tok = self.slot_token(kind, slot)
-        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), torch.zeros_like(logp))
-        ent = ent + torch.where(has_slot, cat_entropy(torch, sl), torch.zeros_like(ent))
+        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
+        ent = ent + torch.where(has_slot, cat_entropy(torch, sl), 0.0)
         tl, tok = m.to_logits(h, present, cls, kind, slot_tok)
-        has_to = torch.isin(kind, torch.tensor(HAS_TO, device=x.device)) & tok.any(1)
+        has_to = has_to_t[kind] & tok.any(1)
         to_tok = self.slot_token(kind, to)
-        logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), torch.zeros_like(logp))
-        ent = ent + torch.where(has_to, cat_entropy(torch, tl), torch.zeros_like(ent))
+        logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), 0.0)
+        ent = ent + torch.where(has_to, cat_entropy(torch, tl), 0.0)
         lo, hi = self.lo_hi(kind, x, slot)
         has_cards = (hi > 0) & ~(self.is_candidate(kind, slot) & has_slot)
         cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
@@ -934,29 +958,24 @@ class Parts:
         self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
-    def act(self, x, legal, greedy: bool = False):
+    def act(self, x, legal, greedy: bool = False, skip_value: bool = False):
         """Moves for a batch of positions (as parts), with their log-probabilities and the value."""
         torch, m = self.t, self.m
+        span_start, has_slot_t, has_to_t = self._tables(x.device)
         h, present, cls = m.encode(x)
         kl = m.kind_logits(cls, legal)
         kind = kl.argmax(1) if greedy else torch.distributions.Categorical(logits=kl).sample()
         sl, sok = m.slot_logits(h, present, cls, kind)
         sl, sok = self.refine_slot_logits(x, kind, sl, sok)
-        has_slot = torch.isin(kind, torch.tensor(list(SLOT_GROUP), device=x.device)) & sok.any(1)
+        has_slot = has_slot_t[kind] & sok.any(1)
         st = sl.argmax(1) if greedy else torch.distributions.Categorical(logits=sl).sample()
-        st = torch.where(has_slot, st, torch.zeros_like(st))
-        slot = torch.zeros_like(kind)
-        for k, g in SLOT_GROUP.items():
-            slot = torch.where(kind == k, st - m.spans[g][0], slot)
-        slot = torch.where(has_slot, slot, torch.full_like(slot, -1))
+        st = torch.where(has_slot, st, 0)
+        slot = torch.where(has_slot, st - span_start[kind], -1)
         slot_tok = self.slot_token(kind, slot)
         tl, tok = m.to_logits(h, present, cls, kind, slot_tok)
-        has_to = torch.isin(kind, torch.tensor(HAS_TO, device=x.device)) & tok.any(1)
+        has_to = has_to_t[kind] & tok.any(1)
         tt = tl.argmax(1) if greedy else torch.distributions.Categorical(logits=tl).sample()
-        to = torch.zeros_like(kind)
-        for k in HAS_TO:
-            to = torch.where(kind == k, tt - m.spans[SLOT_GROUP[k]][0], to)
-        to = torch.where(has_to, to, torch.full_like(to, -1))
+        to = torch.where(has_to, tt - span_start[kind], -1)
         lo, hi = self.lo_hi(kind, x, slot)
         cand = self.is_candidate(kind, slot) & has_slot
         has_cards = (hi > 0) & ~cand
@@ -965,15 +984,15 @@ class Parts:
         has_cards = has_cards & here.any(1)
         cards = sample_cards(torch, cl, here, lo, hi, greedy) & has_cards[:, None]
         cards = torch.where(cand[:, None], self.candidate_cards(x, kind, slot), cards)
-        # The log-probability of exactly this move (the same sums as evaluate()).
         logp = cat_logp(torch, kl, kind)
-        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), torch.zeros_like(logp))
+        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
         to_tok = self.slot_token(kind, to)
-        logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), torch.zeros_like(logp))
+        logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), 0.0)
         if has_cards.any():
             idx = has_cards.nonzero(as_tuple=True)[0]
             logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
-        return kind, slot, to, cards, logp, m.value(cls)
+        v = None if skip_value else m.value(cls)
+        return kind, slot, to, cards, logp, v
 
 
 # ---------------------------------------------------------------------------------------------- saving
@@ -2053,138 +2072,23 @@ def explain(a) -> dict:
     return out
 
 
-def gae(xp, r, vals, last_v, done, gamma, lam: float):
-    """Each head's GAE (numpy or torch, `xp`): r and vals (T, N, H), last_v (N, H) the value where the runs are now,
-    done and gamma (T, N) each transition's end and its own discount (--gamma-blind on one that ends a blind, else
-    1). A_t = delta_t + g_t * lam * (1 - d_t) * A_{t+1}, delta_t = r_t + g_t * (1 - d_t) * V_{t+1} - V_t; so A + V
-    is the lambda-return (`scripts/preflight.py` checks it against the definition)."""
-    T = r.shape[0]
-    adv = xp.zeros_like(r)
-    g = xp.zeros_like(last_v)
-    for t in range(T - 1, -1, -1):
-        nv = last_v if t == T - 1 else vals[t + 1]
-        nonterm = (1.0 - done[t])[:, None]
-        gm = gamma[t][:, None]
-        delta = r[t] + gm * nv * nonterm - vals[t]
-        g = delta + gm * lam * nonterm * g
-        adv[t] = g
-    return adv
+# Zero-sync PPO gradient accumulation, GAE, and schedules live in `balatro_meta.ppo_step` (strictly typed).
+OUTLIER_KINDS = SCHEMA.OUTLIER_KINDS
+gae = ppo_mod.gae
+outlier_masks = ppo_mod.outlier_masks
+scheduled_snapshot_prob = ppo_mod.scheduled_snapshot_prob
+scheduled_lr = ppo_mod.scheduled_lr
+scheduled_ent_coef = ppo_mod.scheduled_ent_coef
+parse_stakes = ppo_mod.parse_stakes
 
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
               warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0,
               critic=None) -> dict:
-    """Adds PPO's loss gradients on minibatch `mb` (indices into `batch`) to the network's, worked out `micro`
-    positions at a time so a big minibatch fits in the GPU's memory: the same gradients as the whole minibatch at
-    once. Returns the minibatch's mean policy, value and entropy losses, clipped share and approximate KL divergence
-    from the policy that played (before this step). (Past the GPU's memory, Windows spills into the PC's RAM and
-    training crawls rather than failing.)"""
-    fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
-    fsh = rest[0] if len(rest) >= 1 else None
-    fstage = rest[1] if len(rest) >= 2 else None
-    out = dict.fromkeys(("policy", "value", "entropy", "clip", "kl", "kl_brake", "entropy_shop", "entropy_round",
-                         "outliers_shop", "outliers_round") + OUTLIER_KINDS, 0.0)
-    n = len(mb)
-    for c in range(0, n, micro):
-        sub = mb[c:c + micro]
-        w = len(sub) / n
-        if critic is not None and warm:
-            # Warmup with disjoint critic: train only the separate critic backbone + stage head (2x faster, zero actor drift).
-            with autocast(torch, device):
-                _, _, c_cls = critic.encode(fx[sub].float())
-                v = critic.value(c_cls)
-            vl = ((v - fret[sub]) ** 2).sum(-1).mean()
-            loss = value_coef * vl
-            if fstage is not None and stage_coef > 0.0 and getattr(critic, "has_stage_head", False):
-                st_t = fstage[sub].long()
-                valid_st = st_t >= 0
-                if valid_st.any():
-                    st_l = torch.nn.functional.cross_entropy(critic.stage_logits(c_cls[valid_st]), st_t[valid_st])
-                    loss = loss + stage_coef * st_l
-            (loss * w).backward()
-            out["value"] += float(vl.detach()) * w
-            continue
-        with autocast(torch, device):
-            lp, ent, v_actor = pp.evaluate(fx[sub].float(), fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
-            if critic is not None:
-                _, _, c_cls = critic.encode(fx[sub].float())
-                v = critic.value(c_cls)
-            else:
-                c_cls = pp.last_cls
-                v = v_actor
-        log_ratio = (lp - flp[sub]).clamp(-20.0, 20.0)
-        ratio = torch.exp(log_ratio)
-        adv = fadv[sub]
-        surr = torch.min(ratio * adv, ratio.clamp(1 - clip, 1 + clip) * adv)
-        if dual_clip > 0:
-            # Dual clip (B, lab #38): for a negative advantage the clipped objective doesn't clip, so one sampled
-            # move whose probability rose x150 carries a huge r*A and dominates the minibatch's gradient. Bounded
-            # at dual_clip * A (no gradient beyond), as in dual-clip PPO.
-            surr = torch.where(adv < 0, torch.max(surr, dual_clip * adv), surr)
-        pg = -surr.mean()
-        vl = ((v - fret[sub]) ** 2).sum(-1).mean()
-        el = ent.mean()
-        if fsh is not None:
-            # Entropy by phase (S, lab #38): shops and packs, and rounds.
-            sh = fsh[sub]
-            if sh.any():
-                out["entropy_shop"] += float(ent[sh].mean().detach()) * w
-            if (~sh).any():
-                out["entropy_round"] += float(ent[~sh].mean().detach()) * w
-        # More entropy on shop and pack decisions than in rounds (lab #38: --shop-ent-mult).
-        # Never reward entropy on FREE reorder actions (MoveCard/MoveJoker): their high-cardinality slot+to heads
-        # can otherwise yield ~3.5-4.0 nats/step at gamma=1.0 and dominate the policy gradient once beta drops.
-        ew = ent if fsh is None else ent * torch.where(fsh[sub], shop_ent_mult, 1.0)
-        is_free = torch.isin(fk[sub], torch.tensor(FREE, device=device))
-        ew = torch.where(is_free, torch.zeros_like(ew), ew)
-        loss = value_coef * vl if warm else pg + value_coef * vl - ent_coef * ew.mean()
-        st_owner = critic if critic is not None else pp.m
-        if fstage is not None and stage_coef > 0.0 and getattr(st_owner, "has_stage_head", False):
-            st_t = fstage[sub].long()
-            valid_st = st_t >= 0
-            if valid_st.any():
-                cls_st = c_cls[valid_st]
-                if critic is None and pp.value_detached:
-                    cls_st = cls_st.detach()
-                st_l = torch.nn.functional.cross_entropy(st_owner.stage_logits(cls_st), st_t[valid_st])
-                loss = loss + stage_coef * st_l
-        (loss * w).backward()
-        out["policy"] += float(pg.detach()) * w
-        out["value"] += float(vl.detach()) * w
-        out["entropy"] += float(el.detach()) * w
-        out["clip"] += float(((ratio - 1).abs() > clip).float().mean().detach()) * w
-        # (ratio - 1) - log(ratio): never below zero, so a big move towards the moves it already made shows too.
-        out["kl"] += float(((ratio - 1) - log_ratio).mean().detach()) * w
-        # The brake's reading (B, lab #38): the same with each sample's log-ratio held to +-1, so one outlier adds
-        # at most about 2e-4 to a 4,096 minibatch instead of tripping the brake by itself.
-        lr1 = log_ratio.detach().clamp(-1.0, 1.0)
-        out["kl_brake"] += float(((torch.exp(lr1) - 1) - lr1).mean()) * w
-        far = log_ratio.detach().abs() > 2.0  # outliers: a move's probability moved more than e^2 = 7.4 times
-        if fsh is not None:
-            out["outliers_shop"] += float((far & fsh[sub]).sum())
-            out["outliers_round"] += float((far & ~fsh[sub]).sum())
-        else:
-            out["outliers_round"] += float(far.sum())
-        # By move kind (S and B, lab #38: smoke-2 and smoke-4 broke on round moves; which ones?).
-        k, sl = fk[sub], fs[sub]
-        for name, m in outlier_masks(k, sl):
-            out[name] += float((far & m).sum())
-    return out
-
-
-OUTLIER_KINDS = ("outliers_play_candidate", "outliers_play_free", "outliers_discard_candidate",
-                 "outliers_discard_free", "outliers_other")
-
-
-def outlier_masks(k, sl):
-    """The moves split by kind for the outlier counts: a play by candidate or free pick, a discard likewise, the
-    rest (shop, packs, consumables, reorders)."""
-    play_c = (k == PLAY) & (sl >= 0) & (sl < FREE_SLOT)
-    play_f = (k == PLAY) & ~play_c
-    disc_c = (k == DISCARD) & (sl >= 0) & (sl < D_FREE)
-    disc_f = (k == DISCARD) & ~disc_c
-    other = ~(play_c | play_f | disc_c | disc_f)
-    return zip(OUTLIER_KINDS, (play_c, play_f, disc_c, disc_f, other))
+    return ppo_mod.ppo_grads(
+        torch, pp, batch, mb, micro, device, clip, value_coef, ent_coef,
+        warm, shop_ent_mult, dual_clip, stage_coef, critic=critic, autocast_fn=autocast,
+    )
 
 
 def free_pick_shares(k, sl) -> dict:
@@ -2204,52 +2108,6 @@ def rate_share_stop(history: list, window: int, line: float) -> float | None:
         return None
     m = sum(history[-window:]) / window
     return m if m < line else None
-
-
-def scheduled_snapshot_prob(start: float, end: float | None, update: int, total_updates: int | None) -> float:
-    """Linear curriculum annealing for Ante 3-7 snapshot restarts.
-
-    Returns `start` when annealing is off (`end is None` or `total_updates` unset/<=1); otherwise interpolates
-    linearly from `start` at update 0 to `end` at `total_updates - 1`, clamped to [0, 1]."""
-    if start <= 0.0 and (end is None or end <= 0.0):
-        return 0.0
-    s = max(0.0, min(1.0, float(start)))
-    if end is None or total_updates is None or total_updates <= 1:
-        return s
-    e = max(0.0, min(1.0, float(end)))
-    frac = max(0.0, min(1.0, float(update) / float(total_updates - 1)))
-    return s + (e - s) * frac
-
-
-def scheduled_lr(lr_start: float, lr_end: float | None, update: int, total_updates: int | None) -> float:
-    """Half-cosine LR annealing from `lr_start` to `lr_end` across `[0, total_updates - 1]`.
-
-    Returns `lr_start` when `lr_end is None` or `total_updates` is unset/<=1."""
-    if lr_end is None or total_updates is None or total_updates <= 1:
-        return float(lr_start)
-    frac = max(0.0, min(1.0, float(update) / float(total_updates - 1)))
-    return float(lr_end) + 0.5 * (float(lr_start) - float(lr_end)) * (1.0 + math.cos(math.pi * frac))
-
-
-def scheduled_ent_coef(ent_start: float, ent_end: float | None, update: int, total_updates: int | None) -> float:
-    """Linear entropy-bonus annealing from `ent_start` to `ent_end` across `[0, total_updates - 1]`.
-
-    Returns `ent_start` when `ent_end is None` or `total_updates` is unset/<=1."""
-    if ent_end is None or total_updates is None or total_updates <= 1:
-        return float(ent_start)
-    frac = max(0.0, min(1.0, float(update) / float(total_updates - 1)))
-    return max(0.0, float(ent_start) + (float(ent_end) - float(ent_start)) * frac)
-
-
-def parse_stakes(stake: int = 1, stakes_spec: str | None = None) -> list[int]:
-    """Parse `--stake` / `--stakes` into a validated non-empty list of stake numbers in 1..=8."""
-    if stakes_spec:
-        vals = [int(p.strip()) for p in str(stakes_spec).split(",") if p.strip()]
-    else:
-        vals = [int(stake)]
-    if not vals or any(s < 1 or s > 8 for s in vals):
-        raise ValueError(f"stakes must be integers in 1..8, got {vals!r}")
-    return vals
 
 
 def cap_gpu_memory(torch, device, fraction: float) -> int:
@@ -2582,12 +2440,14 @@ def ppo(a) -> dict:
             legal_np = guard.mask(env.legal_kinds())
             legal = torch.from_numpy(legal_np).to(device)
             with torch.no_grad(), autocast(torch, device):
-                kind, slot, to, cards, logp, v = pp.act(x, legal)
+                kind, slot, to, cards, logp, v = pp.act(x, legal, skip_value=(critic is not None))
                 if critic is not None:
                     _, _, c_cls = critic.encode(x)
                     v = critic.value(c_cls)
-            kind_np = kind.cpu().numpy()
-            slot_np, to_np, cards_np = slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy()
+            # Single GPU->CPU sync for (kind, slot, to) instead of 3 separate syncs!
+            kst = torch.stack((kind, slot, to), 1).cpu().numpy()
+            kind_np, slot_np, to_np = kst[:, 0], kst[:, 1], kst[:, 2]
+            cards_np = cards.cpu().numpy()
             args = to_moves(kind_np, slot_np, to_np, cards_np)
             was_snap = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
             _, done, won, refused, ante = env.step(kind_np, args)
@@ -2752,9 +2612,7 @@ def ppo(a) -> dict:
         by_kind = dict.fromkeys(OUTLIER_KINDS, 0)
         breaches_clamped = 0
         first_kl_full = None
-        if not warm and (state["updates"] + 1) % 10 == 0:
-            # Every 10th update, act = learn on the whole batch (B, lab #38): the KL between the play that acted and
-            # the network before any step, over every position, not one minibatch.
+        if getattr(a, "check_full_kl", False) and not warm and (state["updates"] + 1) % 10 == 0:
             first_kl_full = whole_batch_kl(torch, pp, batch, T * N, a.micro, device)
         for _ in range(a.epochs):
             perm = torch.randperm(T * N, device=device)

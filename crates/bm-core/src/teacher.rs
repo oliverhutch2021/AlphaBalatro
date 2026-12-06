@@ -5368,7 +5368,7 @@ mod tests {
             let mut late = run.clone();
             late.ante = 6;
             let m = teacher_move(&late, 1);
-            assert!(crate::env::apply(&mut late.clone(), m.0, m.1).is_ok());
+            assert!(crate::env::apply(&mut late, m.0, m.1).is_ok());
             assert_eq!(
                 scales(),
                 Scales::all(0.5),
@@ -5389,7 +5389,7 @@ mod tests {
             let mut r = run.clone();
             r.ante = 3;
             let m = teacher_move(&r, 1);
-            assert!(crate::env::apply(&mut r.clone(), m.0, m.1).is_ok());
+            assert!(crate::env::apply(&mut r, m.0, m.1).is_ok());
         });
         assert_eq!(scales(), usual);
     }
@@ -5441,7 +5441,7 @@ mod tests {
             assert_eq!(scales(), Scales::USUAL, "restored");
         });
         // The real thing: a legal move in a boss round with the option on, and nothing left scaled after it.
-        let mut run = boss.clone();
+        let mut run = boss;
         for _ in 0..8 {
             run.add_card_to_hand(crate::card::Suit::Hearts, crate::card::Rank::Ten);
         }

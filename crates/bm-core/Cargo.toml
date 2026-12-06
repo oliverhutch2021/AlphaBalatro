@@ -8,3 +8,6 @@ publish.workspace = true
 
 [dependencies]
 bm-rng = { path = "../bm-rng" }
+
+[lints]
+workspace = true
