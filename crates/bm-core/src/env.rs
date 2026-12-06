@@ -715,6 +715,76 @@ impl Env {
                 }
             }
         }
+        if self.auto && matches!(k, MoveKind::UseConsumable | MoveKind::PackChoose) {
+            let idx = (arg & 0xff) as usize;
+            let mask = arg >> 8;
+            let is_death = match k {
+                MoveKind::UseConsumable => self
+                    .run
+                    .consumables
+                    .get(idx)
+                    .is_some_and(|c| c.kind == crate::content::ConsumableKind::Death),
+                MoveKind::PackChoose => self
+                    .run
+                    .pack
+                    .as_ref()
+                    .and_then(|p| p.cards.get(idx))
+                    .is_some_and(|pc| {
+                        matches!(
+                            pc,
+                            crate::packs::PackCard::Consumable(c)
+                                if c.kind == crate::content::ConsumableKind::Death
+                        )
+                    }),
+                _ => false,
+            };
+            let n = self.run.hand.len();
+            if is_death && mask.count_ones() == 2 && (n >= 64 || (mask >> n) == 0) {
+                let left = mask.trailing_zeros() as usize;
+                let right = (mask & !(1u64 << left)).trailing_zeros() as usize;
+                let left_id = self.run.hand[left];
+                let right_id = self.run.hand[right];
+                if !self.run.card(left_id).face_down && !self.run.card(right_id).face_down {
+                    let v_left = crate::value::card_value(&self.run, left_id);
+                    let v_right = crate::value::card_value(&self.run, right_id);
+                    if v_left > v_right + 1e-6 {
+                        let usable = match k {
+                            MoveKind::UseConsumable => self.run.consumables.get(idx).is_some_and(|c| {
+                                self.run.can_use_consumable(
+                                    c,
+                                    &[left_id, right_id],
+                                    crate::consumables::UseFrom::Slots,
+                                )
+                            }),
+                            MoveKind::PackChoose => self
+                                .run
+                                .pack
+                                .as_ref()
+                                .and_then(|p| p.cards.get(idx))
+                                .is_some_and(|pc| match pc {
+                                    crate::packs::PackCard::Consumable(c) => self.run.can_use_consumable(
+                                        c,
+                                        &[left_id, right_id],
+                                        crate::consumables::UseFrom::Pack,
+                                    ),
+                                    _ => false,
+                                }),
+                            _ => false,
+                        };
+                        if usable {
+                            let marg = (left | (right << 8)) as u64;
+                            let mpending = Tally::before(&self.run, MoveKind::MoveCard, marg);
+                            if apply(&mut self.run, MoveKind::MoveCard, marg).is_ok() {
+                                self.tally.after(&self.run, mpending, false);
+                                self.log.push((MoveKind::MoveCard as i64, marg));
+                                let new_mask = (1u64 << (right - 1)) | (1u64 << right);
+                                arg = (idx as u64) | (new_mask << 8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.measure_order && k == MoveKind::Play && in_round && self.run.jokers.len() >= 2 {
             let (used, best) =
                 crate::teacher::order_gap(&self.run, arg, self.log.len() as u64 ^ 0x0A11);
@@ -846,12 +916,15 @@ pub fn observe_run(run: &Run, high: i32, discards: bool, out: &mut Vec<f32>) {
     let start = out.len();
     out.resize(start + LEARNER_FEATURES, 0.0);
     out[start] = (high - position(run)).max(0) as f32 / 3.0;
-    let cap = crate::learner::fast_capacity(run, salt, crate::learner::DEALS);
+    let (cap, shop_prev) =
+        crate::learner::fast_capacity_with_previews(run, salt, crate::learner::DEALS, true);
     crate::learner::write_capacity(
         &mut out[start + 1..start + 1 + crate::learner::CAPACITY_COLUMNS],
         cap.as_ref(),
     );
-    // Unused tail of LEARNER_FEATURES: boss-reroll availability + stake rules in force (Red..Gold, 0 on White).
+    let sp_start = start + 1 + crate::learner::CAPACITY_COLUMNS;
+    out[sp_start..sp_start + crate::learner::SHOP_PREVIEW_COLUMNS].copy_from_slice(&shop_prev);
+    // Tail of LEARNER_FEATURES: boss-reroll availability + stake rules in force (Red..Gold, 0 on White).
     out[start + LEARNER_CAN_REROLL_BOSS] = f32::from(run.can_reroll_boss());
     for (k, rule) in (2..=8u8).enumerate() {
         out[start + LEARNER_STAKE_START + k] = f32::from(run.cfg.stake >= rule);
@@ -1460,5 +1533,76 @@ mod learner_tests {
             (replay.round_chips - e.run.round_chips).abs() < 1e-9,
             "Replayed MoveCard + Play log must match Env score bit-for-bit"
         );
+    }
+
+    #[test]
+    fn auto_env_reorients_reverse_death_and_log_replays_bit_exact() {
+        use crate::card::{Edition, Enhancement, Rank, Seal, Suit};
+        use crate::content::ConsumableKind;
+
+        let mut e = Env::new(93, 1);
+        e.auto = true;
+        e.start("DEATHENV1");
+        e.step(MoveKind::SelectBlind as i64, 0);
+        assert_eq!(e.run.phase, Phase::Round);
+        // Put a Steel Red-Seal Polychrome King at slot 0 (left) and a plain 2 of Clubs at slot 3 (right).
+        let left_id = e.run.hand[0];
+        let right_id = e.run.hand[3];
+        {
+            let c = e.run.card_mut(left_id);
+            c.rank = Rank::King;
+            c.suit = Suit::Hearts;
+            c.enhancement = Enhancement::Steel;
+            c.edition = Edition::Polychrome;
+            c.seal = Seal::Red;
+        }
+        {
+            let c = e.run.card_mut(right_id);
+            c.rank = Rank::Two;
+            c.suit = Suit::Clubs;
+            c.enhancement = Enhancement::None;
+            c.edition = Edition::None;
+            c.seal = Seal::None;
+        }
+        e.run.give_consumable(ConsumableKind::Death);
+        let baseline = e.run.clone();
+        let log_before = e.log.len();
+        // Select both slots (0 and 3): without auto-orientation, Death would destroy the King!
+        let mask = (1u64 << 0) | (1u64 << 3);
+        let info = e.step(MoveKind::UseConsumable as i64, mask << 8);
+        assert!(!info.refused);
+        // Both cards must now be Steel Red-Seal Polychrome Kings!
+        let n_kings = e
+            .run
+            .hand
+            .iter()
+            .filter(|&&id| {
+                let c = e.run.card(id);
+                c.rank == Rank::King
+                    && c.enhancement == Enhancement::Steel
+                    && c.edition == Edition::Polychrome
+                    && c.seal == Seal::Red
+            })
+            .count();
+        assert_eq!(
+            n_kings, 2,
+            "Auto-oriented Death must copy the Steel Red-Seal Polychrome King onto the plain 2"
+        );
+        // Replay emitted MoveCard + UseConsumable on baseline and verify bit-exact match.
+        let mut replay = baseline;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(
+            replay.hand.len(),
+            e.run.hand.len(),
+            "Replayed Death log must match Env hand length"
+        );
+        for (&rid, &eid) in replay.hand.iter().zip(e.run.hand.iter()) {
+            let rc = replay.card(rid);
+            let ec = e.run.card(eid);
+            assert_eq!((rc.rank, rc.suit, rc.enhancement, rc.edition, rc.seal),
+                       (ec.rank, ec.suit, ec.enhancement, ec.edition, ec.seal));
+        }
     }
 }

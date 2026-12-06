@@ -19,6 +19,10 @@ pub const ASKS: usize = 6;
 /// The learner block's columns `fast_capacity` fills (after column 0, `env`'s blinds paid ahead): ln capacity /
 /// 20, then for each ask its log margin / 4 (clamped to +-1) and the share of deals that clear it.
 pub const CAPACITY_COLUMNS: usize = 1 + 2 * ASKS;
+/// Offered shop/pack joker slots previewed into the reserved learner columns `14..24` (2 floats each:
+/// `delta_ln_power / 2` clamped to `[-1, 1]`, and `delta_boss_clear` in `[-1, 1]`).
+pub const SHOP_PREVIEW_SLOTS: usize = 5;
+pub const SHOP_PREVIEW_COLUMNS: usize = 2 * SHOP_PREVIEW_SLOTS;
 
 /// A capacity reading: ln of the round's capacity (mean over deals), and against each ask its mean log margin and
 /// the share of deals whose capacity clears it.
@@ -277,15 +281,70 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
 
 /// The build's capacity on `deals` fair deals of its coming round (salt from the screen: `screen_salt`).
 pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
+    fast_capacity_with_previews(run, salt, deals, false).0
+}
+
+/// Like `fast_capacity`, and when `preview_shop` is true in Shop/Pack phase also computes fair-copy "what-if"
+/// joker deltas (`[delta_ln_power / 2, delta_boss_clear]` for offered slots `0..SHOP_PREVIEW_SLOTS`) reusing the
+/// first 2 fair deals already dealt.
+pub fn fast_capacity_with_previews(
+    run: &Run,
+    salt: u64,
+    deals: u64,
+    preview_shop: bool,
+) -> (Option<Capacity>, [f32; SHOP_PREVIEW_COLUMNS]) {
+    let mut previews = [0.0f32; SHOP_PREVIEW_COLUMNS];
     if run.phase == Phase::GameOver || run.won {
-        return None;
+        return (None, previews);
     }
     let asks = asks(run);
     let run_in_round = run.phase == Phase::Round;
+    let offered: Vec<(usize, &crate::jokers::Joker)> = if preview_shop {
+        match run.phase {
+            Phase::Shop => run
+                .shop
+                .as_ref()
+                .map(|s| {
+                    s.row
+                        .iter()
+                        .enumerate()
+                        .take(SHOP_PREVIEW_SLOTS)
+                        .filter_map(|(i, r)| match &r.item {
+                            crate::shop::RowItem::Joker(j) => Some((i, j)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Phase::Pack => run
+                .pack
+                .as_ref()
+                .map(|p| {
+                    p.cards
+                        .iter()
+                        .enumerate()
+                        .take(SHOP_PREVIEW_SLOTS)
+                        .filter_map(|(i, c)| match c {
+                            crate::packs::PackCard::Joker(j) => Some((i, j)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
     let mut lns = Vec::with_capacity(deals as usize);
     let mut boss_lns = Vec::with_capacity(deals as usize);
+    let mut saved_deals: Vec<(Run, f64, f64)> = Vec::new();
     for k in 0..deals {
-        let mut c = next_round_fair(run, salt.wrapping_add(k.wrapping_mul(0x9E37_79B9)))?;
+        let Some(mut c) = next_round_fair(run, salt.wrapping_add(k.wrapping_mul(0x9E37_79B9)))
+        else {
+            return (None, previews);
+        };
         while let Some(m) = crate::teacher::reorder(&c) {
             if crate::env::apply(&mut c, m.0, m.1).is_err() {
                 break;
@@ -295,11 +354,14 @@ pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
         let hands = c.hands_left.max(1) as f64;
         let ln_k = (best.max(1.0) * hands).ln();
         let boss_ln_k = boss_deal_ln(&c, run_in_round, run.boss, k as usize, best, ln_k);
+        if !offered.is_empty() && saved_deals.len() < 2 {
+            saved_deals.push((c, ln_k, boss_ln_k));
+        }
         lns.push(ln_k);
         boss_lns.push(boss_ln_k);
     }
     if lns.is_empty() {
-        return None;
+        return (None, previews);
     }
     let n = lns.len() as f64;
     let ln = lns.iter().sum::<f64>() / n;
@@ -311,7 +373,83 @@ pub fn fast_capacity(run: &Run, salt: u64, deals: u64) -> Option<Capacity> {
         margin[i] = sample.iter().map(|x| x - l).sum::<f64>() / n;
         clear[i] = sample.iter().filter(|&&x| x >= l).count() as f64 / n;
     }
-    Some(Capacity { ln, margin, clear })
+
+    if !offered.is_empty() && !saved_deals.is_empty() {
+        let boss_ask_ln = asks[1].max(1.0).ln();
+        let showman = run.has_joker(crate::joker_data::JokerKind::Showman);
+        let slots_full = (run.jokers.len() as i32) >= run.joker_slots;
+        let non_eternal: Vec<usize> = run
+            .jokers
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| !j.eternal)
+            .map(|(idx, _)| idx)
+            .collect();
+        // If slots are full, find the single non-eternal joker whose removal hurts deal 0 the least.
+        let weakest_drop: Option<usize> = if slots_full && !non_eternal.is_empty() {
+            let base0 = &saved_deals[0].0;
+            non_eternal
+                .iter()
+                .copied()
+                .max_by(|&a, &b| {
+                    let score_without = |rm: usize| {
+                        let mut t = base0.clone();
+                        if rm < t.jokers.len() {
+                            t.jokers.remove(rm);
+                        }
+                        learner_quick_best(&t)
+                    };
+                    score_without(a).total_cmp(&score_without(b))
+                })
+        } else {
+            None
+        };
+
+        let m_deals = saved_deals.len() as f64;
+        for (slot_i, joker) in offered {
+            if !showman && run.jokers.iter().any(|own| own.kind == joker.kind) {
+                continue;
+            }
+            let is_neg = joker.edition == crate::card::Edition::Negative;
+            if slots_full && !is_neg && weakest_drop.is_none() {
+                continue;
+            }
+            let mut sum_dln = 0.0f64;
+            let mut sum_dbclear = 0.0f64;
+            for (di, (base_c, base_ln, base_bln)) in saved_deals.iter().enumerate() {
+                let mut t = base_c.clone();
+                if slots_full && !is_neg {
+                    if let Some(rm) = weakest_drop {
+                        if rm < t.jokers.len() {
+                            t.jokers[rm] = joker.clone();
+                        } else {
+                            t.jokers.push(joker.clone());
+                        }
+                    }
+                } else {
+                    t.jokers.push(joker.clone());
+                }
+                t.refresh_frame_values();
+                while let Some(mv) = crate::teacher::reorder(&t) {
+                    if crate::env::apply(&mut t, mv.0, mv.1).is_err() {
+                        break;
+                    }
+                }
+                let best = learner_quick_best(&t);
+                let hands = t.hands_left.max(1) as f64;
+                let new_ln = (best.max(1.0) * hands).ln();
+                let new_bln = boss_deal_ln(&t, false, run.boss, di, best, new_ln);
+                sum_dln += new_ln - base_ln;
+                let c0 = f64::from(*base_bln >= boss_ask_ln);
+                let c1 = f64::from(new_bln >= boss_ask_ln);
+                sum_dbclear += c1 - c0;
+            }
+            previews[2 * slot_i] = ((sum_dln / m_deals) / 2.0).clamp(-1.0, 1.0) as f32;
+            previews[2 * slot_i + 1] = (sum_dbclear / m_deals).clamp(-1.0, 1.0) as f32;
+        }
+    }
+
+    (Some(Capacity { ln, margin, clear }), previews)
 }
 
 /// A fair copy moved on to the start of its coming round (`value::next_round`), or the round it is in.
@@ -393,6 +531,86 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     out.truncate(PLAY_CANDS);
+
+    // Winning-keep candidate: if the top candidate clears the blind right now but plays a held-value card
+    // (Blue Seal, Steel, Gold, or unthrowable Purple Seal), ensure the best blind-clearing play that keeps
+    // those cards in hand is offered in `out`.
+    let needed = fair
+        .blind
+        .as_ref()
+        .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
+    if needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed) {
+        let forced = fair.forced_card();
+        let psychic_now = fair
+            .blind
+            .as_ref()
+            .is_some_and(|b| b.active_boss() == Some(crate::blinds::Boss::Psychic));
+        let room = fair.consumable_room_now();
+        let protect = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                crate::planner::worth_holding(&fair, i)
+                    || (fair.discards_left > 0 && !c.face_down && c.seal == crate::card::Seal::Purple && room)
+            })
+            .fold(0u64, |acc, i| acc | (1u64 << i));
+        if protect != 0 && (out[0].mask & protect) != 0 {
+            let mut best_keep: Option<Candidate> = None;
+            let mut try_mask = |m: u64| {
+                if m == 0
+                    || m.count_ones() > 5
+                    || (m & protect) != 0
+                    || (psychic_now && m.count_ones() != 5)
+                    || forced.is_some_and(|f| (m >> f) & 1 == 0)
+                {
+                    return;
+                }
+                let hs = best_play_order(&fair, m).0;
+                if !hs.not_allowed
+                    && hs.score >= needed
+                    && best_keep.as_ref().is_none_or(|b| hs.score > b.score.score)
+                {
+                    best_keep = Some(Candidate { mask: m, score: hs });
+                }
+            };
+            try_mask(out[0].mask & !protect);
+            for m in crate::planner::shape_candidates(&fair) {
+                try_mask(m);
+            }
+            // Also search shapes formed purely from the non-protected cards (e.g. a 5-card Flush using 5
+            // other Spades instead of the Steel/Blue-Seal King of Spades).
+            let orig_idx: Vec<usize> = (0..fair.hand.len())
+                .filter(|&i| (protect >> i) & 1 == 0)
+                .collect();
+            if !orig_idx.is_empty() && orig_idx.len() < fair.hand.len() {
+                let mut sub = fair.clone();
+                sub.hand = orig_idx.iter().map(|&i| fair.hand[i]).collect();
+                for sm in crate::planner::shape_candidates(&sub) {
+                    let mut m = 0u64;
+                    for (si, &oi) in orig_idx.iter().enumerate() {
+                        if (sm >> si) & 1 == 1 {
+                            m |= 1u64 << oi;
+                        }
+                    }
+                    try_mask(m);
+                }
+            }
+            if let Some(wk) = best_keep {
+                if !out.iter().any(|c| c.mask == wk.mask) {
+                    if out.len() >= PLAY_CANDS {
+                        out[PLAY_CANDS - 1] = wk;
+                    } else {
+                        out.push(wk);
+                    }
+                    out.sort_by(|a, b| {
+                        b.score
+                            .score
+                            .partial_cmp(&a.score.score)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                }
+            }
+        }
+    }
 
     // First-hand single-card utility jokers (DNA clones the single card; Sixth Sense destroys a single 6 for a
     // Spectral). Ensure they are not dropped by raw-score truncation.
@@ -1112,6 +1330,73 @@ mod tests {
         assert!(
             cands[0].score.score >= opt_hs.score - 1e-6,
             "play_candidates must expose the reordered Photochad score"
+        );
+    }
+
+    #[test]
+    fn winning_keep_and_shop_joker_previews_work() {
+        use crate::card::{Edition, Enhancement, Rank, Seal, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::shop::{RowItem, RowSlot, Shop};
+
+        // 1. winning_keep: a hand with a Steel Blue-Seal King + flush of 5 Spades vs a low target where
+        //    playing 4 Spades + keeping the Steel Blue-Seal King clears the blind!
+        let mut run = Run::new(crate::RunConfig::new("WKEEP1"));
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let specs = [
+            (Rank::King, Suit::Spades, Enhancement::Steel, Seal::Blue),
+            (Rank::Ace, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Ace, Suit::Hearts, Enhancement::None, Seal::None),
+            (Rank::Queen, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Jack, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Nine, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Seven, Suit::Spades, Enhancement::None, Seal::None),
+            (Rank::Two, Suit::Clubs, Enhancement::None, Seal::None),
+        ];
+        for (i, &(r, s, enh, seal)) in specs.iter().enumerate() {
+            let c = run.card_mut(run.hand[i]);
+            c.rank = r;
+            c.suit = s;
+            c.enhancement = enh;
+            c.seal = seal;
+            c.edition = Edition::None;
+        }
+        if let Some(b) = run.blind.as_mut() {
+            b.chips = 150.0; // easily cleared without playing the Steel Blue-Seal King (slot 0)
+        }
+        let cands = play_candidates(&run, 9);
+        assert!(
+            cands.iter().any(|c| (c.mask & 1) == 0 && c.score.score >= 150.0),
+            "play_candidates must include a blind-clearing play that keeps the Steel Blue-Seal King in hand"
+        );
+
+        // 2. Shop What-If Joker Preview: Cavendish (x3) must produce a strong positive delta_ln_power (> 0.4)
+        //    vs a zero-scoring utility joker (Chaos the Clown ~ 0.0).
+        let mut shop_run = Run::new(crate::RunConfig::new("SHOPPREV1"));
+        shop_run.phase = Phase::Shop;
+        shop_run.shop = Some(Shop {
+            row: vec![
+                RowSlot {
+                    item: RowItem::Joker(Joker::new(J::Cavendish, 1)),
+                    cost: 4,
+                    couponed: false,
+                },
+                RowSlot {
+                    item: RowItem::Joker(Joker::new(J::ChaosTheClown, 2)),
+                    cost: 4,
+                    couponed: false,
+                },
+            ],
+            vouchers: vec![],
+            boosters: vec![None, None],
+        });
+        let (_, prev) = fast_capacity_with_previews(&shop_run, 21, DEALS, true);
+        assert!(
+            prev[0] > 0.45 && prev[2].abs() < 0.05,
+            "Cavendish (x3) must show strong positive delta_ln ({:.3}) vs Chaos the Clown ({:.3})",
+            prev[0],
+            prev[2]
         );
     }
 }
