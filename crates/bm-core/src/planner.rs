@@ -248,6 +248,15 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
     if n > 0 {
         cands.push(1 << high.1);
     }
+    let card_worth = |i: usize| -> f64 { crate::value::card_value(run, run.hand[i]) };
+    let best_k = |m: u64, k: usize| -> u64 {
+        if m.count_ones() as usize <= k {
+            return m;
+        }
+        let mut idx: Vec<usize> = (0..n).filter(|&i| (m >> i) & 1 == 1).collect();
+        idx.sort_by(|&a, &b| card_worth(b).total_cmp(&card_worth(a)).then_with(|| a.cmp(&b)));
+        idx.into_iter().take(k).fold(0u64, |acc, i| acc | (1u64 << i))
+    };
     let groups: Vec<u64> = (2..=14)
         .rev()
         .map(|r| by_rank[r])
@@ -255,31 +264,35 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
         .collect();
     let five = crate::teacher::on("five-kind");
     for &g in &groups {
-        cands.push(g & mask_first(g, 4));
+        cands.push(best_k(g, 4));
         // Copies (Death, DNA, Cryptid) make five of a rank: a Five of a Kind, or a Flush Five in one suit.
         if five && g.count_ones() >= 5 {
-            cands.push(mask_first(g, 5));
+            cands.push(best_k(g, 5));
             for s in Suit::ALL {
                 let same = by_suit[s as usize].iter().fold(0u64, |m, &i| m | 1 << i) & g;
                 if same.count_ones() >= 5 && same != g {
-                    cands.push(mask_first(same, 5));
+                    cands.push(best_k(same, 5));
                 }
             }
         }
     }
     if groups.len() >= 2 {
-        cands.push(mask_first(groups[0], 2) | mask_first(groups[1], 2));
+        cands.push(best_k(groups[0], 2) | best_k(groups[1], 2));
+        if groups.len() >= 3 {
+            cands.push(best_k(groups[0], 2) | best_k(groups[2], 2));
+            cands.push(best_k(groups[1], 2) | best_k(groups[2], 2));
+        }
     }
     if let Some(&t) = groups.iter().find(|g| g.count_ones() >= 3) {
         if let Some(&p) = groups.iter().find(|&&g| g != t) {
-            cands.push(mask_first(t, 3) | mask_first(p, 2));
+            cands.push(best_k(t, 3) | best_k(p, 2));
             // Flush House when 3-of-a-kind + pair share a suit (respecting Smeared Joker).
             for s in Suit::ALL {
                 let sm = by_suit[s as usize].iter().fold(0u64, |m, &i| m | 1 << i);
                 let ts = sm & t;
                 let ps = sm & p;
                 if ts.count_ones() >= 3 && ps.count_ones() >= 2 {
-                    cands.push(mask_first(ts, 3) | mask_first(ps, 2));
+                    cands.push(best_k(ts, 3) | best_k(ps, 2));
                 }
             }
         }
@@ -288,7 +301,12 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
     for s in Suit::ALL {
         let mut cards = by_suit[s as usize].clone();
         if cards.len() >= flush_need {
-            cards.sort_by_key(|&i| std::cmp::Reverse(hand[i].rank));
+            cards.sort_by(|&a, &b| {
+                card_worth(b)
+                    .total_cmp(&card_worth(a))
+                    .then_with(|| hand[b].rank.cmp(&hand[a].rank))
+                    .then_with(|| a.cmp(&b))
+            });
             let take = cards.len().min(5);
             cands.push(cards.iter().take(take).fold(0, |m, &i| m | 1 << i));
         }
@@ -305,7 +323,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
                     ok = false;
                     break;
                 }
-                mask |= m.isolate_lowest_one(); // one card of the rank
+                mask |= best_k(m, 1); // highest-value card of the rank (Glass/Poly/Seal/suit synergy)
             }
             if ok {
                 cands.push(mask);
@@ -338,7 +356,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
             if chain.len() == straight_need {
                 let mask = chain.iter().fold(0u64, |acc, &r| {
                     let rid = if r == 1 { 14 } else { r as usize };
-                    acc | by_rank[rid].isolate_lowest_one()
+                    acc | best_k(by_rank[rid], 1)
                 });
                 cands.push(mask);
             }
@@ -390,34 +408,24 @@ fn sharp_primers(run: &Run, salt: u64) -> Vec<u64> {
     by_type.into_iter().map(|x| x.2).collect()
 }
 
-/// The first `k` set bits of `mask`.
-fn mask_first(mask: u64, k: u32) -> u64 {
-    let mut out = 0u64;
-    let mut left = mask;
-    for _ in 0..k {
-        if left == 0 {
-            break;
-        }
-        let bit = left.isolate_lowest_one();
-        out |= bit;
-        left &= !bit;
-    }
-    out
-}
-
 /// A card that pays by staying in hand rather than being played (the leak tally's seals, lab #27): a Blue Seal (a
 /// Planet if held at the round's end), Steel (x1.5 while held), Gold (its $3 if held at the end), and a Purple Seal
 /// while no consumable slot is free (thrown, it would make nothing). Never read off a face-down card.
 pub(crate) fn worth_holding(run: &Run, i: usize) -> bool {
     use crate::card::Seal;
+    use crate::joker_data::JokerKind as J;
     let c = run.card(run.hand[i]);
     if c.face_down {
         return false;
     }
     let room = run.consumables.len() < run.consumable_slots.max(0) as usize;
+    let has_active = |k: J| run.jokers.iter().any(|j| j.kind == k && !j.debuffed);
     c.seal == Seal::Blue
         || matches!(c.enhancement, Enhancement::Steel | Enhancement::Gold)
         || (c.seal == Seal::Purple && !room)
+        || (!c.debuffed && c.rank == Rank::Queen && has_active(J::ShootTheMoon))
+        || (!c.debuffed && c.rank == Rank::King && has_active(J::Baron))
+        || (!c.debuffed && c.is_face(run.pareidolia()) && has_active(J::ReservedParking))
 }
 
 /// A card never thrown while anything else can go: one that pays held (`worth_holding`), and any card with a seal,

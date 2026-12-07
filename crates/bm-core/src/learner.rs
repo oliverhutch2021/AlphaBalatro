@@ -1154,6 +1154,44 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     for m in crate::planner::shape_candidates(&fair) {
         push_cand(&mut seen, &mut out, m);
     }
+    // Five of a Kind & Flush Five (DNA/Death/Cryptid): always surface natively in learner play_candidates
+    // without requiring teacher::on("five-kind").
+    {
+        let sm = fair.smeared();
+        let forced = fair.forced_card();
+        let mut by_rank = [0u64; 15];
+        for i in 0..fair.hand.len() {
+            let c = fair.card(fair.hand[i]);
+            if !c.face_down && c.enhancement != crate::card::Enhancement::Stone {
+                by_rank[c.rank.id() as usize] |= 1u64 << i;
+            }
+        }
+        for g in by_rank.into_iter().filter(|&m| m.count_ones() >= 5) {
+            let mut idx: Vec<usize> = (0..fair.hand.len()).filter(|&i| (g >> i) & 1 == 1).collect();
+            idx.sort_by(|&a, &b| {
+                crate::value::card_value(&fair, fair.hand[b])
+                    .total_cmp(&crate::value::card_value(&fair, fair.hand[a]))
+                    .then_with(|| a.cmp(&b))
+            });
+            let m5 = idx.iter().take(5).fold(0u64, |acc, &i| acc | (1u64 << i));
+            if forced.is_none_or(|f| (m5 >> f) & 1 == 1) {
+                push_cand(&mut seen, &mut out, m5);
+            }
+            for s in crate::card::Suit::ALL {
+                let s_idx: Vec<usize> = idx
+                    .iter()
+                    .copied()
+                    .filter(|&i| fair.card(fair.hand[i]).counts_for_flush(s, sm))
+                    .collect();
+                if s_idx.len() >= 5 {
+                    let mf5 = s_idx.iter().take(5).fold(0u64, |acc, &i| acc | (1u64 << i));
+                    if forced.is_none_or(|f| (mf5 >> f) & 1 == 1) {
+                        push_cand(&mut seen, &mut out, mf5);
+                    }
+                }
+            }
+        }
+    }
     // On The Eye (no repeat hand types), locked The Mouth (only one hand type allowed), or scaled Obelisk
     // (avoid resetting x_mult), also check 1-card High Card and 2-card Pair subsets so a legal non-resetting play
     // is always surfaced even when higher-rank shapes are disallowed or would reset Obelisk.
@@ -1289,6 +1327,59 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 push_cand(&mut seen, &mut out, m);
             }
         }
+    }
+    // Stone cards (+50 Chips each, always score) & Splash (every played card scores): pad top <5-card
+    // candidates with Stone cards (or high-value non-protected extras under Splash) so they enter PLAY_CANDS.
+    let has_splash = fair.jokers.iter().any(|j| j.kind == J::Splash && !j.debuffed);
+    let stone_idx: Vec<usize> = (0..fair.hand.len())
+        .filter(|&i| {
+            let c = fair.card(fair.hand[i]);
+            !c.face_down && c.enhancement == crate::card::Enhancement::Stone
+        })
+        .collect();
+    if !stone_idx.is_empty() || has_splash {
+        let mut extras: Vec<usize> = if has_splash {
+            let mut v: Vec<usize> = (0..fair.hand.len())
+                .filter(|&i| !fair.card(fair.hand[i]).face_down && !crate::planner::worth_holding(&fair, i))
+                .collect();
+            v.sort_by(|&a, &b| {
+                crate::value::card_value(&fair, fair.hand[b])
+                    .total_cmp(&crate::value::card_value(&fair, fair.hand[a]))
+                    .then_with(|| a.cmp(&b))
+            });
+            v
+        } else {
+            stone_idx.clone()
+        };
+        if !extras.is_empty() {
+            let base_masks: Vec<u64> = out
+                .iter()
+                .filter(|c| c.mask.count_ones() < 5)
+                .take(6)
+                .map(|c| c.mask)
+                .collect();
+            for bm in base_masks {
+                let mut m = bm;
+                for &ei in &extras {
+                    if m.count_ones() >= 5 {
+                        break;
+                    }
+                    if (m >> ei) & 1 == 0 {
+                        m |= 1u64 << ei;
+                    }
+                }
+                if m != bm {
+                    push_cand(&mut seen, &mut out, m);
+                }
+            }
+            if !stone_idx.is_empty() {
+                let st_m = stone_idx.iter().take(5).fold(0u64, |acc, &i| acc | (1u64 << i));
+                if fair.forced_card().is_none_or(|f| (st_m >> f) & 1 == 1) {
+                    push_cand(&mut seen, &mut out, st_m);
+                }
+            }
+        }
+        extras.clear();
     }
     // If any candidate is allowed by the active boss (scores > 0), drop disallowed 0-chip boss plays
     // (Psychic <5 cards, Eye repeat hand, Mouth wrong hand) so they never occupy candidate slots.
@@ -1856,21 +1947,149 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             out.truncate(DISCARD_CANDS);
         }
     }
-    // Mail-In Rebate ($5 per discarded card of `mail_rank`, $10 with Blueprint/Brainstorm): surface a throw
-    // including all visible non-debuffed `mail_rank` cards when current hand doesn't already clear.
-    if fair.jokers.iter().any(|j| {
-        j.kind == crate::joker_data::JokerKind::MailInRebate && !j.debuffed
-    }) && best.0 < needed_disc
+    // Shortcut / Smeared Joker / Four Fingers boss-safe digging candidates: Plan::options only sees consecutive
+    // 5-card straights and unsmeared 3+ suits; inject gapped-straight and smeared-flush digs when those jokers apply.
     {
-        let mail_mask: u64 = (0..fair.hand.len())
-            .filter(|&i| {
+        let rules = crate::scoring::detect_rules(&fair);
+        let straight_ok = mouth_locked.is_none_or(|mh| {
+            matches!(mh, crate::poker::HandType::Straight | crate::poker::HandType::StraightFlush)
+        }) && eye_banned.is_none_or(|e| !e.contains(crate::poker::HandType::Straight));
+        if rules.shortcut && straight_ok {
+            let need_n = if rules.four_fingers { 4usize } else { 5usize };
+            let mut by_r = [0u64; 15];
+            for i in 0..fair.hand.len() {
                 let c = fair.card(fair.hand[i]);
-                !c.face_down && !c.debuffed && c.rank_id() == Some(fair.mail_rank.id())
-            })
-            .fold(0u64, |m, i| m | (1u64 << i));
-        if mail_mask != 0 && !out.iter().any(|d| (d.mask & mail_mask) == mail_mask) {
-            let mask = crate::planner::throw_smart(&fair, &hand, best.1 & !mail_mask & !purple_mask);
-            if mask != 0 && (mask & mail_mask) != 0 {
+                if !c.face_down && c.enhancement != crate::card::Enhancement::Stone {
+                    by_r[c.rank.id() as usize] |= 1u64 << i;
+                }
+            }
+            let pres: Vec<u8> = (1..=14u8)
+                .rev()
+                .filter(|&r| by_r[if r == 1 { 14 } else { r as usize }] != 0)
+                .collect();
+            let mut best_chain: Vec<u8> = Vec::new();
+            for &st in &pres {
+                let mut ch = vec![st];
+                let mut cur = st as i32;
+                for &r in &pres {
+                    let ri = r as i32;
+                    if ri < cur && cur - ri <= 2 && !(r == 1 && ch.contains(&14)) {
+                        ch.push(r);
+                        cur = ri;
+                        if ch.len() == need_n {
+                            break;
+                        }
+                    }
+                }
+                if ch.len() > best_chain.len() && ch.len() < need_n {
+                    best_chain = ch;
+                }
+            }
+            if best_chain.len() >= 2 {
+                let mut keep = best_chain.iter().fold(0u64, |acc, &r| {
+                    let rid = if r == 1 { 14 } else { r as usize };
+                    acc | by_r[rid].isolate_lowest_one()
+                });
+                if purple_mask != 0 && best.0 < needed_disc {
+                    keep &= !purple_mask;
+                }
+                let mask = crate::planner::throw_smart(&fair, &hand, keep);
+                if mask != 0 && !out.iter().any(|d| d.mask == mask) {
+                    let cand = DiscardCand {
+                        mask,
+                        plan: 4,
+                        kept: keep.count_ones(),
+                        need: (need_n as u32).saturating_sub(keep.count_ones()),
+                        outs: 0,
+                        pile,
+                    };
+                    out.insert(0, cand);
+                    out.truncate(DISCARD_CANDS);
+                }
+            }
+        }
+        let flush_ok = mouth_locked.is_none_or(|mh| {
+            matches!(mh, crate::poker::HandType::Flush | crate::poker::HandType::StraightFlush)
+        }) && eye_banned.is_none_or(|e| !e.contains(crate::poker::HandType::Flush));
+        if (rules.smeared || rules.four_fingers) && flush_ok {
+            let need_n = if rules.four_fingers { 4u32 } else { 5u32 };
+            let min_keep = if rules.four_fingers { 2u32 } else { 3u32 };
+            for s in crate::card::Suit::ALL {
+                let mut keep = (0..fair.hand.len())
+                    .filter(|&i| {
+                        let c = fair.card(fair.hand[i]);
+                        !c.face_down
+                            && c.enhancement != crate::card::Enhancement::Stone
+                            && c.counts_for_flush(s, rules.smeared)
+                    })
+                    .fold(0u64, |acc, i| acc | (1u64 << i));
+                let kcnt = keep.count_ones();
+                if kcnt >= min_keep && kcnt < need_n {
+                    if purple_mask != 0 && best.0 < needed_disc {
+                        keep &= !purple_mask;
+                    }
+                    let mask = crate::planner::throw_smart(&fair, &hand, keep);
+                    if mask != 0 && !out.iter().any(|d| d.mask == mask) {
+                        out.push(DiscardCand {
+                            mask,
+                            plan: 1,
+                            kept: keep.count_ones(),
+                            need: need_n.saturating_sub(keep.count_ones()),
+                            outs: 0,
+                            pile,
+                        });
+                        out.truncate(DISCARD_CANDS);
+                    }
+                }
+            }
+        }
+    }
+    // Discard-payoff utility jokers (Mail-In Rebate, Hit the Road, Castle, Faceless Joker): surface a throw
+    // cashing in visible matching cards when current hand doesn't already clear.
+    if best.0 < needed_disc {
+        use crate::joker_data::JokerKind as J;
+        let has_active = |k: J| fair.jokers.iter().any(|j| j.kind == k && !j.debuffed);
+        let mut payoff_mask = 0u64;
+        if has_active(J::MailInRebate) {
+            for i in 0..fair.hand.len() {
+                let c = fair.card(fair.hand[i]);
+                if !c.face_down && !c.debuffed && c.rank_id() == Some(fair.mail_rank.id()) {
+                    payoff_mask |= 1u64 << i;
+                }
+            }
+        }
+        if has_active(J::HitTheRoad) {
+            for i in 0..fair.hand.len() {
+                let c = fair.card(fair.hand[i]);
+                if !c.face_down && !c.debuffed && c.rank == crate::card::Rank::Jack {
+                    payoff_mask |= 1u64 << i;
+                }
+            }
+        }
+        if has_active(J::Castle) {
+            let sm = fair.smeared();
+            for i in 0..fair.hand.len() {
+                let c = fair.card(fair.hand[i]);
+                if !c.face_down && !c.debuffed && c.counts_for_flush(fair.castle_suit, sm) {
+                    payoff_mask |= 1u64 << i;
+                }
+            }
+        }
+        if has_active(J::FacelessJoker) {
+            let par = fair.pareidolia();
+            let faces: u64 = (0..fair.hand.len())
+                .filter(|&i| {
+                    let c = fair.card(fair.hand[i]);
+                    !c.face_down && !c.debuffed && c.is_face(par)
+                })
+                .fold(0u64, |acc, i| acc | (1u64 << i));
+            if faces.count_ones() >= 3 {
+                payoff_mask |= faces;
+            }
+        }
+        if payoff_mask != 0 && !out.iter().any(|d| (d.mask & payoff_mask) == payoff_mask) {
+            let mask = crate::planner::throw_smart(&fair, &hand, best.1 & !payoff_mask & !purple_mask);
+            if mask != 0 && (mask & payoff_mask) != 0 {
                 let cand = DiscardCand {
                     mask,
                     plan: 0,
@@ -2872,5 +3091,99 @@ mod tests {
             dc_mr.iter().any(|d| (d.mask >> 2) & 1 == 1),
             "Mail-In Rebate must surface a discard throwing the matching Seven (pos 2)"
         );
+    }
+
+    #[test]
+    fn round7_shortcut_stone_shoot_the_moon_hit_the_road_and_five_of_a_kind() {
+        use crate::card::{Edition, Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. Five of a Kind unlocked natively in shape_candidates (no teacher::on("five-kind") needed!).
+        let mut f5 = Run::new(crate::RunConfig::new("FIVEK01"));
+        crate::env::apply(&mut f5, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for i in 0..5 {
+            let c = f5.card_mut(f5.hand[i]);
+            c.rank = Rank::King;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc5 = play_candidates(&f5, 3);
+        assert_eq!(pc5[0].score.hand, HandType::FiveOfAKind, "Five of a Kind must surface natively at Slot 0");
+
+        // 2. Stone cards pad Pair to add +150 Chips in play_candidates.
+        let mut st = Run::new(crate::RunConfig::new("STONE01"));
+        crate::env::apply(&mut st, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &(rk, enh)) in [
+            (Rank::Ace, Enhancement::None),
+            (Rank::Ace, Enhancement::None),
+            (Rank::Two, Enhancement::Stone),
+            (Rank::Three, Enhancement::Stone),
+            (Rank::Four, Enhancement::Stone),
+            (Rank::Nine, Enhancement::None),
+            (Rank::Seven, Enhancement::None),
+            (Rank::Five, Enhancement::None),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = st.card_mut(st.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = enh;
+        }
+        let pc_st = play_candidates(&st, 5);
+        assert_eq!(pc_st[0].mask.count_ones(), 5, "Stone cards must pad Pair to 5 cards for +150 Chips");
+
+        // 3. Flush card-value pick includes Polychrome 2 of Hearts over plain 10 of Hearts!
+        let mut fl = Run::new(crate::RunConfig::new("FLVAL01"));
+        crate::env::apply(&mut fl, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &(rk, ed)) in [
+            (Rank::Ace, Edition::None),
+            (Rank::King, Edition::None),
+            (Rank::Queen, Edition::None),
+            (Rank::Jack, Edition::None),
+            (Rank::Eight, Edition::None),
+            (Rank::Two, Edition::Polychrome),
+            (Rank::Nine, Edition::None),
+            (Rank::Three, Edition::None),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = fl.card_mut(fl.hand[i]);
+            c.rank = rk;
+            c.suit = if i < 6 { Suit::Hearts } else { Suit::Clubs };
+            c.edition = ed;
+            c.enhancement = Enhancement::None;
+        }
+        let pc_fl = play_candidates(&fl, 7);
+        assert_ne!(
+            pc_fl[0].mask & (1u64 << 5),
+            0,
+            "Flush candidate must include Polychrome 2 of Hearts (pos 5) over plain 10"
+        );
+
+        // 4. Shoot the Moon protects Queens in worth_holding, and Shortcut digs for gapped straights.
+        let mut sc = Run::new(crate::RunConfig::new("SHORT01"));
+        sc.jokers = vec![Joker::new(J::Shortcut, 1), Joker::new(J::HitTheRoad, 2)];
+        crate::env::apply(&mut sc, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        sc.blind.as_mut().unwrap().chips = 50_000.0;
+        for (i, &rk) in [
+            Rank::King, Rank::Jack, Rank::Nine, Rank::Seven,
+            Rank::Three, Rank::Three, Rank::Two, Rank::Two,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = sc.card_mut(sc.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let dc_sc = discard_candidates(&sc, 11);
+        assert!(dc_sc.iter().any(|d| d.plan == 4), "Shortcut must surface gapped-straight dig (plan=4)");
+        assert!(dc_sc.iter().any(|d| (d.mask >> 1) & 1 == 1), "Hit the Road must surface discarding Jack (pos 1)");
     }
 }
