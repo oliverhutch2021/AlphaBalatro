@@ -3,13 +3,14 @@
 //! ended. `env::Env` keeps one per run and hands over a `RunEnd` when the run finishes, so the network's
 //! training can show the same breakdown as `examples/baseline.rs` (whose counting this matches).
 
-use crate::blinds::BlindKind;
+use crate::blinds::{BlindKind, BlindSlot};
 use crate::card::{Edition, Enhancement, Seal};
-use crate::content::{ConsumableSet, VoucherKind};
+use crate::content::{ConsumableKind, ConsumableSet, PackKind, VoucherKind, BOOSTERS};
 use crate::env::MoveKind;
 use crate::joker_data::JokerKind;
 use crate::packs::PackCard;
 use crate::shop::RowItem;
+use crate::tags::{TagKind, N_TAGS};
 use crate::{Phase, Run};
 
 /// What ends a run cut short by its player's move limit.
@@ -71,6 +72,33 @@ pub struct Tally {
     pub consumables_used_in_pack: u64,
     /// `(joker.sort_id, rounds_held)` incremented at each CashOut for every currently held joker.
     pub joker_rounds: Vec<(u64, u32)>,
+    /// Detailed consumable, pack, skip-tag, seal, and joker-diagnostic telemetry (zero extra GPU cost).
+    pub consumables_used: Vec<ConsumableKind>,
+    pub consumables_sold_kinds: Vec<ConsumableKind>,
+    /// Indexed by `PackKind`: `[Arcana, Celestial, Standard, Buffoon, Spectral]`.
+    pub packs_opened_by_kind: [u64; 5],
+    pub packs_skipped_no_red_card: [u64; 5],
+    pub packs_skipped_red_card: [u64; 5],
+    /// Indexed by `TagKind::index()`: Small/Big blind tags offered and skipped.
+    pub tags_offered: [u16; N_TAGS],
+    pub tags_skipped: [u16; N_TAGS],
+    /// `[blue_held_clear, blue_played_clear, purple_discarded, purple_played_with_discards,
+    ///   red_played, red_discarded, gold_played, gold_discarded]`.
+    pub seals: [u64; 8],
+    /// `[luchador_sold_on_boss, luchador_died_on_boss, mystic_summit_died_with_discards,
+    ///   obelisk_resets, ride_the_bus_resets, invisible_sold_ready, invisible_died_ready,
+    ///   vagabond_plays_over_4]`.
+    pub joker_diag: [u64; 8],
+}
+
+fn pack_kind_index(k: PackKind) -> usize {
+    match k {
+        PackKind::Arcana => 0,
+        PackKind::Celestial => 1,
+        PackKind::Standard => 2,
+        PackKind::Buffoon => 3,
+        PackKind::Spectral => 4,
+    }
 }
 
 /// A move about to be made, read before it changes the run: the joker or consumable it would take, money and score before.
@@ -79,7 +107,20 @@ pub struct Pending {
     kind: MoveKind,
     joker: Option<(JokerKind, bool, bool, bool)>,
     voucher: Option<VoucherKind>,
-    consumable_used: Option<ConsumableSet>,
+    consumable_used: Option<ConsumableKind>,
+    consumable_sold: Option<ConsumableKind>,
+    pack_kind: Option<PackKind>,
+    has_red_card: bool,
+    tag_kind: Option<TagKind>,
+    luchador_boss_sell: bool,
+    invisible_ready_sell: bool,
+    play_seals: [u8; 4],
+    held_blue_seals: u8,
+    disc_seals: [u8; 3],
+    had_discards_left: bool,
+    obelisk_scaled_before: bool,
+    rtb_scaled_before: bool,
+    vagabond_over4_before: bool,
     in_pack_before: bool,
     money_before: i64,
     chips_before: f64,
@@ -109,13 +150,13 @@ impl Tally {
             _ => None,
         };
         let consumable_used = match kind {
-            MoveKind::UseConsumable => run.consumables.get(idx).map(|c| c.kind.set()),
+            MoveKind::UseConsumable => run.consumables.get(idx).map(|c| c.kind),
             MoveKind::BuyAndUse => {
                 run.shop
                     .as_ref()
                     .and_then(|sh| sh.row.get(idx))
                     .and_then(|slot| match &slot.item {
-                        RowItem::Consumable(c) => Some(c.kind.set()),
+                        RowItem::Consumable(c) => Some(c.kind),
                         _ => None,
                     })
             }
@@ -124,12 +165,94 @@ impl Tally {
                     .as_ref()
                     .and_then(|p| p.cards.get(idx))
                     .and_then(|c| match c {
-                        PackCard::Consumable(c) => Some(c.kind.set()),
+                        PackCard::Consumable(c) => Some(c.kind),
                         _ => None,
                     })
             }
             _ => None,
         };
+        let consumable_sold = (kind == MoveKind::SellConsumable)
+            .then(|| run.consumables.get(idx).map(|c| c.kind))
+            .flatten();
+        let pack_kind = match kind {
+            MoveKind::OpenBooster => run
+                .shop
+                .as_ref()
+                .and_then(|sh| sh.boosters.get(idx))
+                .and_then(|b| b.as_ref())
+                .map(|b| BOOSTERS[b.booster as usize].kind),
+            MoveKind::PackSkip => run.pack.as_ref().map(|p| BOOSTERS[p.booster as usize].kind),
+            _ => None,
+        };
+        let has_red_card = kind == MoveKind::PackSkip && run.has_joker(JokerKind::RedCard);
+        let tag_kind = matches!(kind, MoveKind::SelectBlind | MoveKind::SkipBlind)
+            .then(|| match run.on_deck() {
+                BlindSlot::Small => Some(run.tags_offered[0]),
+                BlindSlot::Big => Some(run.tags_offered[1]),
+                BlindSlot::Boss => None,
+            })
+            .flatten();
+        let luchador_boss_sell = kind == MoveKind::SellJoker
+            && run.jokers.get(idx).is_some_and(|j| j.kind == JokerKind::Luchador)
+            && run
+                .blind
+                .as_ref()
+                .is_some_and(|b| b.boss().is_some() && !b.disabled);
+        let invisible_ready_sell = kind == MoveKind::SellJoker
+            && run
+                .jokers
+                .get(idx)
+                .is_some_and(|j| j.kind == JokerKind::InvisibleJoker && j.counter >= 2);
+        let mut play_seals = [0u8; 4];
+        let mut held_blue_seals = 0u8;
+        let mut disc_seals = [0u8; 3];
+        if kind == MoveKind::Play && run.phase == Phase::Round {
+            for (i, &cid) in run.hand.iter().enumerate() {
+                let s = run.card(cid).seal;
+                if s == Seal::None {
+                    continue;
+                }
+                let played = i < 64 && ((arg >> i) & 1 == 1);
+                if played {
+                    match s {
+                        Seal::Blue => play_seals[0] = play_seals[0].saturating_add(1),
+                        Seal::Purple => play_seals[1] = play_seals[1].saturating_add(1),
+                        Seal::Red => play_seals[2] = play_seals[2].saturating_add(1),
+                        Seal::Gold => play_seals[3] = play_seals[3].saturating_add(1),
+                        Seal::None => {}
+                    }
+                } else if s == Seal::Blue {
+                    held_blue_seals = held_blue_seals.saturating_add(1);
+                }
+            }
+        } else if kind == MoveKind::Discard && run.phase == Phase::Round {
+            for (i, &cid) in run.hand.iter().enumerate() {
+                if i < 64 && ((arg >> i) & 1 == 1) {
+                    match run.card(cid).seal {
+                        Seal::Purple => disc_seals[0] = disc_seals[0].saturating_add(1),
+                        Seal::Red => disc_seals[1] = disc_seals[1].saturating_add(1),
+                        Seal::Gold => disc_seals[2] = disc_seals[2].saturating_add(1),
+                        Seal::Blue | Seal::None => {}
+                    }
+                }
+            }
+        }
+        let obelisk_scaled_before = kind == MoveKind::Play
+            && run
+                .jokers
+                .iter()
+                .any(|j| j.kind == JokerKind::Obelisk && !j.debuffed && j.x_mult > 1.01);
+        let rtb_scaled_before = kind == MoveKind::Play
+            && run
+                .jokers
+                .iter()
+                .any(|j| j.kind == JokerKind::RideTheBus && !j.debuffed && j.mult > 0.5);
+        let vagabond_over4_before = kind == MoveKind::Play
+            && run.money > 4
+            && run
+                .jokers
+                .iter()
+                .any(|j| j.kind == JokerKind::Vagabond && !j.debuffed);
         let voucher = (kind == MoveKind::RedeemVoucher)
             .then(|| {
                 run.shop
@@ -143,6 +266,19 @@ impl Tally {
             joker,
             voucher,
             consumable_used,
+            consumable_sold,
+            pack_kind,
+            has_red_card,
+            tag_kind,
+            luchador_boss_sell,
+            invisible_ready_sell,
+            play_seals,
+            held_blue_seals,
+            disc_seals,
+            had_discards_left: run.discards_left > 0,
+            obelisk_scaled_before,
+            rtb_scaled_before,
+            vagabond_over4_before,
             in_pack_before: run.phase == Phase::Pack,
             money_before: run.money,
             chips_before: run.round_chips,
@@ -162,8 +298,9 @@ impl Tally {
         } else if dm < 0 {
             self.money_spent += (-dm) as u64;
         }
-        if let Some(set) = p.consumable_used {
-            match set {
+        if let Some(ck) = p.consumable_used {
+            self.consumables_used.push(ck);
+            match ck.set() {
                 ConsumableSet::Planet => self.planets_used += 1,
                 ConsumableSet::Tarot => self.tarots_used += 1,
                 ConsumableSet::Spectral => self.spectrals_used += 1,
@@ -184,16 +321,39 @@ impl Tally {
                     }
                 }
             }
-            MoveKind::SellJoker => self.jokers_sold += 1,
-            MoveKind::SellConsumable => self.consumables_sold += 1,
+            MoveKind::SellJoker => {
+                self.jokers_sold += 1;
+                if p.luchador_boss_sell {
+                    self.joker_diag[0] += 1;
+                }
+                if p.invisible_ready_sell {
+                    self.joker_diag[5] += 1;
+                }
+            }
+            MoveKind::SellConsumable => {
+                self.consumables_sold += 1;
+                if let Some(ck) = p.consumable_sold {
+                    self.consumables_sold_kinds.push(ck);
+                }
+            }
             MoveKind::UseConsumable if p.in_pack_before => self.consumables_used_in_pack += 1,
             MoveKind::Reroll => {
                 self.rerolls += 1;
                 self.record_shop_offers(run, false);
             }
-            MoveKind::SkipBlind => self.skips += 1,
+            MoveKind::SkipBlind => {
+                self.skips += 1;
+                if let Some(tk) = p.tag_kind {
+                    let ti = tk.index();
+                    self.tags_offered[ti] = self.tags_offered[ti].saturating_add(1);
+                    self.tags_skipped[ti] = self.tags_skipped[ti].saturating_add(1);
+                }
+            }
             MoveKind::OpenBooster => {
                 self.packs += 1;
+                if let Some(pk) = p.pack_kind {
+                    self.packs_opened_by_kind[pack_kind_index(pk)] += 1;
+                }
                 if let Some(pack) = run.pack.as_ref() {
                     for c in &pack.cards {
                         if let PackCard::Joker(j) = c {
@@ -201,6 +361,16 @@ impl Tally {
                                 self.jokers_offered.push(j.kind);
                             }
                         }
+                    }
+                }
+            }
+            MoveKind::PackSkip => {
+                if let Some(pk) = p.pack_kind {
+                    let pi = pack_kind_index(pk);
+                    if p.has_red_card {
+                        self.packs_skipped_red_card[pi] += 1;
+                    } else {
+                        self.packs_skipped_no_red_card[pi] += 1;
                     }
                 }
             }
@@ -230,11 +400,20 @@ impl Tally {
             }
             MoveKind::SelectBlind => {
                 self.blind_ante = i64::from(run.ante);
+                if let Some(tk) = p.tag_kind {
+                    let ti = tk.index();
+                    self.tags_offered[ti] = self.tags_offered[ti].saturating_add(1);
+                }
                 if let Some(b) = run.blind.as_ref() {
                     if matches!(b.kind, BlindKind::Boss(_)) {
                         self.bosses.push(blind_name(b.kind));
                     }
                 }
+            }
+            MoveKind::Discard => {
+                self.seals[2] += u64::from(p.disc_seals[0]);
+                self.seals[5] += u64::from(p.disc_seals[1]);
+                self.seals[7] += u64::from(p.disc_seals[2]);
             }
             MoveKind::Play => {
                 if let Some(h) = run.last_hand {
@@ -246,6 +425,35 @@ impl Tally {
                     run.round_chips
                 };
                 self.best_hand = self.best_hand.max(scored);
+                let cleared_now = run.phase == Phase::RoundEval || run.won;
+                if cleared_now {
+                    self.seals[0] += u64::from(p.held_blue_seals);
+                    self.seals[1] += u64::from(p.play_seals[0]);
+                }
+                if p.had_discards_left {
+                    self.seals[3] += u64::from(p.play_seals[1]);
+                }
+                self.seals[4] += u64::from(p.play_seals[2]);
+                self.seals[6] += u64::from(p.play_seals[3]);
+                if p.obelisk_scaled_before
+                    && run
+                        .jokers
+                        .iter()
+                        .any(|j| j.kind == JokerKind::Obelisk && !j.debuffed && j.x_mult <= 1.01)
+                {
+                    self.joker_diag[3] += 1;
+                }
+                if p.rtb_scaled_before
+                    && run
+                        .jokers
+                        .iter()
+                        .any(|j| j.kind == JokerKind::RideTheBus && !j.debuffed && j.mult <= 0.5)
+                {
+                    self.joker_diag[4] += 1;
+                }
+                if p.vagabond_over4_before {
+                    self.joker_diag[7] += 1;
+                }
             }
             _ => {}
         }
@@ -307,6 +515,8 @@ pub struct RunEnd {
     /// Total hand level upgrades gained across all 12 hand types (`sum(level - 1)`) and highest hand level.
     pub hand_levels_gained: u64,
     pub max_hand_level: u64,
+    /// Consumables still sitting unused in slots when a run loses.
+    pub unused_consumables: Vec<ConsumableKind>,
     pub tally: Tally,
 }
 
@@ -326,8 +536,41 @@ impl RunEnd {
         RunEnd::with(run, tally, CUT)
     }
 
-    fn with(run: &Run, tally: Tally, lost_to: &'static str) -> RunEnd {
+    fn with(run: &Run, mut tally: Tally, lost_to: &'static str) -> RunEnd {
         let won = run.won && lost_to.is_empty();
+        if !won {
+            if run
+                .blind
+                .as_ref()
+                .is_some_and(|b| b.boss().is_some() && !b.disabled)
+                && run
+                    .jokers
+                    .iter()
+                    .any(|j| j.kind == JokerKind::Luchador && !j.debuffed && !j.eternal)
+            {
+                tally.joker_diag[1] += 1;
+            }
+            if run.discards_left > 0
+                && run
+                    .jokers
+                    .iter()
+                    .any(|j| j.kind == JokerKind::MysticSummit && !j.debuffed)
+            {
+                tally.joker_diag[2] += 1;
+            }
+            if run
+                .jokers
+                .iter()
+                .any(|j| j.kind == JokerKind::InvisibleJoker && !j.debuffed && j.counter >= 2)
+            {
+                tally.joker_diag[6] += 1;
+            }
+        }
+        let unused_consumables: Vec<ConsumableKind> = if won {
+            Vec::new()
+        } else {
+            run.consumables.iter().map(|c| c.kind).collect()
+        };
         let mut enhanced_cards = 0u64;
         let mut edition_cards = 0u64;
         let mut seal_cards = 0u64;
@@ -375,6 +618,7 @@ impl RunEnd {
             seal_cards,
             hand_levels_gained,
             max_hand_level,
+            unused_consumables,
             tally,
         }
     }

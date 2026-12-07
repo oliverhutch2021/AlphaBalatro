@@ -1908,7 +1908,8 @@ pub fn one_joker_bonus(run: &Run, kind: JokerKind, c: &crate::card::Card) -> f64
     let stone = c.enhancement == Enhancement::Stone;
     let face = !stone && (c.rank.is_face() || run.count_jokers(Pareidolia) > 0);
     let wild = c.enhancement == Enhancement::Wild;
-    let suit = |s: Suit| !stone && (c.suit == s || wild);
+    let sm = run.smeared();
+    let suit = |s: Suit| !stone && (c.counts_for_flush(s, sm) || wild);
     let ranked = |want: bool| !stone && want;
     {
         match kind {
@@ -1940,11 +1941,13 @@ pub fn one_joker_bonus(run: &Run, kind: JokerKind, c: &crate::card::Card) -> f64
             SeeingDouble if suit(Suit::Clubs) => 4.0,
             AncientJoker if run.ancient_suit.is_some_and(suit) => 8.0,
             TheIdol if !stone && (c.rank, c.suit) == run.idol => 15.0,
+            HitTheRoad if ranked(r == 11) => 10.0,
             MailInRebate if ranked(c.rank == run.mail_rank) => 4.0,
             Castle if suit(run.castle_suit) => 3.0,
             StoneJoker if stone => 15.0,
             SteelJoker if c.enhancement == Enhancement::Steel => 15.0,
-            Mime if c.enhancement == Enhancement::Steel => 10.0,
+            Mime if c.enhancement == Enhancement::Steel || c.seal == Seal::Blue => 10.0,
+            Mime if c.enhancement == Enhancement::Gold => 8.0,
             GoldenTicket if c.enhancement == Enhancement::Gold => 10.0,
             GlassJoker if c.enhancement == Enhancement::Glass => 10.0,
             LuckyCat if c.enhancement == Enhancement::Lucky => 10.0,

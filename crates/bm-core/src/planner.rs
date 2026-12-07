@@ -249,6 +249,20 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
         cands.push(1 << high.1);
     }
     let card_worth = |i: usize| -> f64 { crate::value::card_value(run, run.hand[i]) };
+    // Also include the highest card_value single non-Stone, non-held-value card (Glass/Polychrome/Red Seal/
+    // Photochad/Gold Seal/Wee 2) so High Card builds don't ignore a Glass King for a plain Ace (while keeping
+    // Baron Kings, Shoot the Moon Queens, Steel, Blue Seal, and Gold cards safely in hand!).
+    let round_fixes = crate::teacher::on("round-fixes");
+    if round_fixes {
+        if let Some(best_single) = (0..n)
+            .filter(|&i| !hand[i].stone && !worth_holding(run, i))
+            .max_by(|&a, &b| card_worth(a).total_cmp(&card_worth(b)).then_with(|| b.cmp(&a)))
+        {
+            if best_single != high.1 {
+                cands.push(1 << best_single);
+            }
+        }
+    }
     let best_k = |m: u64, k: usize| -> u64 {
         if m.count_ones() as usize <= k {
             return m;
@@ -278,7 +292,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
     }
     if groups.len() >= 2 {
         cands.push(best_k(groups[0], 2) | best_k(groups[1], 2));
-        if groups.len() >= 3 {
+        if round_fixes && groups.len() >= 3 {
             cands.push(best_k(groups[0], 2) | best_k(groups[2], 2));
             cands.push(best_k(groups[1], 2) | best_k(groups[2], 2));
         }
@@ -298,6 +312,7 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
         }
     }
     let flush_need = if rules.four_fingers { 4 } else { 5 };
+    let straight_need = if rules.four_fingers { 4usize } else { 5usize };
     for s in Suit::ALL {
         let mut cards = by_suit[s as usize].clone();
         if cards.len() >= flush_need {
@@ -309,9 +324,45 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
             });
             let take = cards.len().min(5);
             cands.push(cards.iter().take(take).fold(0, |m, &i| m | 1 << i));
+            // Also check for a Straight Flush purely inside this suit so an off-suit duplicate rank with higher
+            // card_value never breaks a Straight Flush into a plain Straight.
+            if round_fixes {
+                let mut suit_by_r = [0u64; 15];
+                for &i in &cards {
+                    suit_by_r[hand[i].rank as usize] |= 1u64 << i;
+                }
+                let max_step: i32 = if rules.shortcut { 2 } else { 1 };
+                let s_present: Vec<u8> = (1..=14u8)
+                    .rev()
+                    .filter(|&r| suit_by_r[if r == 1 { 14 } else { r as usize }] != 0)
+                    .collect();
+                for &start in &s_present {
+                    let mut chain: Vec<u8> = vec![start];
+                    let mut cur = start as i32;
+                    for &r in &s_present {
+                        let ri = r as i32;
+                        if ri < cur && cur - ri <= max_step {
+                            if r == 1 && chain.contains(&14) {
+                                continue;
+                            }
+                            chain.push(r);
+                            cur = ri;
+                            if chain.len() == straight_need {
+                                break;
+                            }
+                        }
+                    }
+                    if chain.len() == straight_need {
+                        let sf_m = chain.iter().fold(0u64, |acc, &r| {
+                            let rid = if r == 1 { 14 } else { r as usize };
+                            acc | best_k(suit_by_r[rid], 1)
+                        });
+                        cands.push(sf_m);
+                    }
+                }
+            }
         }
     }
-    let straight_need = if rules.four_fingers { 4usize } else { 5usize };
     if !rules.shortcut && !rules.four_fingers {
         for low in 1..=10u8 {
             let mut mask = 0u64;
@@ -367,14 +418,20 @@ pub(crate) fn shape_candidates(run: &Run) -> Vec<u64> {
             *c |= 1 << f;
         }
     }
-    // The Psychic scores only five-card hands: pad each with the lowest other cards.
+    // The Psychic scores only five-card hands: pad each with the lowest-value non-protected other cards
+    // (preserving Steel, Blue Seal, Gold, Baron Kings, and Shoot the Moon Queens in hand).
     let psychic = run
         .blind
         .as_ref()
         .is_some_and(|b| b.active_boss() == Some(crate::blinds::Boss::Psychic));
     if psychic && n >= 5 {
         let mut low: Vec<usize> = (0..n).collect();
-        low.sort_by_key(|&i| hand[i].rank);
+        low.sort_by(|&a, &b| {
+            worth_holding(run, a)
+                .cmp(&worth_holding(run, b))
+                .then_with(|| card_worth(a).total_cmp(&card_worth(b)))
+                .then_with(|| hand[a].rank.cmp(&hand[b].rank))
+        });
         for c in &mut cands {
             for &i in &low {
                 if c.count_ones() >= 5 {

@@ -255,12 +255,12 @@ pub fn run_auto_premoves(
                 && crate::learner::has_copy_joker(run)
                 && !run.jokers.iter().any(|j| j.face_down)
                 && run.jokers.iter().any(|j| j.kind == J::DNA && !j.debuffed && !j.face_down);
-            // Non-final hand Vagabond play when money <= $4 and consumable room open: 2 free Tarots!
+            // Non-final hand Vagabond play when money <= $4 and >= 2 consumable slots open: 2 free Tarots!
             let copy_vagabond = valid
                 && !copy_dna
                 && run.hands_left >= 2
                 && run.money <= 4
-                && run.consumable_room_now()
+                && run.consumables.len() + 2 <= run.consumable_slots as usize
                 && crate::learner::has_copy_joker(run)
                 && !run.jokers.iter().any(|j| j.face_down)
                 && run.jokers.iter().any(|j| j.kind == J::Vagabond && !j.debuffed && !j.face_down);
@@ -345,8 +345,8 @@ pub fn run_auto_premoves(
                 let target = [
                     (J::Burglar, true),
                     (J::Certificate, true),
-                    (J::Cartomancer, run.consumable_room_now()),
-                    (J::RiffRaff, (run.jokers.len() as i32) < run.joker_slots),
+                    (J::Cartomancer, run.consumables.len() + 2 <= run.consumable_slots as usize),
+                    (J::RiffRaff, (run.jokers.len() as i32) + 3 <= run.joker_slots),
                     (J::MarbleJoker, true),
                 ]
                 .into_iter()
@@ -356,6 +356,23 @@ pub fn run_auto_premoves(
                 });
                 if let Some(tk) = target {
                     try_auto_copy_utility_joker(run, tk, &mut exec);
+                }
+            }
+            // Guarantee Ceremonial Dagger sits rightmost before SelectBlind even if moved left during a prior hand.
+            if !run.jokers.iter().any(|j| j.face_down) {
+                let n = run.jokers.len();
+                for _ in 0..n {
+                    let Some(di) = run
+                        .jokers
+                        .iter()
+                        .take(n.saturating_sub(1))
+                        .position(|j| j.kind == J::CeremonialDagger)
+                    else {
+                        break;
+                    };
+                    if !exec(run, MoveKind::MoveJoker, (di | ((n - 1) << 8)) as u64) {
+                        break;
+                    }
                 }
             }
             action
@@ -1015,6 +1032,8 @@ impl Env {
                 // evaluation's teacher sets its own per-hand order; reordering back after every move made the two
                 // undo each other until the move limit: 88% of its runs.)
                 Some(m)
+            } else if let Some(idx) = crate::learner::smart_luchador_sale(&self.run) {
+                Some((MoveKind::SellJoker, idx as u64))
             } else if let Some(idx) = crate::learner::smart_verdant_sale(&self.run) {
                 Some((MoveKind::SellJoker, idx as u64))
             } else if let Some(idx) = crate::learner::dead_rental_perishable_sale(&self.run) {
@@ -1164,7 +1183,8 @@ impl Env {
         };
         let restore_jokers = self.auto
             && matches!(action, Action::SelectBlind | Action::Discard(_) | Action::Play(_))
-            && crate::learner::has_copy_joker(&self.run);
+            && (crate::learner::has_copy_joker(&self.run)
+                || crate::learner::has_ceremonial_dagger(&self.run));
         let applied = apply(&mut self.run, k, arg).is_ok();
         let mut refused = !applied;
         if self.auto && !refused {
@@ -1276,6 +1296,17 @@ pub fn learner_kinds_full(
                     .iter()
                     .any(|c| crate::learner::can_swap_pack_joker(run, c))
             });
+        }
+        // Skipping a Celestial Pack without Red Card is 100% strictly dominated (a free Planet level has zero downside).
+        if run.phase == Phase::Pack
+            && k[MoveKind::PackChoose as usize]
+            && !run.has_joker(crate::joker_data::JokerKind::RedCard)
+            && run
+                .pack
+                .as_ref()
+                .is_some_and(|p| p.kind() == crate::content::PackKind::Celestial)
+        {
+            k[MoveKind::PackSkip as usize] = false;
         }
     }
     if !skips {

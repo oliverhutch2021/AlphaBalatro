@@ -80,6 +80,54 @@ class StackStat:
         )
 
 
+PACK_KIND_NAMES: tuple[str, ...] = ("Arcana", "Celestial", "Standard", "Buffoon", "Spectral")
+SEAL_STAT_NAMES: tuple[str, ...] = (
+    "blue_held_clear",
+    "blue_played_clear",
+    "purple_discarded",
+    "purple_played_with_discards",
+    "red_played",
+    "red_discarded",
+    "gold_played",
+    "gold_discarded",
+)
+JOKER_DIAG_NAMES: tuple[str, ...] = (
+    "luchador_sold_on_boss",
+    "luchador_died_on_boss",
+    "mystic_summit_died_with_discards",
+    "obelisk_resets",
+    "ride_the_bus_resets",
+    "invisible_sold_ready",
+    "invisible_died_ready",
+    "vagabond_plays_over_4",
+)
+
+
+@dataclass(slots=True)
+class ConsumableStat:
+    used: int = 0
+    used_wins: int = 0
+    sold: int = 0
+    unused_at_loss: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "used": self.used,
+            "used_wins": self.used_wins,
+            "sold": self.sold,
+            "unused_at_loss": self.unused_at_loss,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ConsumableStat:
+        return cls(
+            used=int(d.get("used", 0)),
+            used_wins=int(d.get("used_wins", 0)),
+            sold=int(d.get("sold", 0)),
+            unused_at_loss=int(d.get("unused_at_loss", 0)),
+        )
+
+
 @dataclass(slots=True)
 class TelemetryBook:
     runs: int = 0
@@ -89,6 +137,13 @@ class TelemetryBook:
     jokers: dict[str, OfferStat] = field(default_factory=dict)
     vouchers: dict[str, OfferStat] = field(default_factory=dict)
     stacks: dict[str, StackStat] = field(default_factory=dict)
+    consumables: dict[str, ConsumableStat] = field(default_factory=dict)
+    tags: dict[str, OfferStat] = field(default_factory=dict)
+    packs_opened: list[int] = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    packs_skipped_no_rc: list[int] = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    packs_skipped_rc: list[int] = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    seals: list[int] = field(default_factory=lambda: [0] * 8)
+    joker_diag: list[int] = field(default_factory=lambda: [0] * 8)
 
     @staticmethod
     def _record_offers(
@@ -112,6 +167,60 @@ class TelemetryBook:
             if won:
                 st.bought_wins += 1
 
+    @staticmethod
+    def _record_consumables(
+        table: dict[str, ConsumableStat],
+        used: Any,
+        sold: Any,
+        unused: Any,
+        won: bool,
+    ) -> None:
+        for name in used or ():
+            st = table.get(name)
+            if st is None:
+                st = ConsumableStat()
+                table[name] = st
+            st.used += 1
+            if won:
+                st.used_wins += 1
+        for name in sold or ():
+            st = table.get(name)
+            if st is None:
+                st = ConsumableStat()
+                table[name] = st
+            st.sold += 1
+        for name in unused or ():
+            st = table.get(name)
+            if st is None:
+                st = ConsumableStat()
+                table[name] = st
+            st.unused_at_loss += 1
+
+    @staticmethod
+    def _record_tags(table: dict[str, OfferStat], offered: Any, skipped: Any, won: bool) -> None:
+        for name, n in offered or ():
+            st = table.get(name)
+            if st is None:
+                st = OfferStat()
+                table[name] = st
+            st.offered += int(n)
+        for name, n in skipped or ():
+            st = table.get(name)
+            if st is None:
+                st = OfferStat()
+                table[name] = st
+            st.bought += int(n)
+            if won:
+                st.bought_wins += int(n)
+
+    @staticmethod
+    def _accum_vec(dst: list[int], src: Any) -> None:
+        if not src:
+            return
+        for i, val in enumerate(src):
+            if i < len(dst):
+                dst[i] += int(val)
+
     def add(self, end: dict[str, Any]) -> None:
         won = bool(end.get("won", False))
         self.runs += 1
@@ -120,6 +229,19 @@ class TelemetryBook:
         self.consumables_used_in_pack += int(end.get("consumables_used_in_pack", 0))
         self._record_offers(self.jokers, end.get("jokers_offered"), end.get("bought"), won)
         self._record_offers(self.vouchers, end.get("vouchers_offered"), end.get("vouchers_bought"), won)
+        self._record_consumables(
+            self.consumables,
+            end.get("consumables_used"),
+            end.get("consumables_sold_kinds"),
+            end.get("unused_consumables"),
+            won,
+        )
+        self._record_tags(self.tags, end.get("tags_offered"), end.get("tags_skipped"), won)
+        self._accum_vec(self.packs_opened, end.get("packs_opened_by_kind"))
+        self._accum_vec(self.packs_skipped_no_rc, end.get("packs_skipped_no_red_card"))
+        self._accum_vec(self.packs_skipped_rc, end.get("packs_skipped_red_card"))
+        self._accum_vec(self.seals, end.get("seals"))
+        self._accum_vec(self.joker_diag, end.get("joker_diag"))
         for name, ch, mu, xm, rounds in end.get("held_stacks") or ():
             ss = self.stacks.get(name)
             if ss is None:
@@ -136,6 +258,13 @@ class TelemetryBook:
             "jokers": {k: v.to_dict() for k, v in self.jokers.items()},
             "vouchers": {k: v.to_dict() for k, v in self.vouchers.items()},
             "stacks": {k: v.to_dict() for k, v in self.stacks.items()},
+            "consumables": {k: v.to_dict() for k, v in self.consumables.items()},
+            "tags": {k: v.to_dict() for k, v in self.tags.items()},
+            "packs_opened": list(self.packs_opened),
+            "packs_skipped_no_rc": list(self.packs_skipped_no_rc),
+            "packs_skipped_rc": list(self.packs_skipped_rc),
+            "seals": list(self.seals),
+            "joker_diag": list(self.joker_diag),
         }
 
     @classmethod
@@ -150,6 +279,13 @@ class TelemetryBook:
             jokers={k: OfferStat.from_dict(v) for k, v in (d.get("jokers") or {}).items()},
             vouchers={k: OfferStat.from_dict(v) for k, v in (d.get("vouchers") or {}).items()},
             stacks={k: StackStat.from_dict(v) for k, v in (d.get("stacks") or {}).items()},
+            consumables={k: ConsumableStat.from_dict(v) for k, v in (d.get("consumables") or {}).items()},
+            tags={k: OfferStat.from_dict(v) for k, v in (d.get("tags") or {}).items()},
+            packs_opened=[int(x) for x in d.get("packs_opened", [0] * 5)],
+            packs_skipped_no_rc=[int(x) for x in d.get("packs_skipped_no_rc", [0] * 5)],
+            packs_skipped_rc=[int(x) for x in d.get("packs_skipped_rc", [0] * 5)],
+            seals=[int(x) for x in d.get("seals", [0] * 8)],
+            joker_diag=[int(x) for x in d.get("joker_diag", [0] * 8)],
         )
 
     def summarize(self, min_offered: int = 10) -> dict[str, Any]:
@@ -204,6 +340,35 @@ class TelemetryBook:
                 "win_mean_x_mult": round(ss.win_x_mult_sum / ss.wins, 3) if ss.wins else 0.0,
             }
 
+        consumables_out: dict[str, dict[str, Any]] = {}
+        for name, st in sorted(self.consumables.items(), key=lambda kv: (-(kv[1].used + kv[1].sold), kv[0])):
+            consumables_out[name] = {
+                "used": st.used,
+                "win_rate": round(st.used_wins / max(st.used, 1), 4) if st.used else 0.0,
+                "sold": st.sold,
+                "unused_at_loss": st.unused_at_loss,
+            }
+
+        tags_out: dict[str, dict[str, Any]] = {}
+        for name, st in sorted(self.tags.items(), key=lambda kv: (-kv[1].offered, kv[0])):
+            tags_out[name] = {
+                "offered": st.offered,
+                "skipped": st.bought,
+                "skip_rate": round(st.bought / max(st.offered, 1), 4),
+                "win_rate": round(st.bought_wins / max(st.bought, 1), 4) if st.bought else 0.0,
+            }
+
+        packs_out = {
+            name: {
+                "opened": self.packs_opened[i],
+                "skipped_no_red_card": self.packs_skipped_no_rc[i],
+                "skipped_red_card": self.packs_skipped_rc[i],
+            }
+            for i, name in enumerate(PACK_KIND_NAMES)
+        }
+        seals_out = {name: self.seals[i] for i, name in enumerate(SEAL_STAT_NAMES)}
+        diag_out = {name: self.joker_diag[i] for i, name in enumerate(JOKER_DIAG_NAMES)}
+
         return {
             "runs": self.runs,
             "win_rate": round(self.wins / r, 5),
@@ -212,4 +377,9 @@ class TelemetryBook:
             "jokers": jokers_out,
             "vouchers": vouchers_out,
             "scaling_jokers": scaling_out,
+            "consumables": consumables_out,
+            "packs": packs_out,
+            "tags": tags_out,
+            "seals": seals_out,
+            "joker_diag": diag_out,
         }

@@ -582,9 +582,29 @@ class Parts:
             self._c_need_cons_room = _mask(("c_emperor", "c_high_priestess"))
             self._c_need_joker_room = _mask(("c_judgement", "c_soul", "c_wraith"))
             self._c_need_hand2 = _mask(("c_familiar", "c_grim", "c_incantation", "c_immolate", "c_sigil", "c_ouija"))
+            self._c_seal_spec = _mask(("c_talisman", "c_deja_vu", "c_trance", "c_medium"))
+            suit_map = {
+                "c_world": SCHEMA.CARD_SUIT_START + 0,
+                "c_sun": SCHEMA.CARD_SUIT_START + 1,
+                "c_moon": SCHEMA.CARD_SUIT_START + 2,
+                "c_star": SCHEMA.CARD_SUIT_START + 3,
+            }
+            enh_map = {
+                "c_heirophant": SCHEMA.CARD_ENH_START + 1,
+                "c_empress": SCHEMA.CARD_ENH_START + 2,
+                "c_lovers": SCHEMA.CARD_ENH_START + 3,
+                "c_justice": SCHEMA.CARD_ENH_START + 4,
+                "c_chariot": SCHEMA.CARD_ENH_START + 5,
+                "c_tower": SCHEMA.CARD_ENH_START + 6,
+                "c_devil": SCHEMA.CARD_ENH_START + 7,
+                "c_magician": SCHEMA.CARD_ENH_START + 8,
+            }
+            self._c_suit_col = torch.tensor([suit_map.get(k, -1) for k in ckeys], dtype=torch.long)
+            self._c_enh_col = torch.tensor([enh_map.get(k, -1) for k in ckeys], dtype=torch.long)
         else:
             self._c_need_joker_no_ed = self._c_ankh = self._c_need_cons_room = None
             self._c_need_joker_room = self._c_need_hand2 = None
+            self._c_seal_spec = self._c_suit_col = self._c_enh_col = None
 
     def _sync_tables(self, dev):
         if self._sel_lo is not None and self._sel_lo.device != dev:
@@ -596,6 +616,9 @@ class Parts:
             self._c_need_cons_room = self._c_need_cons_room.to(dev)
             self._c_need_joker_room = self._c_need_joker_room.to(dev)
             self._c_need_hand2 = self._c_need_hand2.to(dev)
+            self._c_seal_spec = self._c_seal_spec.to(dev)
+            self._c_suit_col = self._c_suit_col.to(dev)
+            self._c_enh_col = self._c_enh_col.to(dev)
 
     def _consumable_usable(self, x, c_oh, present_c, from_slots: bool):
         """(B, S) bool mask of consumables usable right now with some legal hand selection, derived purely from x."""
@@ -815,26 +838,56 @@ class Parts:
         return sl.masked_fill(~ok, -1e9), ok
 
     def refine_card_logits(self, x, kind, slot, cl, here):
-        """For Aura, mask out hand cards that already carry an edition (branchless, zero GPU syncs)."""
+        """Branchless, zero-GPU-sync card-target hygiene for Consumables:
+        - Aura: mask out cards that already carry an edition (strictly illegal).
+        - Seal Spectrals (Talisman/Deja Vu/Trance/Medium): avoid overwriting existing Seals.
+        - Suit-changer Tarots (Star/Moon/Sun/World): avoid no-op targets already of that suit (or Stone).
+        - Enhancement Tarots: avoid no-op targets already carrying the exact same enhancement.
+        Always preserves Cerulean Bell's forced card on soft hygiene filters."""
         torch = self.t
-        if self._c_aura < 0 or not self._n_cons:
+        if self._c_aura < 0 or not self._n_cons or self._c_seal_spec is None:
             return cl, here
+        self._sync_tables(x.device)
         B = x.shape[0]
         ar = torch.arange(B, device=x.device)
         cs, cn, cw = self.m.lay["consumables"]
         c_row = x[:, cs:cs + cn * cw].reshape(B, cn, cw)[ar, slot.clamp(0, cn - 1)]
         c_oh = c_row[:, 1:1 + self._n_cons]
-        aura_use = (kind == USE_CONSUMABLE) & (slot >= 0) & (c_row[:, 0] > 0.5) & (c_oh.max(1).values > 0.5) & (c_oh.argmax(1) == self._c_aura)
+        c_valid = (kind == USE_CONSUMABLE) & (slot >= 0) & (c_row[:, 0] > 0.5) & (c_oh.max(1).values > 0.5)
         ps, pn, pw = self.m.lay["pack"]
         jw = self.m.lay["jokers"][2]
         p_row = x[:, ps:ps + pn * pw].reshape(B, pn, pw)[ar, slot.clamp(0, pn - 1)]
         p_oh = p_row[:, 3 + jw:3 + jw + self._n_cons]
-        aura_pack = (kind == PACK_CHOOSE) & (slot >= 0) & (p_row[:, 1] > 0.5) & (p_oh.max(1).values > 0.5) & (p_oh.argmax(1) == self._c_aura)
-        is_aura = aura_use | aura_pack
+        p_valid = (kind == PACK_CHOOSE) & (slot >= 0) & (p_row[:, 1] > 0.5) & (p_oh.max(1).values > 0.5)
+        is_cons = c_valid | p_valid
+        c_id = torch.where(c_valid, c_oh.argmax(1), p_oh.argmax(1))
+
         hs, hn, hw = self.m.lay["hand"]
         hand = x[:, hs:hs + hn * hw].reshape(B, hn, hw)
-        edless = here & (hand[:, :, SCHEMA.CARD_NO_EDITION] > 0.5)
-        new_here = torch.where(is_aura[:, None] & edless.any(1, keepdim=True), edless, here)
+        forced = hand[:, :, SCHEMA.CARD_FORCED] > 0.5
+        new_here = here
+
+        is_aura = is_cons & (c_id == self._c_aura)
+        edless = new_here & (hand[:, :, SCHEMA.CARD_NO_EDITION] > 0.5)
+        new_here = torch.where(is_aura[:, None] & edless.any(1, keepdim=True), edless, new_here)
+
+        is_seal = is_cons & self._c_seal_spec[c_id]
+        sealless = new_here & ((hand[:, :, SCHEMA.CARD_NO_SEAL] > 0.5) | forced)
+        new_here = torch.where(is_seal[:, None] & sealless.any(1, keepdim=True), sealless, new_here)
+
+        suit_col = self._c_suit_col[c_id]
+        is_suit = is_cons & (suit_col >= 0)
+        same_suit = hand.gather(2, suit_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
+        is_stone = hand[:, :, SCHEMA.CARD_ENH_START + 6] > 0.5
+        diff_suit = new_here & (((~same_suit) & (~is_stone)) | forced)
+        new_here = torch.where(is_suit[:, None] & diff_suit.any(1, keepdim=True), diff_suit, new_here)
+
+        enh_col = self._c_enh_col[c_id]
+        is_enh = is_cons & (enh_col >= 0)
+        same_enh = hand.gather(2, enh_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
+        diff_enh = new_here & ((~same_enh) | forced)
+        new_here = torch.where(is_enh[:, None] & diff_enh.any(1, keepdim=True), diff_enh, new_here)
+
         return cl.masked_fill(~new_here, -1e9), new_here
 
     def lo_hi(self, kind, x=None, slot=None):

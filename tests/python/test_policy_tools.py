@@ -482,3 +482,83 @@ def test_telemetry_book_roundtrip_and_scaling_summary():
     holo = rep["scaling_jokers"]["Hologram"]
     assert holo["mean_x_mult"] == pytest.approx(3.5)
     assert holo["x_mult_gain_per_round"] == pytest.approx(0.25)
+
+
+def test_expanded_telemetry_and_card_hygiene_masks():
+    from balatro_meta.telemetry import TelemetryBook
+    torch = pytest.importorskip("torch")
+    e = tp.engine()
+
+    # 1. Expanded native TelemetryBook (consumables, packs, tags, seals, joker_diag)
+    tb = TelemetryBook()
+    tb.add({
+        "won": True,
+        "consumables_used": ["Death", "Mercury"],
+        "consumables_sold_kinds": ["The Tower"],
+        "unused_consumables": [],
+        "packs_opened_by_kind": [2, 1, 0, 1, 0],
+        "packs_skipped_no_red_card": [0, 0, 0, 1, 0],
+        "packs_skipped_red_card": [0, 0, 0, 0, 0],
+        "tags_offered": [("Investment Tag", 1), ("Charm Tag", 1)],
+        "tags_skipped": [("Investment Tag", 1)],
+        "seals": [3, 1, 2, 0, 4, 0, 2, 0],
+        "joker_diag": [1, 0, 0, 0, 0, 1, 0, 0],
+    })
+    tb.add({
+        "won": False,
+        "consumables_used": ["Death"],
+        "consumables_sold_kinds": [],
+        "unused_consumables": ["Justice"],
+        "packs_opened_by_kind": [1, 0, 0, 0, 0],
+        "packs_skipped_no_red_card": [0, 0, 0, 0, 0],
+        "packs_skipped_red_card": [1, 0, 0, 0, 0],
+        "tags_offered": [("Investment Tag", 1)],
+        "tags_skipped": [],
+        "seals": [0, 0, 1, 1, 0, 0, 0, 0],
+        "joker_diag": [0, 0, 1, 2, 0, 0, 0, 3],
+    })
+    rep = TelemetryBook.from_state(tb.state()).summarize(min_offered=1)
+    assert rep["consumables"]["Death"]["used"] == 2
+    assert rep["consumables"]["Death"]["win_rate"] == pytest.approx(0.5)
+    assert rep["consumables"]["Justice"]["unused_at_loss"] == 1
+    assert rep["packs"]["Arcana"]["opened"] == 3
+    assert rep["packs"]["Buffoon"]["skipped_no_red_card"] == 1
+    assert rep["tags"]["Investment Tag"]["skip_rate"] == pytest.approx(0.5)
+    assert rep["tags"]["Investment Tag"]["win_rate"] == pytest.approx(1.0)
+    assert rep["seals"]["blue_held_clear"] == 3
+    assert rep["seals"]["purple_discarded"] == 3
+    assert rep["joker_diag"]["luchador_sold_on_boss"] == 1
+    assert rep["joker_diag"]["obelisk_resets"] == 2
+
+    # 2. Branchless refine_card_logits hygiene: Deja Vu avoids already-sealed card, The Sun avoids Hearts,
+    #    Justice avoids already-Glass card, and act() == evaluate() log-prob parity holds!
+    torch.manual_seed(11)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True, full_actions=True)
+    model.eval()
+    pp = tp.Parts(torch, model)
+    lay = dict(model.lay)
+    gs = lay["global"][0]
+    hs, _, hw = lay["hand"]
+    cs, _, _ = lay["consumables"]
+    ckeys = list(e.CONSUMABLE_KEYS)
+
+    for c_key, bad_col, good_col in (
+        ("c_deja_vu", 33, 32),   # card 0 has Red Seal (33), card 1 has No Seal (32)
+        ("c_sun", 15, 14),       # card 0 is Hearts (15), card 1 is Spades (14)
+        ("c_justice", 22, 18),   # card 0 is Glass (22), card 1 is No Enh (18)
+    ):
+        x = torch.zeros((1, model.n_in), dtype=torch.float32)
+        x[0, gs + 1] = 1.0  # Phase::Round
+        x[0, gs + 14] = 1.0
+        x[0, hs + 0] = 1.0
+        x[0, hs + bad_col] = 1.0
+        x[0, hs + hw + 0] = 1.0
+        x[0, hs + hw + good_col] = 1.0
+        x[0, cs + 0] = 1.0
+        x[0, cs + 1 + ckeys.index(c_key)] = 1.0
+        legal = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+        legal[0, tp.USE_CONSUMABLE] = True
+        k, sl, to, cards, lp_act, _ = pp.act(x, legal, greedy=True)
+        assert bool(cards[0, 1].item()) and not bool(cards[0, 0].item()), f"{c_key} must target card 1"
+        lp_ev, _, _ = pp.evaluate(x, legal, k, sl, to, cards)
+        assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5

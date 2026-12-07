@@ -1251,6 +1251,43 @@ fn end_dict<'py>(py: Python<'py>, end: &RunEnd) -> PyResult<Bound<'py, PyDict>> 
     )?;
     d.set_item("consumables_sold", t.consumables_sold)?;
     d.set_item("consumables_used_in_pack", t.consumables_used_in_pack)?;
+    d.set_item(
+        "consumables_used",
+        t.consumables_used.iter().map(|c| c.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "consumables_sold_kinds",
+        t.consumables_sold_kinds.iter().map(|c| c.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "unused_consumables",
+        end.unused_consumables.iter().map(|c| c.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item("packs_opened_by_kind", t.packs_opened_by_kind.to_vec())?;
+    d.set_item("packs_skipped_no_red_card", t.packs_skipped_no_red_card.to_vec())?;
+    d.set_item("packs_skipped_red_card", t.packs_skipped_red_card.to_vec())?;
+    d.set_item(
+        "tags_offered",
+        bm_core::tags::TagKind::ALL
+            .iter()
+            .filter_map(|&tk| {
+                let n = t.tags_offered[tk.index()];
+                (n > 0).then_some((tk.name(), n))
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "tags_skipped",
+        bm_core::tags::TagKind::ALL
+            .iter()
+            .filter_map(|&tk| {
+                let n = t.tags_skipped[tk.index()];
+                (n > 0).then_some((tk.name(), n))
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item("seals", t.seals.to_vec())?;
+    d.set_item("joker_diag", t.joker_diag.to_vec())?;
     Ok(d)
 }
 

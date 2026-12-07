@@ -74,10 +74,14 @@ pub fn play_order_matters(run: &Run, mask: u64) -> bool {
         return false;
     }
     // Held-in-hand ordering (applies even on 1-card High Card plays): Raised Fist / Shoot the Moon trigger
-    // left-to-right alongside held Steel cards.
+    // left-to-right alongside held Steel cards AND held Kings under Baron (x1.5 per held King).
+    let has_baron = run.has_joker(J::Baron);
     if (run.has_joker(J::RaisedFist) || run.has_joker(J::ShootTheMoon))
         && (0..run.hand.len()).any(|i| {
-            (mask >> i) & 1 == 0 && run.card(run.hand[i]).enhancement == Enhancement::Steel
+            let c = run.card(run.hand[i]);
+            (mask >> i) & 1 == 0
+                && (c.enhancement == Enhancement::Steel
+                    || (has_baron && !c.face_down && c.rank == crate::card::Rank::King && c.enhancement != Enhancement::Stone))
         })
     {
         return true;
@@ -188,16 +192,21 @@ pub fn best_play_order(
             cur_mask = next_mask;
             best_score = next_score;
         }
-        // Held-in-hand Steel interaction: move lowest-rank unplayed card (Raised Fist) or unplayed Queens
-        // (Shoot the Moon) to index 0 (left of all held Steel cards) if that strictly boosts score.
+        // Held-in-hand Steel / Baron King interaction: move lowest-rank unplayed card (Raised Fist) or unplayed
+        // Queens (Shoot the Moon) to index 0 (left of all held Steel cards and held Baron Kings) if that strictly
+        // boosts score.
         use crate::card::{Enhancement, Rank};
         use crate::joker_data::JokerKind as J;
         let has_held_mult = cur.has_joker(J::RaisedFist) || cur.has_joker(J::ShootTheMoon);
         if has_held_mult && cur.hand.len() <= saved_hand.len() {
-            let has_held_steel = (0..cur.hand.len()).any(|i| {
-                (cur_mask >> i) & 1 == 0 && cur.card(cur.hand[i]).enhancement == Enhancement::Steel
+            let has_baron = cur.has_joker(J::Baron);
+            let has_held_xmult = (0..cur.hand.len()).any(|i| {
+                let c = cur.card(cur.hand[i]);
+                (cur_mask >> i) & 1 == 0
+                    && (c.enhancement == Enhancement::Steel
+                        || (has_baron && !c.face_down && c.rank == Rank::King && c.enhancement != Enhancement::Stone))
             });
-            if has_held_steel {
+            if has_held_xmult {
                 let mut try_held: Vec<usize> = Vec::new();
                 if cur.has_joker(J::RaisedFist) {
                     if let Some(low_i) = (0..cur.hand.len())
@@ -265,23 +274,37 @@ pub fn best_play_order(
 }
 
 /// Whether per-hand joker ordering can improve score on `run` (active Blueprint/Brainstorm, Baseball Card,
-/// or Polychrome/Holographic editions, with all jokers face-up).
+/// Polychrome/Holographic editions, or Ceremonial Dagger +Mult alongside an xMult/Polychrome joker, with all
+/// jokers face-up).
 pub fn joker_order_matters(run: &Run) -> bool {
     use crate::card::Edition;
     use crate::joker_data::JokerKind as J;
     if run.jokers.len() < 2 || run.jokers.iter().any(|j| j.face_down) {
         return false;
     }
-    run.jokers.iter().any(|j| {
+    if run.jokers.iter().any(|j| {
         !j.debuffed
             && (matches!(j.kind, J::Blueprint | J::Brainstorm | J::BaseballCard)
                 || matches!(j.edition, Edition::Polychrome | Edition::Holographic))
-    })
+    }) {
+        return true;
+    }
+    // Ceremonial Dagger is pinned far-right between rounds to avoid destroying jokers on SelectBlind,
+    // but during Play it is pure +Mult and must move left of any xMult joker!
+    let has_dagger = run
+        .jokers
+        .iter()
+        .any(|j| !j.debuffed && j.kind == J::CeremonialDagger && j.mult > 0.0);
+    has_dagger
+        && run
+            .jokers
+            .iter()
+            .any(|j| !j.debuffed && crate::teacher::multiplies(j.kind))
 }
 
-/// Optimal per-hand joker ordering when active Blueprint/Brainstorm, Baseball Card, or Polychrome/Holographic
-/// editions are held. Deterministic purely over visible joker slot indices (never hidden `sort_id`), and skipped
-/// if any joker is face-down (Amber Acorn). Reuses a thread-local scratch `Run` (zero inner `Run::clone()`s).
+/// Optimal per-hand joker ordering when active Blueprint/Brainstorm, Baseball Card, Polychrome/Holographic
+/// editions, or Ceremonial Dagger + xMult are held. Deterministic purely over visible joker slot indices (never
+/// hidden `sort_id`), and skipped if any joker is face-down (Amber Acorn). Reuses a thread-local scratch `Run`.
 pub fn best_joker_order_for_play(
     fair: &Run,
     mask: u64,
@@ -299,13 +322,13 @@ pub fn best_joker_order_for_play(
         .any(|j| !j.debuffed && j.kind == J::BaseballCard);
     let mut prints: Vec<usize> = Vec::new();
     let mut storms: Vec<usize> = Vec::new();
-    let mut daggers: Vec<usize> = Vec::new();
     let mut rest: Vec<usize> = Vec::new();
     for (i, j) in fair.jokers.iter().enumerate() {
         match j.kind {
             J::Blueprint if !j.debuffed => prints.push(i),
             J::Brainstorm if !j.debuffed => storms.push(i),
-            J::CeremonialDagger => daggers.push(i),
+            // During Play, Ceremonial Dagger cannot destroy anything: treat it as a normal +Mult joker in `rest`
+            // so it sits left of xMults; post-Play / between-round `teacher::reorder` restores it rightmost.
             _ => rest.push(i),
         }
     }
@@ -330,7 +353,6 @@ pub fn best_joker_order_for_play(
     if prints.is_empty() && storms.is_empty() {
         let mut canon = Vec::with_capacity(n);
         canon.extend_from_slice(&rest);
-        canon.extend_from_slice(&daggers);
         orders.push(canon.clone());
         // Also test moving each Polychrome / Holographic / Baseball-Uncommon joker to the front or back of `rest`
         // (e.g., Polychrome +Mult left of Polychrome Chips, or Baseball-Uncommon +Mult left of Uncommon Chips).
@@ -382,7 +404,6 @@ pub fn best_joker_order_for_play(
                 want.extend_from_slice(&prints);
                 want.extend_from_slice(&storms);
                 want.extend_from_slice(&others[split..]);
-                want.extend_from_slice(&daggers);
                 orders.push(want);
 
                 // When both Blueprint and Brainstorm are held, also test Blueprint copying a second target `t2`
@@ -399,7 +420,6 @@ pub fn best_joker_order_for_play(
                         w2.extend_from_slice(&prints);
                         w2.extend_from_slice(&others[at2..]);
                         w2.extend_from_slice(&storms);
-                        w2.extend_from_slice(&daggers);
                         orders.push(w2);
                     }
                 }
@@ -408,7 +428,6 @@ pub fn best_joker_order_for_play(
                 want.extend_from_slice(&rest[..at]);
                 want.extend_from_slice(&prints);
                 want.extend_from_slice(&rest[at..]);
-                want.extend_from_slice(&daggers);
                 orders.push(want);
             }
         }
@@ -1035,6 +1054,56 @@ pub fn has_copy_joker(run: &Run) -> bool {
     })
 }
 
+/// Whether `run` holds a Ceremonial Dagger (needs post-Play rightmost restoration before SelectBlind).
+pub fn has_ceremonial_dagger(run: &Run) -> bool {
+    run.jokers
+        .iter()
+        .any(|j| j.kind == crate::joker_data::JokerKind::CeremonialDagger)
+}
+
+/// Fair-copy check on an active non-disabled Boss Blind when holding a non-Eternal Luchador:
+/// if the current hand cannot clear the blind and selling Luchador either clears, slashes the boss target
+/// by >= 30% (The Wall / Violet Vessel), boosts score/target ratio by >= +25% (The Plant / Flint / Crimson Heart /
+/// Psychic / Eye / Mouth / suit debuffs), or improves final-hand survival, returns Luchador's index.
+pub fn smart_luchador_sale(run: &Run) -> Option<usize> {
+    use crate::joker_data::JokerKind as J;
+    if run.phase != Phase::Round || run.hands_left <= 0 || run.hand.is_empty() || run.won {
+        return None;
+    }
+    let blind = run.blind.as_ref()?;
+    if blind.boss().is_none() || blind.disabled {
+        return None;
+    }
+    let idx = run
+        .jokers
+        .iter()
+        .position(|j| j.kind == J::Luchador && !j.eternal && !j.debuffed)?;
+    let mut sv = Vec::new();
+    crate::observe::encode(&crate::observe::screen(run), &mut sv);
+    let fair = crate::observe::fair_copy(run, screen_salt(&sv) ^ 0x10C4_AD02);
+    let needed = (blind.chips - fair.round_chips).max(1.0);
+    let best_now = learner_quick_best(&fair);
+    if best_now >= needed {
+        return None;
+    }
+    let mut after = fair.clone();
+    if crate::env::apply(&mut after, crate::env::MoveKind::SellJoker, idx as u64).is_err() {
+        return None;
+    }
+    let needed_after = after
+        .blind
+        .as_ref()
+        .map_or(needed, |b| (b.chips - after.round_chips).max(1.0));
+    let score_after = learner_quick_best(&after);
+    let ratio_now = best_now / needed;
+    let ratio_after = score_after / needed_after;
+    let clears = score_after >= needed_after;
+    let huge_target_cut = needed_after <= needed * 0.70;
+    let big_ratio_gain = ratio_after >= ratio_now * 1.25 + 0.05;
+    let final_hand_help = fair.hands_left == 1 && ratio_after > ratio_now + 0.02;
+    (clears || huge_target_cut || big_ratio_gain || final_hand_help).then_some(idx)
+}
+
 /// Strictly dominant Shop auto-sale: a completely dead Perishable (`perishable == Some(0) && debuffed`) that is ALSO
 /// a Rental (`-$3/round` bleed for zero effect), unless needed as a free Ante 8 Verdant Leaf sacrifice or counted by
 /// Abstract Joker / Swashbuckler / Campfire.
@@ -1197,11 +1266,10 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     // is always surfaced even when higher-rank shapes are disallowed or would reset Obelisk.
     use crate::joker_data::JokerKind as J;
     let active_boss = fair.blind.as_ref().and_then(|b| b.active_boss());
-    let obelisk_max_played = if fair.hands_left >= 2
-        && fair
-            .jokers
-            .iter()
-            .any(|j| j.kind == J::Obelisk && !j.debuffed && j.x_mult >= 1.55)
+    let obelisk_max_played = if fair
+        .jokers
+        .iter()
+        .any(|j| j.kind == J::Obelisk && !j.debuffed && j.x_mult >= 1.19)
     {
         fair.hand_levels.hands.iter().map(|h| h.played).max().unwrap_or(0)
     } else {
@@ -1381,6 +1449,111 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         }
         extras.clear();
     }
+    // Conditional multi-suit jokers:
+    // - Flower Pot (x3 Mult if scoring hand contains Diamond, Club, Heart, and Spade): construct suit-diverse
+    //   Two Pair, Full House, 4-of-a-kind, and Straight variants so x3 actually fires.
+    // - Seeing Double (x2 Mult if scoring hand contains a Club and another suit): construct Club+non-Club variants.
+    let has_flower_pot = fair.jokers.iter().any(|j| j.kind == J::FlowerPot && !j.debuffed);
+    let has_seeing_double = fair.jokers.iter().any(|j| j.kind == J::SeeingDouble && !j.debuffed);
+    if has_flower_pot || has_seeing_double {
+        let forced = fair.forced_card();
+        let n = fair.hand.len();
+        let sm = fair.smeared();
+        let mut by_r: [Vec<usize>; 15] = Default::default();
+        for i in 0..n {
+            let c = fair.card(fair.hand[i]);
+            if !c.face_down && c.enhancement != crate::card::Enhancement::Stone {
+                by_r[c.rank.id() as usize].push(i);
+            }
+        }
+        let suit_bit = |i: usize| -> u8 {
+            let c = fair.card(fair.hand[i]);
+            if c.enhancement == crate::card::Enhancement::Wild {
+                0x0F
+            } else {
+                1u8 << (c.suit as u8)
+            }
+        };
+        let is_club = |i: usize| -> bool {
+            let c = fair.card(fair.hand[i]);
+            c.counts_for_flush(crate::card::Suit::Clubs, sm)
+        };
+        if has_flower_pot {
+            // 4-suit straights (preferring a distinct suit at each rank slot).
+            for low in 1..=10u8 {
+                let ranks: [usize; 5] = [0, 1, 2, 3, 4].map(|d| {
+                    let r = low + d;
+                    if r == 1 { 14 } else { r as usize }
+                });
+                if ranks.iter().any(|&r| by_r[r].is_empty()) {
+                    continue;
+                }
+                let mut m = 0u64;
+                let mut covered = 0u8;
+                for &r in &ranks {
+                    let pick = by_r[r]
+                        .iter()
+                        .copied()
+                        .max_by_key(|&i| ((suit_bit(i) & !covered).count_ones(), i))
+                        .unwrap();
+                    covered |= suit_bit(pick);
+                    m |= 1u64 << pick;
+                }
+                if covered.count_ones() >= 4 && forced.is_none_or(|f| (m >> f) & 1 == 1) {
+                    push_cand(&mut seen, &mut out, m);
+                }
+            }
+            // 4-suit Two Pairs and Full Houses.
+            let pairs: Vec<usize> = (2..=14).rev().filter(|&r| by_r[r].len() >= 2).collect();
+            for a in 0..pairs.len() {
+                for b in (a + 1)..pairs.len() {
+                    let ra = pairs[a];
+                    let rb = pairs[b];
+                    let mut best_m = 0u64;
+                    let mut best_cov = 0u32;
+                    for ia in 0..by_r[ra].len() {
+                        for ja in (ia + 1)..by_r[ra].len() {
+                            let ma = suit_bit(by_r[ra][ia]) | suit_bit(by_r[ra][ja]);
+                            for ib in 0..by_r[rb].len() {
+                                for jb in (ib + 1)..by_r[rb].len() {
+                                    let cov = (ma | suit_bit(by_r[rb][ib]) | suit_bit(by_r[rb][jb]))
+                                        .count_ones();
+                                    if cov > best_cov {
+                                        let cand = (1u64 << by_r[ra][ia])
+                                            | (1u64 << by_r[ra][ja])
+                                            | (1u64 << by_r[rb][ib])
+                                            | (1u64 << by_r[rb][jb]);
+                                        if forced.is_none_or(|f| (cand >> f) & 1 == 1) {
+                                            best_cov = cov;
+                                            best_m = cand;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if best_cov >= 4 && best_m != 0 {
+                        push_cand(&mut seen, &mut out, best_m);
+                    }
+                }
+            }
+        }
+        if has_seeing_double {
+            // Pair / Trips with a Club + non-Club card so Seeing Double x2 triggers.
+            for r in (2..=14).rev() {
+                if by_r[r].len() >= 2 {
+                    let club = by_r[r].iter().copied().find(|&i| is_club(i));
+                    let other = by_r[r].iter().copied().find(|&i| !is_club(i));
+                    if let (Some(ci), Some(oi)) = (club, other) {
+                        let m = (1u64 << ci) | (1u64 << oi);
+                        if forced.is_none_or(|f| (m >> f) & 1 == 1) {
+                            push_cand(&mut seen, &mut out, m);
+                        }
+                    }
+                }
+            }
+        }
+    }
     // If any candidate is allowed by the active boss (scores > 0), drop disallowed 0-chip boss plays
     // (Psychic <5 cards, Eye repeat hand, Mouth wrong hand) so they never occupy candidate slots.
     if out.iter().any(|c| !c.score.not_allowed) {
@@ -1393,7 +1566,68 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             .partial_cmp(&a.score.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Preserve utility-joker candidates that might otherwise be truncated past PLAY_CANDS (Slot 7):
+    // - To Do List: target hand (+$4) on non-final hands.
+    // - Superposition: Ace Straight (Tarot) when consumable room is open.
+    // - Card Sharp: cheap repeatable Pair/High Card primer on Hand 1 when >= 2 hands remain.
+    let mut preserve: Vec<Candidate> = Vec::new();
+    if fair.hands_left >= 2 {
+        for j in fair.jokers.iter().filter(|j| j.kind == J::ToDoList && !j.debuffed) {
+            if let Some(target_h) = j.hand {
+                if !out.iter().take(PLAY_CANDS).any(|c| c.score.hand == target_h) {
+                    if let Some(c) = out.iter().skip(PLAY_CANDS).find(|c| c.score.hand == target_h) {
+                        if !preserve.iter().any(|p| p.mask == c.mask) {
+                            preserve.push(c.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if fair.consumable_room_now()
+        && fair.jokers.iter().any(|j| j.kind == J::Superposition && !j.debuffed)
+    {
+        let is_ace_straight = |c: &Candidate| {
+            matches!(
+                c.score.hand,
+                crate::poker::HandType::Straight | crate::poker::HandType::StraightFlush
+            ) && c.score.scoring.iter().any(|&cid| fair.card(cid).rank == crate::card::Rank::Ace)
+        };
+        if !out.iter().take(PLAY_CANDS).any(is_ace_straight) {
+            if let Some(c) = out.iter().skip(PLAY_CANDS).find(|c| is_ace_straight(c)) {
+                if !preserve.iter().any(|p| p.mask == c.mask) {
+                    preserve.push(c.clone());
+                }
+            }
+        }
+    }
+    if fair.hands_played_round == 0
+        && fair.hands_left >= 2
+        && fair.jokers.iter().any(|j| j.kind == J::CardSharp && !j.debuffed)
+    {
+        let is_primer = |c: &Candidate| {
+            matches!(
+                c.score.hand,
+                crate::poker::HandType::Pair | crate::poker::HandType::HighCard
+            )
+        };
+        if !out.iter().take(PLAY_CANDS).any(is_primer) {
+            if let Some(c) = out.iter().skip(PLAY_CANDS).find(|c| is_primer(c)) {
+                if !preserve.iter().any(|p| p.mask == c.mask) {
+                    preserve.push(c.clone());
+                }
+            }
+        }
+    }
     out.truncate(PLAY_CANDS);
+    if !preserve.is_empty() {
+        let insert_at = usize::from(!out.is_empty());
+        for (k, cand) in preserve.into_iter().enumerate() {
+            let pos = (insert_at + k).min(out.len());
+            out.insert(pos, cand);
+        }
+        out.truncate(PLAY_CANDS);
+    }
 
     // Square Joker promotion: if Slot 0 has != 4 cards and an exact 4-card candidate scores >= 99% of Slot 0,
     // promote the 4-card play to Slot 0 so Square Joker banks +4 permanent Chips.
@@ -1416,19 +1650,31 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         .blind
         .as_ref()
         .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
-    // Scaled Obelisk anti-reset protection: on non-clearing early hands (`hands_left >= 2`), if Slot 0 would play
-    // the most-played hand and reset scaled Obelisk back to x1.0, promote the best non-resetting play (>= 40% score).
+    // Scaled Obelisk anti-reset protection:
+    // - On a blind-clearing hand where Slot 0 would reset Obelisk, promote the best non-resetting clearing play.
+    // - On early non-clearing hands (`hands_left >= 2`), promote the best non-resetting play (>= 40% or on pace).
     if obelisk_max_played > 0
         && out.first().is_some_and(|c| {
-            c.score.score < needed
-                && fair.hand_levels.hands[c.score.hand as usize].played == obelisk_max_played
+            fair.hand_levels.hands[c.score.hand as usize].played == obelisk_max_played
         })
     {
-        let min_keep = out[0].score.score * 0.40;
-        if let Some(pos) = out.iter().position(|c| {
-            fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
-                && c.score.score >= min_keep
-        }) {
+        let clears_ob = needed > 0.0 && out[0].score.score >= needed;
+        let pos = if clears_ob {
+            out.iter().position(|c| {
+                fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
+                    && c.score.score >= needed
+            })
+        } else if fair.hands_left >= 2 {
+            let min_keep = out[0].score.score * 0.40;
+            let pace = (needed * 0.85) / (fair.hands_left as f64);
+            out.iter().position(|c| {
+                fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
+                    && (c.score.score >= min_keep || c.score.score >= pace)
+            })
+        } else {
+            None
+        };
+        if let Some(pos) = pos {
             let safe = out.remove(pos);
             out.insert(0, safe);
         }
@@ -1803,9 +2049,9 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             Plan::Best => best.1,
             p => p.keep(&hand),
         };
-        // On non-clearing hands, never hold a throwable Purple Seal inside `keep`: every digging plan should
-        // also cash in the free Tarot while still throwing up to 5 cards.
-        if purple_mask != 0 && best.0 < needed_disc {
+        // Never hold a throwable Purple Seal inside `keep`: every digging plan (even if best already clears)
+        // should cash in the free Tarot while throwing up to 5 cards.
+        if purple_mask != 0 {
             keep &= !purple_mask;
         }
         let mask = crate::planner::throw_smart(&fair, &hand, keep);
@@ -2044,16 +2290,20 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             }
         }
     }
-    // Discard-payoff utility jokers (Mail-In Rebate, Hit the Road, Castle, Faceless Joker): surface a throw
-    // cashing in visible matching cards when current hand doesn't already clear.
-    if best.0 < needed_disc {
+    // Discard-payoff utility jokers (Mail-In Rebate, Hit the Road, Castle, Faceless Joker): force-include
+    // matching cards directly (since Jacks/Faces have high card_value and throw_smart would drop them for 2s/3s!).
+    // When current hand already clears, only throw matching cards outside `best.1` so we bank free value without
+    // breaking the winning hand.
+    {
         use crate::joker_data::JokerKind as J;
         let has_active = |k: J| fair.jokers.iter().any(|j| j.kind == k && !j.debuffed);
+        let clearing = best.0 >= needed_disc;
+        let allowed_i = |i: usize| !clearing || ((best.1 >> i) & 1 == 0);
         let mut payoff_mask = 0u64;
         if has_active(J::MailInRebate) {
             for i in 0..fair.hand.len() {
                 let c = fair.card(fair.hand[i]);
-                if !c.face_down && !c.debuffed && c.rank_id() == Some(fair.mail_rank.id()) {
+                if allowed_i(i) && !c.face_down && !c.debuffed && c.rank_id() == Some(fair.mail_rank.id()) {
                     payoff_mask |= 1u64 << i;
                 }
             }
@@ -2061,7 +2311,7 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
         if has_active(J::HitTheRoad) {
             for i in 0..fair.hand.len() {
                 let c = fair.card(fair.hand[i]);
-                if !c.face_down && !c.debuffed && c.rank == crate::card::Rank::Jack {
+                if allowed_i(i) && !c.face_down && !c.debuffed && c.rank == crate::card::Rank::Jack {
                     payoff_mask |= 1u64 << i;
                 }
             }
@@ -2070,7 +2320,7 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             let sm = fair.smeared();
             for i in 0..fair.hand.len() {
                 let c = fair.card(fair.hand[i]);
-                if !c.face_down && !c.debuffed && c.counts_for_flush(fair.castle_suit, sm) {
+                if allowed_i(i) && !c.face_down && !c.debuffed && c.counts_for_flush(fair.castle_suit, sm) {
                     payoff_mask |= 1u64 << i;
                 }
             }
@@ -2080,7 +2330,7 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             let faces: u64 = (0..fair.hand.len())
                 .filter(|&i| {
                     let c = fair.card(fair.hand[i]);
-                    !c.face_down && !c.debuffed && c.is_face(par)
+                    allowed_i(i) && !c.face_down && !c.debuffed && c.is_face(par)
                 })
                 .fold(0u64, |acc, i| acc | (1u64 << i));
             if faces.count_ones() >= 3 {
@@ -2088,7 +2338,45 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             }
         }
         if payoff_mask != 0 && !out.iter().any(|d| (d.mask & payoff_mask) == payoff_mask) {
-            let mask = crate::planner::throw_smart(&fair, &hand, best.1 & !payoff_mask & !purple_mask);
+            let mut forced_throw: Vec<usize> = (0..fair.hand.len())
+                .filter(|&i| ((payoff_mask | purple_mask) >> i) & 1 == 1)
+                .collect();
+            // Prioritize Purple Seals first, then lowest card_value payoff cards up to 5.
+            forced_throw.sort_by(|&a, &b| {
+                let pa = (purple_mask >> a) & 1 == 1;
+                let pb = (purple_mask >> b) & 1 == 1;
+                pb.cmp(&pa).then_with(|| {
+                    crate::value::card_value(&fair, fair.hand[a])
+                        .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                })
+            });
+            let mut mask = 0u64;
+            if let Some(f) = fair.forced_card() {
+                mask |= 1u64 << f;
+            }
+            for i in forced_throw {
+                if mask.count_ones() >= 5 {
+                    break;
+                }
+                mask |= 1u64 << i;
+            }
+            // If hand doesn't already clear, pad up to 5 cards with lowest-value trash outside `best.1`.
+            if !clearing && mask.count_ones() < 5 {
+                let extra_throw = crate::planner::throw_smart(&fair, &hand, best.1 | mask);
+                let mut rest: Vec<usize> = (0..fair.hand.len())
+                    .filter(|&i| (extra_throw >> i) & 1 == 1)
+                    .collect();
+                rest.sort_by(|&a, &b| {
+                    crate::value::card_value(&fair, fair.hand[a])
+                        .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                });
+                for i in rest {
+                    if mask.count_ones() >= 5 {
+                        break;
+                    }
+                    mask |= 1u64 << i;
+                }
+            }
             if mask != 0 && (mask & payoff_mask) != 0 {
                 let cand = DiscardCand {
                     mask,
@@ -3185,5 +3473,157 @@ mod tests {
         let dc_sc = discard_candidates(&sc, 11);
         assert!(dc_sc.iter().any(|d| d.plan == 4), "Shortcut must surface gapped-straight dig (plan=4)");
         assert!(dc_sc.iter().any(|d| (d.mask >> 1) & 1 == 1), "Hit the Road must surface discarding Jack (pos 1)");
+    }
+
+    #[test]
+    fn round7b_dagger_obelisk_luchador_baron_flower_pot_faceless_and_celestial() {
+        use crate::blinds::Boss;
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. Ceremonial Dagger (+30 Mult) moves left of xMult (Cavendish x3) during Play for big score gain!
+        let mut dg = Run::new(crate::RunConfig::new("DAGGER1"));
+        let mut dagger = Joker::new(J::CeremonialDagger, 1);
+        dagger.mult = 30.0;
+        let cav = Joker::new(J::Cavendish, 2);
+        dg.jokers = vec![cav, dagger]; // Cavendish left, Dagger right (the between-round safe order)
+        crate::env::apply(&mut dg, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        assert!(joker_order_matters(&dg), "Ceremonial Dagger + xMult must trigger joker_order_matters");
+        let base_s = crate::bots::preview(&dg, 1u64).score;
+        let (opt_s, jmoves) = best_joker_order_for_play(&dg, 1u64);
+        assert!(!jmoves.is_empty() && opt_s.score > base_s * 1.5, "Moving Dagger left of Cavendish must multiply its +30 Mult by x3");
+
+        // 2. Baron + Shoot the Moon held-card ordering: move held Queen left of held King!
+        let mut br = Run::new(crate::RunConfig::new("BARON01"));
+        br.jokers = vec![Joker::new(J::Baron, 1), Joker::new(J::ShootTheMoon, 2)];
+        crate::env::apply(&mut br, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &rk) in [Rank::Ace, Rank::King, Rank::Queen, Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six]
+            .iter()
+            .enumerate()
+        {
+            let c = br.card_mut(br.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        assert!(play_order_matters(&br, 1u64), "Shoot the Moon + Baron held King must trigger play_order_matters");
+        let base_br = crate::bots::preview(&br, 1u64).score;
+        let (opt_br, cmoves, _) = best_play_order(&br, 1u64);
+        assert!(!cmoves.is_empty() && opt_br.score > base_br, "Moving held Queen left of held King must boost score under Baron");
+
+        // 3. Scaled Obelisk blind-clearing anti-reset: when Pair (most-played) and High Card both clear,
+        //    promote High Card to Slot 0 so Obelisk does NOT reset!
+        let mut ob = Run::new(crate::RunConfig::new("OBEL001"));
+        let mut ob_j = Joker::new(J::Obelisk, 1);
+        ob_j.x_mult = 3.0;
+        let mut flat = Joker::new(J::Joker, 2);
+        flat.mult = 40.0;
+        ob.jokers = vec![flat, ob_j];
+        ob.hand_levels.hands[HandType::Pair as usize].played = 10;
+        ob.hand_levels.hands[HandType::HighCard as usize].played = 2;
+        crate::env::apply(&mut ob, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        ob.blind.as_mut().unwrap().chips = 300.0;
+        for (i, &rk) in [Rank::King, Rank::King, Rank::Ace, Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Seven]
+            .iter()
+            .enumerate()
+        {
+            let c = ob.card_mut(ob.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_ob = play_candidates(&ob, 9);
+        assert_ne!(
+            pc_ob[0].score.hand,
+            HandType::Pair,
+            "Scaled Obelisk must not reset on a clearing hand when a non-resetting clearing play exists"
+        );
+
+        // 4. smart_luchador_sale disables The Wall when current hand falls short.
+        let mut lu = Run::new(crate::RunConfig::new("LUCHA01"));
+        lu.boss = Boss::Wall;
+        lu.slots = [
+            crate::blinds::SlotState::Defeated,
+            crate::blinds::SlotState::Defeated,
+            crate::blinds::SlotState::Select,
+        ];
+        lu.jokers = vec![Joker::new(J::Luchador, 1)];
+        crate::env::apply(&mut lu, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        assert_eq!(smart_luchador_sale(&lu), Some(0), "Luchador must auto-sell to slash The Wall when hand falls short");
+
+        // 5. Faceless Joker forces 3 face cards into discard candidate even when 5 low cards exist!
+        let mut fc = Run::new(crate::RunConfig::new("FACE001"));
+        fc.jokers = vec![Joker::new(J::FacelessJoker, 1)];
+        crate::env::apply(&mut fc, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        fc.blind.as_mut().unwrap().chips = 50_000.0;
+        for (i, &rk) in [
+            Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
+            Rank::Jack, Rank::Queen, Rank::King,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = fc.card_mut(fc.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let dc_fc = discard_candidates(&fc, 13);
+        let face_bits = (1u64 << 5) | (1u64 << 6) | (1u64 << 7);
+        assert!(
+            dc_fc.iter().any(|d| (d.mask & face_bits) == face_bits),
+            "Faceless Joker discard candidate must force-include all 3 face cards (pos 5,6,7)"
+        );
+
+        // 6. Flower Pot surfaces 4-suit Two Pair when 4 suits are available!
+        let mut fp = Run::new(crate::RunConfig::new("FLOWER1"));
+        fp.jokers = vec![Joker::new(J::FlowerPot, 1)];
+        crate::env::apply(&mut fp, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &(rk, su)) in [
+            (Rank::King, Suit::Spades),
+            (Rank::King, Suit::Hearts),
+            (Rank::King, Suit::Spades),
+            (Rank::Nine, Suit::Clubs),
+            (Rank::Nine, Suit::Diamonds),
+            (Rank::Two, Suit::Spades),
+            (Rank::Four, Suit::Hearts),
+            (Rank::Six, Suit::Clubs),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = fp.card_mut(fp.hand[i]);
+            c.rank = rk;
+            c.suit = su;
+            c.enhancement = Enhancement::None;
+        }
+        let pc_fp = play_candidates(&fp, 17);
+        assert!(pc_fp[0].score.mult >= 6.0, "Flower Pot must surface 4-suit Two Pair triggering x3 Mult");
+
+        // 7. High Card best card_value: Glass 10 beats plain Ace!
+        let mut hc = Run::new(crate::RunConfig::new("HIGHC01"));
+        crate::env::apply(&mut hc, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &(rk, enh)) in [
+            (Rank::Ace, Enhancement::None),
+            (Rank::Ten, Enhancement::Glass),
+            (Rank::Eight, Enhancement::None),
+            (Rank::Five, Enhancement::None),
+            (Rank::Three, Enhancement::None),
+            (Rank::Two, Enhancement::None),
+            (Rank::Queen, Enhancement::None),
+            (Rank::Seven, Enhancement::None),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = hc.card_mut(hc.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = enh;
+        }
+        let pc_hc = play_candidates(&hc, 19);
+        assert_eq!(pc_hc[0].mask, 1u64 << 1, "Glass 10 High Card must surface above plain Ace");
     }
 }

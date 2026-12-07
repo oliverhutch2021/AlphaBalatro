@@ -35,7 +35,11 @@ ITEM_IS_CARD: int = 2
 ITEM_JOKER_OFFSET: int = 3
 ITEM_JOKER_NEG: int = ITEM_JOKER_OFFSET + JOKER_EDITION_NEG  # 9
 
+CARD_SUIT_START: int = 14  # Spades=0, Hearts=1, Clubs=2, Diamonds=3
+CARD_ENH_START: int = 18  # None=0, Bonus=1, Mult=2, Wild=3, Glass=4, Steel=5, Stone=6, Gold=7, Lucky=8
 CARD_NO_EDITION: int = 27
+CARD_NO_SEAL: int = 32
+CARD_FORCED: int = 39
 CAND_PRESENT: int = 0
 CAND_NOT_ALLOWED: int = 21
 CAND_IS_FREE: int = 23
