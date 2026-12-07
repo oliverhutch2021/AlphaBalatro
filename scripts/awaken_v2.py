@@ -55,6 +55,7 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_wee",
     "j_drivers_license",
     "j_vampire",
+    "j_madness",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -113,6 +114,7 @@ def _harvest_states(
         "pack_seal": [],
         "s_joker": [],
         "buy_and_use": [],
+        "use_in_pack": [],
     }
     blinds = np.zeros(n_envs, dtype=np.int32)
     rng = np.random.default_rng(seed)
@@ -182,31 +184,34 @@ def _harvest_states(
                     and len(buckets["cash_burn"]) < 500
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
-            elif ph == 4 and legal[i, tp.PACK_CHOOSE]:
-                if j_len[i] == j_cap[i] and len(buckets["swap_pack"]) < 300:
-                    best_s, best_dln = -1, 0.15
-                    for sl in range(pn_slots):
-                        pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
-                        if pkf[SCHEMA.ITEM_IS_JOKER] > 0.5 and pkf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
-                            dln = float(obs[i, ls + 14 + 2 * sl])
-                            if dln > best_dln:
-                                best_dln, best_s = dln, sl
-                    if best_s >= 0:
-                        buckets["swap_pack"].append((obs[i].copy(), legal[i].copy(), best_s))
-                if len(buckets["pack_seal"]) < 400:
-                    for sl in range(pn_slots):
-                        pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
-                        is_std_seal = (
-                            pkf[SCHEMA.ITEM_IS_CARD] > 0.5
-                            and pkf[card_off_in_item + 33 : card_off_in_item + 37].max() > 0.5
-                        )
-                        is_spec_seal = False
-                        if pkf[SCHEMA.ITEM_IS_CONS] > 0.5 and n_cons > 0:
-                            coh = pkf[3 + jw : 3 + jw + n_cons]
-                            is_spec_seal = coh.max() > 0.5 and int(np.argmax(coh)) in seal_spec_ids
-                        if is_std_seal or is_spec_seal:
-                            buckets["pack_seal"].append((obs[i].copy(), legal[i].copy(), sl))
-                            break
+            elif ph == 4:
+                if legal[i, tp.USE_CONSUMABLE] and len(buckets["use_in_pack"]) < 300:
+                    buckets["use_in_pack"].append((obs[i].copy(), legal[i].copy()))
+                if legal[i, tp.PACK_CHOOSE]:
+                    if j_len[i] == j_cap[i] and len(buckets["swap_pack"]) < 300:
+                        best_s, best_dln = -1, 0.15
+                        for sl in range(pn_slots):
+                            pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
+                            if pkf[SCHEMA.ITEM_IS_JOKER] > 0.5 and pkf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
+                                dln = float(obs[i, ls + 14 + 2 * sl])
+                                if dln > best_dln:
+                                    best_dln, best_s = dln, sl
+                        if best_s >= 0:
+                            buckets["swap_pack"].append((obs[i].copy(), legal[i].copy(), best_s))
+                    if len(buckets["pack_seal"]) < 400:
+                        for sl in range(pn_slots):
+                            pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
+                            is_std_seal = (
+                                pkf[SCHEMA.ITEM_IS_CARD] > 0.5
+                                and pkf[card_off_in_item + 33 : card_off_in_item + 37].max() > 0.5
+                            )
+                            is_spec_seal = False
+                            if pkf[SCHEMA.ITEM_IS_CONS] > 0.5 and n_cons > 0:
+                                coh = pkf[3 + jw : 3 + jw + n_cons]
+                                is_spec_seal = coh.max() > 0.5 and int(np.argmax(coh)) in seal_spec_ids
+                            if is_std_seal or is_spec_seal:
+                                buckets["pack_seal"].append((obs[i].copy(), legal[i].copy(), sl))
+                                break
 
         with torch.no_grad():
             kind, slot, to, cards, _, _ = pp_ref.act(
@@ -286,6 +291,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     b_pseal = _pack(torch, device, buckets["pack_seal"], has_slot=True)
     b_sjok = _pack(torch, device, buckets["s_joker"], has_slot=True)
     b_bau = _pack(torch, device, buckets["buy_and_use"])
+    b_upk = _pack(torch, device, buckets["use_in_pack"])
     assert b_anch is not None
 
     # Precompute full-head reference distributions on anchors (kind + slot + card)
@@ -330,6 +336,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
     tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
     tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.20)
+    tgt_upk = ref_mix(b_upk, tp.USE_CONSUMABLE, 0.25)
 
     def report(tag: str) -> None:
         model.eval()
@@ -365,6 +372,7 @@ def run_awaken(a: argparse.Namespace) -> None:
                 f"P(PackSeal)={ksp(b_pseal, tp.PACK_CHOOSE, 'pack'):.3f} | "
                 f"P(SJoker)={ksp(b_sjok, tp.BUY, 'shop_row'):.3f} | "
                 f"P(BuyAndUse)={kp(b_bau, tp.BUY_AND_USE):.3f} | "
+                f"P(UseInPack)={kp(b_upk, tp.USE_CONSUMABLE):.3f} | "
                 f"P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
                 flush=True,
             )
@@ -442,6 +450,7 @@ def run_awaken(a: argparse.Namespace) -> None:
         step_term(b_pseal, tgt_pseal, tp.PACK_CHOOSE, "pack", 0.9, 0.45)
         step_term(b_sjok, tgt_sjok, tp.BUY, "shop_row", 1.0, 0.45)
         step_term(b_bau, tgt_bau, tp.BUY_AND_USE, None, 0.7, 0.0)
+        step_term(b_upk, tgt_upk, tp.USE_CONSUMABLE, None, 0.7, 0.0)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()

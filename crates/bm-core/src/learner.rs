@@ -568,6 +568,11 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
     b += match j.kind {
         J::Perkeo
         | J::Chicot
+        | J::Blueprint
+        | J::Brainstorm
+        | J::Triboulet
+        | J::Yorick
+        | J::Caino
         | J::BurntJoker
         | J::DNA
         | J::TradingCard
@@ -581,6 +586,23 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
         | J::Pareidolia
         | J::OopsAllSixes
         | J::Showman => 0.25,
+        J::Hologram
+        | J::Constellation
+        | J::Campfire
+        | J::Vampire
+        | J::RideTheBus
+        | J::SquareJoker
+        | J::WeeJoker
+        | J::Madness
+        | J::DriversLicense
+        | J::Obelisk
+        | J::LuckyCat
+        | J::GlassJoker
+        | J::Throwback
+        | J::Cartomancer
+        | J::HangingChad
+        | J::Mime
+        | J::Baron => 0.20,
         J::Rocket
         | J::ToTheMoon
         | J::Cloud9
@@ -856,6 +878,41 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     } else {
         0
     };
+    let ride_bus_mult: Option<f64> = (!fair.pareidolia())
+        .then(|| {
+            fair.jokers
+                .iter()
+                .filter(|j| j.kind == J::RideTheBus && !j.debuffed)
+                .map(|j| j.mult)
+                .fold(None, |acc: Option<f64>, m| Some(acc.map_or(m, |a| a.max(m))))
+        })
+        .flatten();
+    // Ride the Bus (+1 Mult per consecutive hand without a scoring face card; resets to +0 on any scoring face card):
+    // generate shapes purely from visible non-face cards so a safe non-resetting play always enters the pool.
+    if ride_bus_mult.is_some() {
+        let nf_idx: Vec<usize> = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                !c.face_down && !c.is_face(false)
+            })
+            .collect();
+        if !nf_idx.is_empty() && nf_idx.len() < fair.hand.len() {
+            let forced = fair.forced_card();
+            let mut sub = fair.clone();
+            sub.hand = nf_idx.iter().map(|&i| fair.hand[i]).collect();
+            for sm in crate::planner::shape_candidates(&sub) {
+                let mut m = 0u64;
+                for (si, &oi) in nf_idx.iter().enumerate() {
+                    if (sm >> si) & 1 == 1 {
+                        m |= 1u64 << oi;
+                    }
+                }
+                if forced.is_none_or(|f| (m >> f) & 1 == 1) {
+                    push_cand(&mut seen, &mut out, m);
+                }
+            }
+        }
+    }
     if matches!(active_boss, Some(crate::blinds::Boss::Eye | crate::blinds::Boss::Mouth))
         || obelisk_max_played > 0
     {
@@ -994,6 +1051,36 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             out.insert(0, safe);
         }
     }
+    // Ride the Bus anti-reset protection: promote the best non-face-scoring play to Slot 0 when it still clears
+    // the blind, or on early non-clearing hands (`hands_left >= 2`) while keeping >= 60% (>= 35% once mult >= +5).
+    if let Some(bus_mult) = ride_bus_mult {
+        let resets_bus = |c: &Candidate| {
+            c.score
+                .scoring
+                .iter()
+                .any(|&cid| fair.card(cid).is_face(false))
+        };
+        if out.first().is_some_and(resets_bus) {
+            let clears_bus = needed > 0.0 && out[0].score.score >= needed;
+            let min_keep = if clears_bus {
+                Some(needed)
+            } else if fair.hands_left >= 2 {
+                let ratio = if bus_mult >= 5.0 { 0.35 } else { 0.60 };
+                Some(out[0].score.score * ratio)
+            } else {
+                None
+            };
+            if let Some(min_s) = min_keep {
+                if let Some(pos) = out
+                    .iter()
+                    .position(|c| !resets_bus(c) && c.score.score >= min_s)
+                {
+                    let safe = out.remove(pos);
+                    out.insert(0, safe);
+                }
+            }
+        }
+    }
     let clearing_now = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
     let early_hand = !clearing_now && fair.hands_left >= 2 && out.first().is_some_and(|c| c.score.score > 0.0);
     if clearing_now || early_hand {
@@ -1112,9 +1199,14 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             }
         }
         if !extra.is_empty() {
-            let keep = out.len().min(PLAY_CANDS.saturating_sub(extra.len()));
-            out.truncate(keep);
-            out.extend(extra);
+            // Place first-hand utility plays (DNA 1-card clone, Sixth Sense 6-destroy) right behind Slot 0
+            // when hands remain so they are visible in top candidate slots instead of buried at Slot 7.
+            let insert_at = usize::from(!out.is_empty());
+            for (k, cand) in extra.into_iter().enumerate() {
+                let pos = (insert_at + k).min(out.len());
+                out.insert(pos, cand);
+            }
+            out.truncate(PLAY_CANDS);
         }
     }
     out
@@ -1388,9 +1480,18 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             }
         }
         if !extra.is_empty() {
-            let keep = out.len().min(DISCARD_CANDS.saturating_sub(extra.len()));
-            out.truncate(keep);
-            out.extend(extra);
+            // Place first-discard utility throws (Burnt Joker hand level-up, Trading Card destroy+$3) at
+            // Slot 0 when >=2 discards remain (otherwise Slot 1) instead of burying them at Slot 7.
+            let insert_at = if fair.discards_left >= 2 {
+                0
+            } else {
+                usize::from(!out.is_empty())
+            };
+            for (k, cand) in extra.into_iter().enumerate() {
+                let pos = (insert_at + k).min(out.len());
+                out.insert(pos, cand);
+            }
+            out.truncate(DISCARD_CANDS);
         }
     }
     // Purple Seal free-Tarot discard candidate: whenever consumable room is open and visible Purple Seal cards exist
@@ -2111,6 +2212,62 @@ mod tests {
             pc_ob[0].score.hand,
             HandType::Pair,
             "Scaled Obelisk Slot 0 must avoid resetting on most-played hand when non-clearing"
+        );
+    }
+
+    #[test]
+    fn ride_the_bus_and_burnt_dna_candidates_protect_scalers() {
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Ride the Bus (+10 Mult): Pair of Kings scores slightly more than Pair of 10s,
+        //    but Slot 0 must pick the non-face Pair of 10s so Ride the Bus never resets!
+        let mut bus = Run::new(crate::RunConfig::new("RIDEBUS1"));
+        let mut bj = Joker::new(J::RideTheBus, 1);
+        bj.mult = 10.0;
+        bus.jokers = vec![bj];
+        crate::env::apply(&mut bus, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        bus.blind.as_mut().unwrap().chips = 1_000_000.0;
+        let ranks = [
+            Rank::King, Rank::King, Rank::Ten, Rank::Ten,
+            Rank::Seven, Rank::Five, Rank::Three, Rank::Two,
+        ];
+        for (i, &r) in ranks.iter().enumerate() {
+            let c = bus.card_mut(bus.hand[i]);
+            c.rank = r;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_bus = play_candidates(&bus, 7);
+        assert!(!pc_bus.is_empty());
+        assert!(
+            !pc_bus[0].score.scoring.iter().any(|&cid| bus.card(cid).is_face(false)),
+            "Ride the Bus Slot 0 must avoid playing a scoring face card on an early hand"
+        );
+
+        // 2. swap_keep_bonus protects fresh scalers (Hologram/RideTheBus/Blueprint) over flat jokers.
+        assert!(swap_keep_bonus(&Joker::new(J::Hologram, 1)) > swap_keep_bonus(&Joker::new(J::Joker, 2)));
+        assert!(swap_keep_bonus(&Joker::new(J::RideTheBus, 1)) > swap_keep_bonus(&Joker::new(J::GoldenJoker, 2)));
+        assert!(swap_keep_bonus(&Joker::new(J::Blueprint, 1)) > swap_keep_bonus(&Joker::new(J::GoldenJoker, 2)));
+
+        // 3. Burnt Joker first-discard candidate surfaces at Slot 0 when >= 2 discards remain.
+        let mut burnt = Run::new(crate::RunConfig::new("BURNT01"));
+        burnt.jokers = vec![Joker::new(J::BurntJoker, 1)];
+        burnt.hand_levels.level_up(crate::poker::HandType::Pair, 6);
+        crate::env::apply(&mut burnt, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &r) in ranks.iter().enumerate() {
+            let c = burnt.card_mut(burnt.hand[i]);
+            c.rank = r;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let dc = discard_candidates(&burnt, 13);
+        assert!(!dc.is_empty());
+        assert_eq!(
+            dc[0].mask.count_ones(),
+            2,
+            "Burnt Joker must surface leveling the primary Pair at Slot 0 on first discard"
         );
     }
 }
