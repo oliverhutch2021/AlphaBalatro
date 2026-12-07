@@ -42,6 +42,16 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_retcon",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
+UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
+    "j_blueprint",
+    "j_brainstorm",
+    "j_photograph",
+    "j_hanging_chad",
+    "j_ride_the_bus",
+    "j_burnt",
+    "j_dna",
+    "j_drivers_license",
+})
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
 
@@ -74,9 +84,11 @@ def _harvest_states(
     ls = lay["learner"][0]
     tag0_off = gs + 98
     ckeys = list(getattr(e, "CONSUMABLE_KEYS", ()))
+    jkeys = list(getattr(e, "JOKER_KEYS", ()))
     n_cons = len(ckeys)
     card_off_in_item = 4 + jw + n_cons
     seal_spec_ids = {i for i, k in enumerate(ckeys) if k in SEAL_SPECTRALS}
+    s_joker_toks = {2 + i for i, k in enumerate(jkeys) if k in UNDERBOUGHT_S_JOKERS}
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
     boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
 
@@ -95,6 +107,8 @@ def _harvest_states(
         "cash_burn": [],
         "reroll_boss": [],
         "pack_seal": [],
+        "s_joker": [],
+        "buy_and_use": [],
     }
     blinds = np.zeros(n_envs, dtype=np.int32)
     rng = np.random.default_rng(seed)
@@ -144,6 +158,16 @@ def _harvest_states(
                             if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 24.0):
                                 buckets["vouch"].append((obs[i].copy(), legal[i].copy(), vs))
                                 break
+                if j_len[i] < j_cap[i] and legal[i, tp.BUY] and len(buckets["s_joker"]) < 300:
+                    for sl in range(sn):
+                        srf = obs[i, ss + sl * sw : ss + (sl + 1) * sw]
+                        if srf[SCHEMA.ITEM_IS_JOKER] > 0.5 and round(float(srf[sw - 1]) * 5.0) <= money:
+                            jtok = round(float(srf[3 + SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2))
+                            if jtok in s_joker_toks and srf[3 + SCHEMA.JOKER_RENTAL] <= 0.5:
+                                buckets["s_joker"].append((obs[i].copy(), legal[i].copy(), sl))
+                                break
+                if legal[i, tp.BUY_AND_USE] and money >= 12.0 and len(buckets["buy_and_use"]) < 300:
+                    buckets["buy_and_use"].append((obs[i].copy(), legal[i].copy()))
                 can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
                 late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.50
                 early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
@@ -256,6 +280,8 @@ def run_awaken(a: argparse.Namespace) -> None:
     b_burn = _pack(torch, device, buckets["cash_burn"])
     b_rboss = _pack(torch, device, buckets["reroll_boss"])
     b_pseal = _pack(torch, device, buckets["pack_seal"], has_slot=True)
+    b_sjok = _pack(torch, device, buckets["s_joker"], has_slot=True)
+    b_bau = _pack(torch, device, buckets["buy_and_use"])
     assert b_anch is not None
 
     # Precompute full-head reference distributions on anchors (kind + slot + card)
@@ -298,6 +324,8 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.30)
     tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
     tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
+    tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
+    tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.20)
 
     def report(tag: str) -> None:
         model.eval()
@@ -331,6 +359,8 @@ def run_awaken(a: argparse.Namespace) -> None:
                 f"P(SVouch)={ksp(b_vouch, tp.REDEEM_VOUCHER, 'shop_vouchers'):.3f} | "
                 f"P(Leave@Burn)={kp(b_burn, tp.LEAVE_SHOP):.3f} | "
                 f"P(PackSeal)={ksp(b_pseal, tp.PACK_CHOOSE, 'pack'):.3f} | "
+                f"P(SJoker)={ksp(b_sjok, tp.BUY, 'shop_row'):.3f} | "
+                f"P(BuyAndUse)={kp(b_bau, tp.BUY_AND_USE):.3f} | "
                 f"P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
                 flush=True,
             )
@@ -406,6 +436,8 @@ def run_awaken(a: argparse.Namespace) -> None:
         step_term(b_burn, tgt_burn, None, None, 1.0, 0.0)
         step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 0.8, 0.0)
         step_term(b_pseal, tgt_pseal, tp.PACK_CHOOSE, "pack", 0.9, 0.45)
+        step_term(b_sjok, tgt_sjok, tp.BUY, "shop_row", 1.0, 0.45)
+        step_term(b_bau, tgt_bau, tp.BUY_AND_USE, None, 0.7, 0.0)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()

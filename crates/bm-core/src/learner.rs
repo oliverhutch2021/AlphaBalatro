@@ -714,6 +714,14 @@ pub fn smart_verdant_sale(run: &Run) -> Option<usize> {
     })
 }
 
+/// Whether `run` holds an active (non-debuffed, face-up) Blueprint or Brainstorm.
+pub fn has_copy_joker(run: &Run) -> bool {
+    use crate::joker_data::JokerKind as J;
+    run.jokers.iter().any(|j| {
+        !j.debuffed && !j.face_down && matches!(j.kind, J::Blueprint | J::Brainstorm)
+    })
+}
+
 /// Strictly dominant Shop auto-sale: a completely dead Perishable (`perishable == Some(0) && debuffed`) that is ALSO
 /// a Rental (`-$3/round` bleed for zero effect), unless needed as a free Ante 8 Verdant Leaf sacrifice or counted by
 /// Abstract Joker / Swashbuckler / Campfire.
@@ -820,7 +828,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     let fair = crate::observe::fair_copy(run, salt ^ 0xC4_4D5);
     let mut seen: Vec<u64> = Vec::new();
     let mut out: Vec<Candidate> = Vec::new();
-    let mut push_cand = |m: u64| {
+    let push_cand = |seen: &mut Vec<u64>, out: &mut Vec<Candidate>, m: u64| {
         if m == 0 || m.count_ones() > 5 || seen.contains(&m) {
             return;
         }
@@ -831,18 +839,31 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         });
     };
     for m in crate::planner::shape_candidates(&fair) {
-        push_cand(m);
+        push_cand(&mut seen, &mut out, m);
     }
-    // On The Eye (no repeat hand types) or locked The Mouth (only one hand type allowed), also check
-    // 1-card High Card and 2-card Pair subsets so a legal scoring play is always surfaced even when
-    // higher-rank shapes (e.g. Flush / Two Pair / Trips) are disallowed by the boss.
+    // On The Eye (no repeat hand types), locked The Mouth (only one hand type allowed), or scaled Obelisk
+    // (avoid resetting x_mult), also check 1-card High Card and 2-card Pair subsets so a legal non-resetting play
+    // is always surfaced even when higher-rank shapes are disallowed or would reset Obelisk.
+    use crate::joker_data::JokerKind as J;
     let active_boss = fair.blind.as_ref().and_then(|b| b.active_boss());
-    if matches!(active_boss, Some(crate::blinds::Boss::Eye | crate::blinds::Boss::Mouth)) {
+    let obelisk_max_played = if fair.hands_left >= 2
+        && fair
+            .jokers
+            .iter()
+            .any(|j| j.kind == J::Obelisk && !j.debuffed && j.x_mult >= 1.55)
+    {
+        fair.hand_levels.hands.iter().map(|h| h.played).max().unwrap_or(0)
+    } else {
+        0
+    };
+    if matches!(active_boss, Some(crate::blinds::Boss::Eye | crate::blinds::Boss::Mouth))
+        || obelisk_max_played > 0
+    {
         let forced = fair.forced_card();
         let n = fair.hand.len();
         for i in 0..n {
             if forced.is_none_or(|f| f == i) {
-                push_cand(1u64 << i);
+                push_cand(&mut seen, &mut out, 1u64 << i);
             }
             for j in (i + 1)..n {
                 if forced.is_some_and(|f| f != i && f != j) {
@@ -851,8 +872,73 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 let ci = fair.card(fair.hand[i]);
                 let cj = fair.card(fair.hand[j]);
                 if !ci.face_down && !cj.face_down && ci.rank == cj.rank {
-                    push_cand((1u64 << i) | (1u64 << j));
+                    push_cand(&mut seen, &mut out, (1u64 << i) | (1u64 << j));
                 }
+            }
+        }
+    }
+    // Blackboard (x3 Mult if all cards held in hand are Spades/Clubs): try combining existing shapes with all
+    // visible non-black cards when <= 5 cards total so x3 Blackboard-clearing plays surface cleanly.
+    if fair.jokers.iter().any(|j| j.kind == J::Blackboard && !j.debuffed) {
+        let sm = fair.smeared();
+        let forced = fair.forced_card();
+        let red_mask: u64 = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                !c.face_down
+                    && !(c.counts_for_flush(crate::card::Suit::Clubs, sm)
+                        || c.counts_for_flush(crate::card::Suit::Spades, sm))
+            })
+            .fold(0u64, |acc, i| acc | (1u64 << i));
+        if red_mask != 0 && red_mask.count_ones() <= 5 {
+            if forced.is_none_or(|f| (red_mask >> f) & 1 == 1) {
+                push_cand(&mut seen, &mut out, red_mask);
+            }
+            let base_masks: Vec<u64> = out.iter().map(|c| c.mask).collect();
+            for bm in base_masks {
+                let comb = bm | red_mask;
+                if comb != bm
+                    && comb.count_ones() <= 5
+                    && forced.is_none_or(|f| (comb >> f) & 1 == 1)
+                {
+                    push_cand(&mut seen, &mut out, comb);
+                }
+            }
+        }
+    }
+    // Square Joker (+4 permanent Chips on every exact 4-card play): pad top <4-card candidates to 4 cards with
+    // lowest-value non-protected trash cards so Square Joker scales reliably without losing score.
+    let has_square = fair.jokers.iter().any(|j| j.kind == J::SquareJoker && !j.debuffed)
+        && fair.hand.len() >= 4
+        && active_boss != Some(crate::blinds::Boss::Psychic);
+    if has_square {
+        let mut pad_order: Vec<usize> = (0..fair.hand.len()).collect();
+        pad_order.sort_by(|&a, &b| {
+            let ka = crate::planner::worth_holding(&fair, a);
+            let kb = crate::planner::worth_holding(&fair, b);
+            ka.cmp(&kb).then_with(|| {
+                crate::value::card_value(&fair, fair.hand[a])
+                    .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+            })
+        });
+        let base_masks: Vec<u64> = out
+            .iter()
+            .filter(|c| c.mask.count_ones() < 4)
+            .take(6)
+            .map(|c| c.mask)
+            .collect();
+        for bm in base_masks {
+            let mut m = bm;
+            for &pi in &pad_order {
+                if m.count_ones() == 4 {
+                    break;
+                }
+                if (m >> pi) & 1 == 0 {
+                    m |= 1u64 << pi;
+                }
+            }
+            if m.count_ones() == 4 {
+                push_cand(&mut seen, &mut out, m);
             }
         }
     }
@@ -870,6 +956,19 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     });
     out.truncate(PLAY_CANDS);
 
+    // Square Joker promotion: if Slot 0 has != 4 cards and an exact 4-card candidate scores >= 99% of Slot 0,
+    // promote the 4-card play to Slot 0 so Square Joker banks +4 permanent Chips.
+    if has_square && out.first().is_some_and(|c| c.mask.count_ones() != 4) {
+        let top_score = out[0].score.score;
+        if let Some(pos) = out
+            .iter()
+            .position(|c| c.mask.count_ones() == 4 && c.score.score >= top_score * 0.99)
+        {
+            let sq = out.remove(pos);
+            out.insert(0, sq);
+        }
+    }
+
     // Held-value protection (Blue Seal, Steel, Gold, or throwable Purple Seal):
     // - On a clearing hand (`out[0].score >= needed`), promote the best blind-clearing play that keeps them in hand.
     // - On early non-clearing hands (`hands_left >= 2`), promote a keep-value play scoring >= 75% of `out[0]` so
@@ -878,6 +977,23 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         .blind
         .as_ref()
         .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
+    // Scaled Obelisk anti-reset protection: on non-clearing early hands (`hands_left >= 2`), if Slot 0 would play
+    // the most-played hand and reset scaled Obelisk back to x1.0, promote the best non-resetting play (>= 40% score).
+    if obelisk_max_played > 0
+        && out.first().is_some_and(|c| {
+            c.score.score < needed
+                && fair.hand_levels.hands[c.score.hand as usize].played == obelisk_max_played
+        })
+    {
+        let min_keep = out[0].score.score * 0.40;
+        if let Some(pos) = out.iter().position(|c| {
+            fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
+                && c.score.score >= min_keep
+        }) {
+            let safe = out.remove(pos);
+            out.insert(0, safe);
+        }
+    }
     let clearing_now = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
     let early_hand = !clearing_now && fair.hands_left >= 2 && out.first().is_some_and(|c| c.score.score > 0.0);
     if clearing_now || early_hand {
@@ -1924,5 +2040,77 @@ mod tests {
         assert!(!dc.is_empty());
         assert_ne!(dc[0].mask & (1u64 << 4), 0, "Slot 0 discard must throw Purple Seal when consumable room is open");
         assert_eq!(dc[0].mask & ((1u64 << 2) | (1u64 << 3)), 0, "Smart discard must protect Blue Seal and Gold Card");
+    }
+
+    #[test]
+    fn blackboard_square_and_obelisk_candidates_prevent_joker_sabotage() {
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. Blackboard: 6 Spades/Clubs + 2 red Hearts -> Slot 0 splashes both Hearts to trigger x3 Mult!
+        let mut bb = Run::new(crate::RunConfig::new("BBOARD1"));
+        bb.jokers = vec![Joker::new(J::Blackboard, 1)];
+        crate::env::apply(&mut bb, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let ranks = [
+            Rank::Ace, Rank::Ace, Rank::Nine, Rank::Seven,
+            Rank::Five, Rank::Four, Rank::Three, Rank::Two,
+        ];
+        for (i, &r) in ranks.iter().enumerate() {
+            let c = bb.card_mut(bb.hand[i]);
+            c.rank = r;
+            c.suit = if i >= 6 { Suit::Hearts } else { Suit::Spades };
+            c.enhancement = Enhancement::None;
+        }
+        let pc_bb = play_candidates(&bb, 3);
+        assert!(!pc_bb.is_empty());
+        assert_eq!(
+            pc_bb[0].mask & ((1u64 << 6) | (1u64 << 7)),
+            (1u64 << 6) | (1u64 << 7),
+            "Blackboard Slot 0 must play both red cards so remaining hand is all Spades/Clubs (x3 Mult)"
+        );
+
+        // 2. Square Joker: Pair of Kings + trash -> Slot 0 pads to exact 4 cards!
+        let mut sq = Run::new(crate::RunConfig::new("SQUARE1"));
+        sq.jokers = vec![Joker::new(J::SquareJoker, 1)];
+        crate::env::apply(&mut sq, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let sranks = [
+            Rank::King, Rank::King, Rank::Ten, Rank::Eight,
+            Rank::Six, Rank::Five, Rank::Three, Rank::Two,
+        ];
+        for (i, &r) in sranks.iter().enumerate() {
+            let c = sq.card_mut(sq.hand[i]);
+            c.rank = r;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_sq = play_candidates(&sq, 5);
+        assert!(!pc_sq.is_empty());
+        assert_eq!(pc_sq[0].mask.count_ones(), 4, "Square Joker Slot 0 must pad Pair to exact 4 cards");
+
+        // 3. Scaled Obelisk (x2.0): Pair is most-played (10), High Card is 2, non-clearing hand -> Slot 0 avoids Pair!
+        let mut ob = Run::new(crate::RunConfig::new("OBELISK1"));
+        let mut ob_j = Joker::new(J::Obelisk, 1);
+        ob_j.x_mult = 2.0;
+        ob.jokers = vec![ob_j];
+        ob.hand_levels.hands[HandType::Pair as usize].played = 10;
+        ob.hand_levels.hands[HandType::HighCard as usize].played = 2;
+        ob.hand_levels.hands[HandType::TwoPair as usize].played = 2;
+        crate::env::apply(&mut ob, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        ob.blind.as_mut().unwrap().chips = 1_000_000.0; // non-clearing early hand
+        for (i, &r) in sranks.iter().enumerate() {
+            let c = ob.card_mut(ob.hand[i]);
+            c.rank = r;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_ob = play_candidates(&ob, 9);
+        assert!(!pc_ob.is_empty());
+        assert_ne!(
+            pc_ob[0].score.hand,
+            HandType::Pair,
+            "Scaled Obelisk Slot 0 must avoid resetting on most-played hand when non-clearing"
+        );
     }
 }

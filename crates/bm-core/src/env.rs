@@ -300,6 +300,52 @@ pub fn run_auto_premoves(
             }
             action
         }
+        Action::SelectBlind if run.phase == Phase::BlindSelect => {
+            use crate::joker_data::JokerKind as J;
+            if crate::learner::has_copy_joker(run) {
+                let target = [
+                    (J::Burglar, true),
+                    (J::Certificate, true),
+                    (J::Cartomancer, run.consumable_room_now()),
+                    (J::RiffRaff, (run.jokers.len() as i32) < run.joker_slots),
+                    (J::MarbleJoker, true),
+                ]
+                .into_iter()
+                .find_map(|(k, cond)| {
+                    (cond && run.jokers.iter().any(|j| j.kind == k && !j.debuffed && !j.face_down))
+                        .then_some(k)
+                });
+                if let Some(tk) = target {
+                    try_auto_copy_utility_joker(run, tk, &mut exec);
+                }
+            }
+            action
+        }
+        Action::LeaveShop if run.phase == Phase::Shop => {
+            use crate::joker_data::JokerKind as J;
+            if crate::learner::has_copy_joker(run)
+                && !run.consumables.is_empty()
+                && run.jokers.iter().any(|j| j.kind == J::Perkeo && !j.debuffed && !j.face_down)
+            {
+                try_auto_copy_utility_joker(run, J::Perkeo, &mut exec);
+            }
+            action
+        }
+        Action::Discard(mask)
+            if run.phase == Phase::Round
+                && run.discards_used_round == 0
+                && run.discards_left > 0
+                && mask != 0
+                && mask.count_ones() <= 5 =>
+        {
+            use crate::joker_data::JokerKind as J;
+            if crate::learner::has_copy_joker(run)
+                && run.jokers.iter().any(|j| j.kind == J::BurntJoker && !j.debuffed && !j.face_down)
+            {
+                try_auto_copy_utility_joker(run, J::BurntJoker, &mut exec);
+            }
+            action
+        }
         Action::Buy(slot) if run.phase == Phase::Shop => {
             let swap_cost = run
                 .shop
@@ -361,6 +407,67 @@ fn try_auto_orient_death(
         return None;
     }
     Some((1u64 << (right - 1)) | (1u64 << right))
+}
+
+/// Position Blueprint / Brainstorm onto a non-scoring utility joker (`Burglar`, `Certificate`, `Cartomancer`,
+/// `RiffRaff`, `MarbleJoker`, `Perkeo`, `BurntJoker`) via legal `MoveJoker` pre-moves while keeping
+/// `CeremonialDagger` safely at the rightmost slot.
+fn try_auto_copy_utility_joker(
+    run: &mut Run,
+    target: crate::joker_data::JokerKind,
+    exec: &mut impl FnMut(&mut Run, MoveKind, u64) -> bool,
+) {
+    use crate::joker_data::JokerKind as J;
+    if run.jokers.len() < 2 || run.jokers.iter().any(|j| j.face_down) {
+        return;
+    }
+    let has_bs = run.jokers.iter().any(|j| j.kind == J::Brainstorm && !j.debuffed);
+    if has_bs {
+        if let Some(ti) = run.jokers.iter().position(|j| j.kind == target && !j.debuffed) {
+            if ti != 0 && !exec(run, MoveKind::MoveJoker, ti as u64) {
+                return;
+            }
+        }
+    }
+    let mut moved_bp = 0usize;
+    let max_bp = run.jokers.iter().filter(|j| j.kind == J::Blueprint && !j.debuffed).count();
+    while moved_bp < max_bp {
+        let Some(ti) = run.jokers.iter().position(|j| j.kind == target && !j.debuffed) else {
+            break;
+        };
+        let mut chain_left = ti;
+        while chain_left > 0
+            && run.jokers[chain_left - 1].kind == J::Blueprint
+            && !run.jokers[chain_left - 1].debuffed
+        {
+            chain_left -= 1;
+        }
+        let Some(bp) = run.jokers.iter().enumerate().find_map(|(idx, j)| {
+            (j.kind == J::Blueprint && !j.debuffed && (idx < chain_left || idx > ti)).then_some(idx)
+        }) else {
+            break;
+        };
+        let dest = if bp > chain_left { chain_left } else { chain_left - 1 };
+        if bp == dest || !exec(run, MoveKind::MoveJoker, (bp | (dest << 8)) as u64) {
+            break;
+        }
+        moved_bp += 1;
+    }
+    // Keep Ceremonial Dagger strictly rightmost so it never eats a joker on SelectBlind.
+    let n = run.jokers.len();
+    for _ in 0..n {
+        let Some(di) = run
+            .jokers
+            .iter()
+            .take(n.saturating_sub(1))
+            .position(|j| j.kind == J::CeremonialDagger)
+        else {
+            break;
+        };
+        if !exec(run, MoveKind::MoveJoker, (di | ((n - 1) << 8)) as u64) {
+            break;
+        }
+    }
 }
 
 /// Which move kinds are legal now (arguments still have to be valid).
@@ -981,6 +1088,9 @@ impl Env {
         } else {
             None
         };
+        let restore_jokers = self.auto
+            && matches!(action, Action::SelectBlind | Action::Discard(_))
+            && crate::learner::has_copy_joker(&self.run);
         let applied = apply(&mut self.run, k, arg).is_ok();
         let mut refused = !applied;
         if self.auto && !refused {
@@ -1005,6 +1115,26 @@ impl Env {
         self.tally.after(&self.run, pending, refused);
         if applied {
             self.log.push((k as i64, arg));
+            if restore_jokers
+                && self.run.phase == Phase::Round
+                && !self.run.won
+                && !self.run.jokers.iter().any(|j| j.face_down)
+            {
+                for _ in 0..AUTO_MAX {
+                    let Some(m) = crate::teacher::reorder(&self.run) else {
+                        break;
+                    };
+                    if m.0 != MoveKind::MoveJoker {
+                        break;
+                    }
+                    let p = Tally::before(&self.run, m.0, m.1);
+                    if apply(&mut self.run, m.0, m.1).is_err() {
+                        break;
+                    }
+                    self.tally.after(&self.run, p, false);
+                    self.log.push((m.0 as i64, m.1));
+                }
+            }
         }
         let won = self.run.won;
         let done = won || self.run.phase == Phase::GameOver;
@@ -1903,6 +2033,43 @@ mod learner_tests {
         }
         assert_eq!(
             replay2.jokers.iter().map(|j| j.kind).collect::<Vec<_>>(),
+            e.run.jokers.iter().map(|j| j.kind).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn auto_blueprint_copies_burglar_on_select_blind_then_restores_cavendish_and_replays() {
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let mut e = Env::new(77, 1);
+        e.auto = true;
+        e.run.phase = Phase::BlindSelect;
+        e.run.jokers = vec![
+            Joker::new(J::Burglar, 1),
+            Joker::new(J::Blueprint, 2),
+            Joker::new(J::Cavendish, 3),
+        ];
+        let base = e.run.clone();
+        let log_before = e.log.len();
+        let base_hands = e.run.hands_per_round;
+        let info = e.step(MoveKind::SelectBlind as i64, 0);
+        assert!(!info.refused);
+        assert_eq!(e.run.phase, Phase::Round);
+        // Burglar (+3) copied by Blueprint (+3) = +6 hands!
+        assert_eq!(e.run.hands_left, base_hands + 6, "Blueprint must copy Burglar on SelectBlind for +6 hands");
+        // Immediately restored to scoring order: Blueprint left of Cavendish!
+        let kinds: Vec<J> = e.run.jokers.iter().map(|j| j.kind).collect();
+        let bp_i = kinds.iter().position(|&k| k == J::Blueprint).unwrap();
+        assert_eq!(kinds.get(bp_i + 1), Some(&J::Cavendish), "Blueprint must restore onto Cavendish after SelectBlind: {kinds:?}");
+        // Full replay bit-exact!
+        let mut replay = base;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(replay.hands_left, e.run.hands_left);
+        assert_eq!(
+            replay.jokers.iter().map(|j| j.kind).collect::<Vec<_>>(),
             e.run.jokers.iter().map(|j| j.kind).collect::<Vec<_>>()
         );
     }
