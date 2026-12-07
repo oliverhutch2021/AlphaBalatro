@@ -242,12 +242,34 @@ pub fn run_auto_premoves(
 ) -> Action {
     match action {
         Action::Play(mask) if run.phase == Phase::Round && run.hands_left > 0 => {
+            use crate::joker_data::JokerKind as J;
             let n = run.hand.len();
             let valid = mask != 0
                 && mask.count_ones() <= 5
                 && (n >= 64 || (mask >> n) == 0)
                 && run.forced_card().is_none_or(|f| (mask >> f) & 1 == 1);
-            let want_jokers = valid && crate::learner::joker_order_matters(run);
+            // First-hand 1-card DNA play: auto-copy DNA with Blueprint/Brainstorm for 2 permanent clones!
+            let copy_dna = valid
+                && run.hands_played_round == 0
+                && mask.count_ones() == 1
+                && crate::learner::has_copy_joker(run)
+                && !run.jokers.iter().any(|j| j.face_down)
+                && run.jokers.iter().any(|j| j.kind == J::DNA && !j.debuffed && !j.face_down);
+            // Non-final hand Vagabond play when money <= $4 and consumable room open: 2 free Tarots!
+            let copy_vagabond = valid
+                && !copy_dna
+                && run.hands_left >= 2
+                && run.money <= 4
+                && run.consumable_room_now()
+                && crate::learner::has_copy_joker(run)
+                && !run.jokers.iter().any(|j| j.face_down)
+                && run.jokers.iter().any(|j| j.kind == J::Vagabond && !j.debuffed && !j.face_down);
+            if copy_dna {
+                try_auto_copy_utility_joker(run, J::DNA, &mut exec);
+            } else if copy_vagabond {
+                try_auto_copy_utility_joker(run, J::Vagabond, &mut exec);
+            }
+            let want_jokers = valid && !copy_dna && !copy_vagabond && crate::learner::joker_order_matters(run);
             let want_cards = valid && crate::learner::play_order_matters(run, mask);
             if !want_jokers && !want_cards {
                 return action;
@@ -348,18 +370,53 @@ pub fn run_auto_premoves(
             }
             action
         }
+        Action::OpenBooster(_) if run.phase == Phase::Shop => {
+            use crate::joker_data::JokerKind as J;
+            if crate::learner::has_copy_joker(run)
+                && run.consumable_room_now()
+                && !run.jokers.iter().any(|j| j.face_down)
+                && run.jokers.iter().any(|j| j.kind == J::Hallucination && !j.debuffed && !j.face_down)
+            {
+                try_auto_copy_utility_joker(run, J::Hallucination, &mut exec);
+            }
+            action
+        }
         Action::Discard(mask)
             if run.phase == Phase::Round
-                && run.discards_used_round == 0
                 && run.discards_left > 0
                 && mask != 0
                 && mask.count_ones() <= 5 =>
         {
             use crate::joker_data::JokerKind as J;
-            if crate::learner::has_copy_joker(run)
-                && run.jokers.iter().any(|j| j.kind == J::BurntJoker && !j.debuffed && !j.face_down)
-            {
-                try_auto_copy_utility_joker(run, J::BurntJoker, &mut exec);
+            if crate::learner::has_copy_joker(run) && !run.jokers.iter().any(|j| j.face_down) {
+                let has_active = |k: J| run.jokers.iter().any(|j| j.kind == k && !j.debuffed && !j.face_down);
+                let target = if run.discards_used_round == 0 && has_active(J::BurntJoker) {
+                    Some(J::BurntJoker)
+                } else if has_active(J::MailInRebate)
+                    && (0..run.hand.len()).any(|i| {
+                        (mask >> i) & 1 == 1
+                            && !run.card(run.hand[i]).face_down
+                            && !run.card(run.hand[i]).debuffed
+                            && run.card(run.hand[i]).rank_id() == Some(run.mail_rank.id())
+                    })
+                {
+                    Some(J::MailInRebate)
+                } else if has_active(J::FacelessJoker) {
+                    let par = run.pareidolia();
+                    let faces = (0..run.hand.len())
+                        .filter(|&i| {
+                            (mask >> i) & 1 == 1
+                                && !run.card(run.hand[i]).face_down
+                                && run.card(run.hand[i]).is_face(par)
+                        })
+                        .count();
+                    (faces >= 3).then_some(J::FacelessJoker)
+                } else {
+                    None
+                };
+                if let Some(tk) = target {
+                    try_auto_copy_utility_joker(run, tk, &mut exec);
+                }
             }
             action
         }
@@ -1106,7 +1163,7 @@ impl Env {
             None
         };
         let restore_jokers = self.auto
-            && matches!(action, Action::SelectBlind | Action::Discard(_))
+            && matches!(action, Action::SelectBlind | Action::Discard(_) | Action::Play(_))
             && crate::learner::has_copy_joker(&self.run);
         let applied = apply(&mut self.run, k, arg).is_ok();
         let mut refused = !applied;
@@ -2132,5 +2189,70 @@ mod learner_tests {
             apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
         }
         assert!((replay.round_chips - e.run.round_chips).abs() < 1e-6);
+    }
+
+    #[test]
+    fn auto_blueprint_copies_dna_and_mail_in_rebate_and_replays_bit_exact() {
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Blueprint + DNA on first-hand 1-card Play -> 2 permanent clones added to deck (+2 deck size)!
+        let mut e = Env::new(91, 1);
+        e.auto = true;
+        e.run.jokers = vec![
+            Joker::new(J::DNA, 1),
+            Joker::new(J::Blueprint, 2),
+            Joker::new(J::Cavendish, 3),
+        ];
+        apply(&mut e.run, MoveKind::SelectBlind, 0).unwrap();
+        e.run.blind.as_mut().unwrap().chips = 1_000_000.0;
+        let deck_before = e.run.playing_cards.len();
+        let base = e.run.clone();
+        let log_before = e.log.len();
+        let info = e.step(MoveKind::Play as i64, 0b1u64);
+        assert!(!info.refused);
+        assert_eq!(
+            e.run.playing_cards.len(),
+            deck_before + 2,
+            "Blueprint must copy DNA on first-hand 1-card play for 2 permanent clones"
+        );
+        let mut replay = base;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(replay.playing_cards.len(), e.run.playing_cards.len());
+
+        // 2. Blueprint + Mail-In Rebate on Discard matching rank -> +$10 instead of +$5!
+        let mut e2 = Env::new(92, 1);
+        e2.auto = true;
+        e2.run.jokers = vec![
+            Joker::new(J::MailInRebate, 1),
+            Joker::new(J::Blueprint, 2),
+            Joker::new(J::Cavendish, 3),
+        ];
+        e2.run.mail_rank = Rank::Ace;
+        apply(&mut e2.run, MoveKind::SelectBlind, 0).unwrap();
+        {
+            let c = e2.run.card_mut(e2.run.hand[0]);
+            c.rank = Rank::Ace;
+            c.suit = Suit::Spades;
+            c.enhancement = Enhancement::None;
+        }
+        let m_before = e2.run.money;
+        let base2 = e2.run.clone();
+        let log_before2 = e2.log.len();
+        let info2 = e2.step(MoveKind::Discard as i64, 0b1u64);
+        assert!(!info2.refused);
+        assert_eq!(
+            e2.run.money,
+            m_before + 10,
+            "Blueprint must copy Mail-In Rebate on matching-rank discard for +$10"
+        );
+        let mut replay2 = base2;
+        for &(mk, marg) in &e2.log[log_before2..] {
+            apply(&mut replay2, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert_eq!(replay2.money, e2.run.money);
     }
 }

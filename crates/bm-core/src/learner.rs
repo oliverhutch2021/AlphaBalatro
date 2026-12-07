@@ -1664,8 +1664,50 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
     let purple_mask: u64 = (0..fair.hand.len())
         .filter(|&i| crate::planner::pays_thrown(&fair, i))
         .fold(0u64, |m, i| m | (1u64 << i));
+    // Boss-aware discard plan filtering for The Mouth (locked hand type) and The Eye (banned hand types):
+    // prevent wasting discards digging for banned hand types that score 0.
+    let active_boss = fair.blind.as_ref().and_then(|b| b.active_boss());
+    let mouth_locked = (active_boss == Some(Boss::Mouth))
+        .then(|| fair.blind.as_ref().and_then(|b| b.mouth_hand))
+        .flatten();
+    let eye_banned = (active_boss == Some(Boss::Eye))
+        .then(|| fair.blind.as_ref().map(|b| &b.eye_hands))
+        .flatten();
+    let plan_legal = |plan: &Plan| -> bool {
+        use crate::poker::HandType as H;
+        if let Some(mh) = mouth_locked {
+            return match plan {
+                Plan::Best => best.0 > 0.0,
+                Plan::Flush(_) => matches!(mh, H::Flush | H::StraightFlush | H::FlushHouse | H::FlushFive),
+                Plan::Straight(_) => matches!(mh, H::Straight | H::StraightFlush),
+                Plan::House(_, _) => matches!(mh, H::FullHouse | H::TwoPair | H::FlushHouse),
+                Plan::Kind(_) => matches!(
+                    mh,
+                    H::Pair | H::TwoPair | H::ThreeOfAKind | H::FourOfAKind | H::FiveOfAKind | H::FullHouse
+                ),
+            };
+        }
+        if let Some(eye) = eye_banned {
+            return match plan {
+                Plan::Best => best.0 > 0.0,
+                Plan::Flush(_) => !eye.contains(H::Flush) || !eye.contains(H::StraightFlush),
+                Plan::Straight(_) => !eye.contains(H::Straight) || !eye.contains(H::StraightFlush),
+                Plan::House(_, _) => !eye.contains(H::FullHouse) || !eye.contains(H::TwoPair),
+                Plan::Kind(_) => {
+                    !eye.contains(H::Pair)
+                        || !eye.contains(H::ThreeOfAKind)
+                        || !eye.contains(H::FourOfAKind)
+                        || !eye.contains(H::TwoPair)
+                }
+            };
+        }
+        true
+    };
+    let all_plans = crate::planner::options_for(&fair);
+    let filtered: Vec<Plan> = all_plans.iter().copied().filter(plan_legal).collect();
+    let plans_to_use = if filtered.is_empty() { all_plans } else { filtered };
     let mut out: Vec<DiscardCand> = Vec::new();
-    for plan in crate::planner::options_for(&fair) {
+    for plan in plans_to_use {
         let mut keep = match plan {
             Plan::Best => best.1,
             p => p.keep(&hand),
@@ -1812,6 +1854,36 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
                 out.insert(pos, cand);
             }
             out.truncate(DISCARD_CANDS);
+        }
+    }
+    // Mail-In Rebate ($5 per discarded card of `mail_rank`, $10 with Blueprint/Brainstorm): surface a throw
+    // including all visible non-debuffed `mail_rank` cards when current hand doesn't already clear.
+    if fair.jokers.iter().any(|j| {
+        j.kind == crate::joker_data::JokerKind::MailInRebate && !j.debuffed
+    }) && best.0 < needed_disc
+    {
+        let mail_mask: u64 = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                !c.face_down && !c.debuffed && c.rank_id() == Some(fair.mail_rank.id())
+            })
+            .fold(0u64, |m, i| m | (1u64 << i));
+        if mail_mask != 0 && !out.iter().any(|d| (d.mask & mail_mask) == mail_mask) {
+            let mask = crate::planner::throw_smart(&fair, &hand, best.1 & !mail_mask & !purple_mask);
+            if mask != 0 && (mask & mail_mask) != 0 {
+                let cand = DiscardCand {
+                    mask,
+                    plan: 0,
+                    kept: (fair.hand.len() as u32).saturating_sub(mask.count_ones()),
+                    need: 0,
+                    outs: 0,
+                    pile,
+                };
+                out.retain(|d| d.mask != mask);
+                let pos = usize::from(!out.is_empty() && (out[0].mask & purple_mask) != 0);
+                out.insert(pos, cand);
+                out.truncate(DISCARD_CANDS);
+            }
         }
     }
     // Purple Seal free-Tarot discard candidate: whenever consumable room is open and visible Purple Seal cards exist
@@ -2732,6 +2804,73 @@ mod tests {
             pc_mo[0].score.hand,
             HandType::FullHouse,
             "The Mouth Hand 1 must not lock into a fragile unplayed Full House over leveled Pair"
+        );
+    }
+
+    #[test]
+    fn mouth_eye_boss_aware_discards_and_mail_in_rebate_surface_cleanly() {
+        use crate::blinds::{BlindKind, Boss};
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. The Mouth locked to Flush with 4 Spades + Pair of Aces (Hearts/Clubs):
+        //    must dig strictly for the Flush (keep all 4 Spades), NOT keep the banned Pair of Aces!
+        let mut r = Run::new(crate::RunConfig::new("MOUTHD1"));
+        crate::env::apply(&mut r, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        r.force_blind(BlindKind::Boss(Boss::Mouth));
+        r.blind.as_mut().unwrap().mouth_hand = Some(HandType::Flush);
+        r.blind.as_mut().unwrap().chips = 50_000.0;
+        let specs = [
+            (Rank::King, Suit::Spades),
+            (Rank::Ten, Suit::Spades),
+            (Rank::Seven, Suit::Spades),
+            (Rank::Four, Suit::Spades),
+            (Rank::Ace, Suit::Hearts),
+            (Rank::Ace, Suit::Clubs),
+            (Rank::Nine, Suit::Diamonds),
+            (Rank::Two, Suit::Hearts),
+        ];
+        r.hand.truncate(8);
+        for (i, &(rk, su)) in specs.iter().enumerate() {
+            let c = r.card_mut(r.hand[i]);
+            c.rank = rk;
+            c.suit = su;
+            c.enhancement = Enhancement::None;
+        }
+        let dc = discard_candidates(&r, 11);
+        assert!(!dc.is_empty());
+        assert_eq!(dc[0].plan, 1, "The Mouth locked to Flush must prioritize Flush dig (plan=1)");
+        assert_eq!(dc[0].mask & 0b1111u64, 0, "Flush dig must keep all 4 Spades");
+
+        // 2. The Eye with Flush already played: must NOT offer a Flush dig (plan=1) when Straight/Kind is legal.
+        let mut eye = r.clone();
+        eye.force_blind(BlindKind::Boss(Boss::Eye));
+        eye.blind.as_mut().unwrap().eye_hands.insert(HandType::Flush);
+        eye.blind.as_mut().unwrap().eye_hands.insert(HandType::StraightFlush);
+        let dc_eye = discard_candidates(&eye, 13);
+        assert!(
+            dc_eye.iter().all(|d| d.plan != 1),
+            "The Eye with Flush+StraightFlush already played must not suggest Flush digs"
+        );
+
+        // 3. Mail-In Rebate ($5/card): must surface a discard throwing visible matching-rank card.
+        let mut mr = Run::new(crate::RunConfig::new("MAIL01"));
+        mr.jokers = vec![Joker::new(J::MailInRebate, 1)];
+        mr.mail_rank = Rank::Seven;
+        crate::env::apply(&mut mr, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        mr.blind.as_mut().unwrap().chips = 50_000.0;
+        for (i, &(rk, su)) in specs.iter().enumerate() {
+            let c = mr.card_mut(mr.hand[i]);
+            c.rank = rk;
+            c.suit = su;
+            c.enhancement = Enhancement::None;
+        }
+        let dc_mr = discard_candidates(&mr, 19);
+        assert!(
+            dc_mr.iter().any(|d| (d.mask >> 2) & 1 == 1),
+            "Mail-In Rebate must surface a discard throwing the matching Seven (pos 2)"
         );
     }
 }
