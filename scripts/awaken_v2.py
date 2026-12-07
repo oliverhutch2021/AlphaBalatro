@@ -41,6 +41,7 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_directors_cut",
     "v_retcon",
 })
+SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
 
@@ -66,11 +67,16 @@ def _harvest_states(
 ) -> dict[str, list[tuple[Any, ...]]]:
     e = tp.engine()
     gs = lay["global"][0]
+    jw = lay["jokers"][2]
     ss, sn, sw = lay["shop_row"]
     ps_off, pn_slots, pw_feat = lay["pack"]
     vs_off, vn_slots, vw_feat = lay["shop_vouchers"]
     ls = lay["learner"][0]
     tag0_off = gs + 98
+    ckeys = list(getattr(e, "CONSUMABLE_KEYS", ()))
+    n_cons = len(ckeys)
+    card_off_in_item = 4 + jw + n_cons
+    seal_spec_ids = {i for i, k in enumerate(ckeys) if k in SEAL_SPECTRALS}
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
     boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
 
@@ -88,6 +94,7 @@ def _harvest_states(
         "vouch": [],
         "cash_burn": [],
         "reroll_boss": [],
+        "pack_seal": [],
     }
     blinds = np.zeros(n_envs, dtype=np.int32)
     rng = np.random.default_rng(seed)
@@ -147,16 +154,31 @@ def _harvest_states(
                     and len(buckets["cash_burn"]) < 500
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
-            elif ph == 4 and j_len[i] == j_cap[i] and legal[i, tp.PACK_CHOOSE] and len(buckets["swap_pack"]) < 300:
-                best_s, best_dln = -1, 0.15
-                for sl in range(pn_slots):
-                    pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
-                    if pkf[SCHEMA.ITEM_IS_JOKER] > 0.5 and pkf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
-                        dln = float(obs[i, ls + 14 + 2 * sl])
-                        if dln > best_dln:
-                            best_dln, best_s = dln, sl
-                if best_s >= 0:
-                    buckets["swap_pack"].append((obs[i].copy(), legal[i].copy(), best_s))
+            elif ph == 4 and legal[i, tp.PACK_CHOOSE]:
+                if j_len[i] == j_cap[i] and len(buckets["swap_pack"]) < 300:
+                    best_s, best_dln = -1, 0.15
+                    for sl in range(pn_slots):
+                        pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
+                        if pkf[SCHEMA.ITEM_IS_JOKER] > 0.5 and pkf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
+                            dln = float(obs[i, ls + 14 + 2 * sl])
+                            if dln > best_dln:
+                                best_dln, best_s = dln, sl
+                    if best_s >= 0:
+                        buckets["swap_pack"].append((obs[i].copy(), legal[i].copy(), best_s))
+                if len(buckets["pack_seal"]) < 400:
+                    for sl in range(pn_slots):
+                        pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
+                        is_std_seal = (
+                            pkf[SCHEMA.ITEM_IS_CARD] > 0.5
+                            and pkf[card_off_in_item + 33 : card_off_in_item + 37].max() > 0.5
+                        )
+                        is_spec_seal = False
+                        if pkf[SCHEMA.ITEM_IS_CONS] > 0.5 and n_cons > 0:
+                            coh = pkf[3 + jw : 3 + jw + n_cons]
+                            is_spec_seal = coh.max() > 0.5 and int(np.argmax(coh)) in seal_spec_ids
+                        if is_std_seal or is_spec_seal:
+                            buckets["pack_seal"].append((obs[i].copy(), legal[i].copy(), sl))
+                            break
 
         with torch.no_grad():
             kind, slot, to, cards, _, _ = pp_ref.act(
@@ -233,6 +255,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     b_vouch = _pack(torch, device, buckets["vouch"], has_slot=True)
     b_burn = _pack(torch, device, buckets["cash_burn"])
     b_rboss = _pack(torch, device, buckets["reroll_boss"])
+    b_pseal = _pack(torch, device, buckets["pack_seal"], has_slot=True)
     assert b_anch is not None
 
     # Precompute full-head reference distributions on anchors (kind + slot + card)
@@ -274,6 +297,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_vouch = ref_mix(b_vouch, tp.REDEEM_VOUCHER, 0.25)
     tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.30)
     tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
+    tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
 
     def report(tag: str) -> None:
         model.eval()
@@ -305,7 +329,9 @@ def run_awaken(a: argparse.Namespace) -> None:
                 f"P(SwapShop)={ksp(b_sw_s, tp.BUY, 'shop_row'):.3f} | "
                 f"P(SwapPack)={ksp(b_sw_p, tp.PACK_CHOOSE, 'pack'):.3f} | "
                 f"P(SVouch)={ksp(b_vouch, tp.REDEEM_VOUCHER, 'shop_vouchers'):.3f} | "
-                f"P(Leave@Burn)={kp(b_burn, tp.LEAVE_SHOP):.3f} | P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
+                f"P(Leave@Burn)={kp(b_burn, tp.LEAVE_SHOP):.3f} | "
+                f"P(PackSeal)={ksp(b_pseal, tp.PACK_CHOOSE, 'pack'):.3f} | "
+                f"P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
                 flush=True,
             )
 
@@ -379,6 +405,7 @@ def run_awaken(a: argparse.Namespace) -> None:
         step_term(b_vouch, tgt_vouch, tp.REDEEM_VOUCHER, "shop_vouchers", 1.0, 0.45)
         step_term(b_burn, tgt_burn, None, None, 1.0, 0.0)
         step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 0.8, 0.0)
+        step_term(b_pseal, tgt_pseal, tp.PACK_CHOOSE, "pack", 0.9, 0.45)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()

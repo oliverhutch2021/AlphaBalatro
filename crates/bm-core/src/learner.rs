@@ -870,14 +870,18 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     });
     out.truncate(PLAY_CANDS);
 
-    // Winning-keep candidate: if the top candidate clears the blind right now but plays a held-value card
-    // (Blue Seal, Steel, Gold, or unthrowable Purple Seal), ensure the best blind-clearing play that keeps
-    // those cards in hand is offered in `out`.
+    // Held-value protection (Blue Seal, Steel, Gold, or throwable Purple Seal):
+    // - On a clearing hand (`out[0].score >= needed`), promote the best blind-clearing play that keeps them in hand.
+    // - On early non-clearing hands (`hands_left >= 2`), promote a keep-value play scoring >= 75% of `out[0]` so
+    //   Hand 1-3 stops throwing away Blue Seals, Gold Cards, Steel Cards, and Purple Seals prematurely.
     let needed = fair
         .blind
         .as_ref()
         .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
-    if needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed) {
+    let clearing_now = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
+    let early_hand = !clearing_now && fair.hands_left >= 2 && out.first().is_some_and(|c| c.score.score > 0.0);
+    if clearing_now || early_hand {
+        let min_score = if clearing_now { needed } else { out[0].score.score * 0.75 };
         let forced = fair.forced_card();
         let psychic_now = fair
             .blind
@@ -904,7 +908,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 }
                 let hs = best_play_order(&fair, m).0;
                 if !hs.not_allowed
-                    && hs.score >= needed
+                    && hs.score >= min_score
                     && best_keep.as_ref().is_none_or(|b| hs.score > b.score.score)
                 {
                     best_keep = Some(Candidate { mask: m, score: hs });
@@ -1125,12 +1129,24 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
     let in_pile = |n: usize| -> u32 { ((n as f64) * f64::from(pile) / unseen).round() as u32 };
     let usable = |c: &crate::card::Card| c.enhancement != crate::card::Enhancement::Stone;
     let best = crate::planner::quick_best(&fair);
+    let needed_disc = fair
+        .blind
+        .as_ref()
+        .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
+    let purple_mask: u64 = (0..fair.hand.len())
+        .filter(|&i| crate::planner::pays_thrown(&fair, i))
+        .fold(0u64, |m, i| m | (1u64 << i));
     let mut out: Vec<DiscardCand> = Vec::new();
     for plan in crate::planner::options_for(&fair) {
-        let keep = match plan {
+        let mut keep = match plan {
             Plan::Best => best.1,
             p => p.keep(&hand),
         };
+        // On non-clearing hands, never hold a throwable Purple Seal inside `keep`: every digging plan should
+        // also cash in the free Tarot while still throwing up to 5 cards.
+        if purple_mask != 0 && best.0 < needed_disc {
+            keep &= !purple_mask;
+        }
         let mask = crate::planner::throw_smart(&fair, &hand, keep);
         if mask == 0 || out.iter().any(|d| d.mask == mask) {
             continue;
@@ -1262,12 +1278,9 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
         }
     }
     // Purple Seal free-Tarot discard candidate: whenever consumable room is open and visible Purple Seal cards exist
-    // in hand, ensure a discard throwing them is offered at the front of `out` if not already at slot 0.
-    let purple_mask: u64 = (0..fair.hand.len())
-        .filter(|&i| crate::planner::pays_thrown(&fair, i))
-        .fold(0u64, |m, i| m | (1u64 << i));
+    // in hand, ensure a discard throwing them (alongside unneeded cards) is at the front of `out`.
     if purple_mask != 0 && !out.first().is_some_and(|d| (d.mask & purple_mask) == purple_mask) {
-        let mask = crate::planner::throw_smart(&fair, &hand, !purple_mask);
+        let mask = crate::planner::throw_smart(&fair, &hand, best.1 & !purple_mask);
         if mask != 0 && (mask & purple_mask) != 0 {
             let cand = DiscardCand {
                 mask,
