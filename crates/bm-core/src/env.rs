@@ -247,10 +247,30 @@ pub fn run_auto_premoves(
                 && mask.count_ones() <= 5
                 && (n >= 64 || (mask >> n) == 0)
                 && run.forced_card().is_none_or(|f| (mask >> f) & 1 == 1);
-            if !valid || !crate::learner::play_order_matters(run, mask) {
+            let want_jokers = valid
+                && run.jokers.len() >= 2
+                && crate::learner::has_copy_joker(run)
+                && !run.jokers.iter().any(|j| j.face_down);
+            let want_cards = valid && crate::learner::play_order_matters(run, mask);
+            if !want_jokers && !want_cards {
                 return action;
             }
             let mut sv = Vec::new();
+            encode(&screen(run), &mut sv);
+            let salt = crate::learner::screen_salt(&sv);
+            if want_jokers {
+                let fair = crate::observe::fair_copy(run, salt ^ 0xB10E_5702);
+                let (_, jmoves) = crate::learner::best_joker_order_for_play(&fair, mask);
+                for (from, to) in jmoves {
+                    if !exec(run, MoveKind::MoveJoker, (from | (to << 8)) as u64) {
+                        break;
+                    }
+                }
+            }
+            if !want_cards {
+                return action;
+            }
+            sv.clear();
             encode(&screen(run), &mut sv);
             let fair = crate::observe::fair_copy(run, crate::learner::screen_salt(&sv) ^ 0xCA2D_02DE);
             let (_, moves, new_mask) = crate::learner::best_play_order(&fair, mask);
@@ -2072,5 +2092,48 @@ mod learner_tests {
             replay.jokers.iter().map(|j| j.kind).collect::<Vec<_>>(),
             e.run.jokers.iter().map(|j| j.kind).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn auto_env_dynamically_retargets_blueprint_before_play_and_replays_bit_exact() {
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let mut e = Env::new(88, 1);
+        e.auto = true;
+        let mut con = Joker::new(J::Constellation, 1);
+        con.x_mult = 1.1;
+        let mut holo = Joker::new(J::Hologram, 2);
+        holo.x_mult = 4.5;
+        let bp = Joker::new(J::Blueprint, 3);
+        e.run.jokers = vec![bp, con, holo];
+        apply(&mut e.run, MoveKind::SelectBlind, 0).unwrap();
+        e.run.blind.as_mut().unwrap().chips = 1_000_000.0;
+        let ranks = [
+            Rank::Ace, Rank::Ace, Rank::Ten, Rank::Eight,
+            Rank::Six, Rank::Five, Rank::Three, Rank::Two,
+        ];
+        for (i, &rk) in ranks.iter().enumerate() {
+            let c = e.run.card_mut(e.run.hand[i]);
+            c.rank = rk;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let raw_score = crate::bots::preview(&e.run, 0b11u64).score;
+        let base = e.run.clone();
+        let log_before = e.log.len();
+        let info = e.step(MoveKind::Play as i64, 0b11u64);
+        assert!(!info.refused);
+        assert!(
+            e.run.round_chips > raw_score * 3.5,
+            "Auto Play must move Blueprint onto Hologram x4.5 before scoring: raw={raw_score}, got={}",
+            e.run.round_chips
+        );
+        let mut replay = base;
+        for &(mk, marg) in &e.log[log_before..] {
+            apply(&mut replay, MoveKind::from_index(mk).unwrap(), marg).unwrap();
+        }
+        assert!((replay.round_chips - e.run.round_chips).abs() < 1e-6);
     }
 }

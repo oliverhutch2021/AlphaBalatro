@@ -40,6 +40,10 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_crystal_ball",
     "v_directors_cut",
     "v_retcon",
+    "v_hone",
+    "v_reroll_glut",
+    "v_observatory",
+    "v_money_tree",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
 UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
@@ -56,6 +60,12 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_drivers_license",
     "j_vampire",
     "j_madness",
+    "j_satellite",
+    "j_dusk",
+    "j_mime",
+    "j_invisible",
+    "j_marble",
+    "j_diet_cola",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -155,13 +165,13 @@ def _harvest_states(
                                 best_dln, best_s = dln, sl
                     if best_s >= 0:
                         buckets["swap_shop"].append((obs[i].copy(), legal[i].copy(), best_s))
-                if legal[i, tp.REDEEM_VOUCHER] and money >= 18.0 and len(buckets["vouch"]) < 500:
+                if legal[i, tp.REDEEM_VOUCHER] and money >= 14.0 and len(buckets["vouch"]) < 500:
                     for vs in range(vn_slots):
                         vf = obs[i, vs_off + vs * vw_feat : vs_off + (vs + 1) * vw_feat]
                         if vf[0] > 0.5:
                             voh = vf[1 : 1 + len(vkeys)]
                             vid = int(np.argmax(voh)) if voh.max() > 0.5 else -1
-                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 24.0):
+                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 16.0):
                                 buckets["vouch"].append((obs[i].copy(), legal[i].copy(), vs))
                                 break
                 if j_len[i] < j_cap[i] and legal[i, tp.BUY] and len(buckets["s_joker"]) < 300:

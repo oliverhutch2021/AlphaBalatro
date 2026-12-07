@@ -180,15 +180,164 @@ pub fn best_play_order(
     })
 }
 
-/// Like `planner::quick_best`, but scores each candidate under `best_play_order` so capacity sees Photochad & Glass
-/// order power in the shop and rounds.
+/// Optimal per-hand joker ordering when an active (non-debuffed, face-up) Blueprint or Brainstorm is held,
+/// replacing static `worth(kind)` copying with live scoring over every blueprint-compatible non-debuffed target.
+/// Deterministic purely over visible joker slot indices (never hidden `sort_id`), and skipped if any joker is
+/// face-down (Amber Acorn). Reuses a thread-local scratch `Run` (zero inner `Run::clone()`s).
+pub fn best_joker_order_for_play(
+    fair: &Run,
+    mask: u64,
+) -> (crate::scoring::HandScore, Vec<(usize, usize)>) {
+    use crate::card::Edition;
+    use crate::joker_data::JokerKind as J;
+    let base = best_play_order(fair, mask).0;
+    let n = fair.jokers.len();
+    if n < 2 || !has_copy_joker(fair) || fair.jokers.iter().any(|j| j.face_down) {
+        return (base, Vec::new());
+    }
+    let mut prints: Vec<usize> = Vec::new();
+    let mut storms: Vec<usize> = Vec::new();
+    let mut daggers: Vec<usize> = Vec::new();
+    let mut rest: Vec<usize> = Vec::new();
+    for (i, j) in fair.jokers.iter().enumerate() {
+        match j.kind {
+            J::Blueprint if !j.debuffed => prints.push(i),
+            J::Brainstorm if !j.debuffed => storms.push(i),
+            J::CeremonialDagger => daggers.push(i),
+            _ => rest.push(i),
+        }
+    }
+    rest.sort_by_key(|&i| {
+        (
+            crate::teacher::multiplies(fair.jokers[i].kind),
+            fair.jokers[i].edition == Edition::Polychrome,
+            i,
+        )
+    });
+    let targets: Vec<usize> = rest
+        .iter()
+        .copied()
+        .filter(|&i| !fair.jokers[i].debuffed && fair.jokers[i].kind.info().blueprint_compat)
+        .collect();
+    if targets.is_empty() {
+        return (base, Vec::new());
+    }
+
+    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(targets.len() * 2);
+    for &t in &targets {
+        let mut want = Vec::with_capacity(n);
+        if !storms.is_empty() {
+            let others: Vec<usize> = rest.iter().copied().filter(|&i| i != t).collect();
+            let split = if crate::teacher::multiplies(fair.jokers[t].kind) {
+                others.len()
+            } else {
+                others
+                    .iter()
+                    .position(|&i| crate::teacher::multiplies(fair.jokers[i].kind))
+                    .unwrap_or(others.len())
+            };
+            want.push(t);
+            want.extend_from_slice(&others[..split]);
+            want.extend_from_slice(&prints);
+            want.extend_from_slice(&storms);
+            want.extend_from_slice(&others[split..]);
+            want.extend_from_slice(&daggers);
+            orders.push(want);
+
+            // When both Blueprint and Brainstorm are held, also test Blueprint copying a second target `t2`
+            // in its natural adder/multiplier slot while Brainstorm copies `t` at Slot 0.
+            if !prints.is_empty() && targets.len() >= 2 {
+                for &t2 in &targets {
+                    if t2 == t {
+                        continue;
+                    }
+                    let mut w2 = Vec::with_capacity(n);
+                    let at2 = others.iter().position(|&i| i == t2).unwrap_or(others.len());
+                    w2.push(t);
+                    w2.extend_from_slice(&others[..at2]);
+                    w2.extend_from_slice(&prints);
+                    w2.extend_from_slice(&others[at2..]);
+                    w2.extend_from_slice(&storms);
+                    w2.extend_from_slice(&daggers);
+                    orders.push(w2);
+                }
+            }
+        } else {
+            let at = rest.iter().position(|&i| i == t).unwrap_or(rest.len());
+            want.extend_from_slice(&rest[..at]);
+            want.extend_from_slice(&prints);
+            want.extend_from_slice(&rest[at..]);
+            want.extend_from_slice(&daggers);
+            orders.push(want);
+        }
+    }
+
+    thread_local! {
+        static JOKER_ORDER_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+    }
+    JOKER_ORDER_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let scratch = match slot.as_mut() {
+            Some(r) => {
+                r.clone_from(fair);
+                r
+            }
+            None => slot.insert(fair.clone()),
+        };
+        let mut best_score = base;
+        let mut best_want: Option<Vec<usize>> = None;
+        let mut threshold = best_score.score * 1.001 + 1.0;
+        for want in orders {
+            if want.len() != n {
+                continue;
+            }
+            scratch.jokers.clear();
+            for &idx in &want {
+                scratch.jokers.push(fair.jokers[idx].clone());
+            }
+            let hs = best_play_order(scratch, mask).0;
+            if hs.score > threshold {
+                threshold = hs.score;
+                best_score = hs;
+                best_want = Some(want);
+            }
+        }
+        let Some(want) = best_want else {
+            return (best_score, Vec::new());
+        };
+        let mut cur: Vec<usize> = (0..n).collect();
+        let mut moves = Vec::new();
+        for (pos, &orig_idx) in want.iter().enumerate() {
+            if let Some(from) = cur.iter().position(|&x| x == orig_idx) {
+                if from != pos {
+                    let x = cur.remove(from);
+                    cur.insert(pos, x);
+                    moves.push((from, pos));
+                }
+            }
+        }
+        (best_score, moves)
+    })
+}
+
+/// Best hand score under optimal card ordering AND optimal Blueprint/Brainstorm joker targeting.
+fn best_play_score(fair: &Run, mask: u64) -> crate::scoring::HandScore {
+    if fair.jokers.len() >= 2 && has_copy_joker(fair) && !fair.jokers.iter().any(|j| j.face_down) {
+        best_joker_order_for_play(fair, mask).0
+    } else {
+        best_play_order(fair, mask).0
+    }
+}
+
+/// Like `planner::quick_best`, but scores each candidate under `best_play_score` so capacity & shop previews see
+/// Photochad, Glass, and dynamic Blueprint/Brainstorm power in the shop and rounds.
 fn learner_quick_best(fair: &Run) -> f64 {
     let mut best = 0.0f64;
     for m in crate::planner::shape_candidates(fair) {
         if m == 0 || m.count_ones() > 5 {
             continue;
         }
-        let s = best_play_order(fair, m).0.score;
+        let s = best_play_score(fair, m).score;
         if s > best {
             best = s;
         }
@@ -203,7 +352,7 @@ fn eye_capacity(run: &Run, hands: usize) -> f64 {
         if m == 0 || m.count_ones() > 5 {
             continue;
         }
-        let h = best_play_order(run, m).0;
+        let h = best_play_score(run, m);
         let idx = h.hand as usize;
         if idx < best_by_type.len() && h.score > best_by_type[idx] {
             best_by_type[idx] = h.score;
@@ -857,7 +1006,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         seen.push(m);
         out.push(Candidate {
             mask: m,
-            score: best_play_order(&fair, m).0,
+            score: best_play_score(&fair, m),
         });
     };
     for m in crate::planner::shape_candidates(&fair) {
@@ -1051,36 +1200,6 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             out.insert(0, safe);
         }
     }
-    // Ride the Bus anti-reset protection: promote the best non-face-scoring play to Slot 0 when it still clears
-    // the blind, or on early non-clearing hands (`hands_left >= 2`) while keeping >= 60% (>= 35% once mult >= +5).
-    if let Some(bus_mult) = ride_bus_mult {
-        let resets_bus = |c: &Candidate| {
-            c.score
-                .scoring
-                .iter()
-                .any(|&cid| fair.card(cid).is_face(false))
-        };
-        if out.first().is_some_and(resets_bus) {
-            let clears_bus = needed > 0.0 && out[0].score.score >= needed;
-            let min_keep = if clears_bus {
-                Some(needed)
-            } else if fair.hands_left >= 2 {
-                let ratio = if bus_mult >= 5.0 { 0.35 } else { 0.60 };
-                Some(out[0].score.score * ratio)
-            } else {
-                None
-            };
-            if let Some(min_s) = min_keep {
-                if let Some(pos) = out
-                    .iter()
-                    .position(|c| !resets_bus(c) && c.score.score >= min_s)
-                {
-                    let safe = out.remove(pos);
-                    out.insert(0, safe);
-                }
-            }
-        }
-    }
     let clearing_now = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
     let early_hand = !clearing_now && fair.hands_left >= 2 && out.first().is_some_and(|c| c.score.score > 0.0);
     if clearing_now || early_hand {
@@ -1109,7 +1228,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 {
                     return;
                 }
-                let hs = best_play_order(&fair, m).0;
+                let hs = best_play_score(&fair, m);
                 if !hs.not_allowed
                     && hs.score >= min_score
                     && best_keep.as_ref().is_none_or(|b| hs.score > b.score.score)
@@ -1145,6 +1264,35 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 out.retain(|c| c.mask != wk.mask);
                 out.insert(0, wk);
                 out.truncate(PLAY_CANDS);
+            }
+        }
+    }
+    // Ride the Bus strict anti-reset protection (runs after `protect` so a face-card keep play cannot clobber it):
+    // promote the best non-face-scoring play to Slot 0 whenever it clears the blind, OR on any early non-clearing
+    // hand (`hands_left >= 2`) where it keeps >= 25% of Slot 0 or stays on pace to clear across remaining hands.
+    if ride_bus_mult.is_some() {
+        let resets_bus = |c: &Candidate| {
+            c.score
+                .scoring
+                .iter()
+                .any(|&cid| fair.card(cid).is_face(false))
+        };
+        if out.first().is_some_and(resets_bus) {
+            let clears_bus = needed > 0.0 && out[0].score.score >= needed;
+            let pos = if clears_bus {
+                out.iter()
+                    .position(|c| !resets_bus(c) && c.score.score >= needed)
+            } else if fair.hands_left >= 2 {
+                let min_s = out[0].score.score * 0.25;
+                let pace = (needed * 0.85) / (fair.hands_left as f64);
+                out.iter()
+                    .position(|c| !resets_bus(c) && (c.score.score >= min_s || c.score.score >= pace))
+            } else {
+                None
+            };
+            if let Some(pos) = pos {
+                let safe = out.remove(pos);
+                out.insert(0, safe);
             }
         }
     }
@@ -2268,6 +2416,67 @@ mod tests {
             dc[0].mask.count_ones(),
             2,
             "Burnt Joker must surface leveling the primary Pair at Slot 0 on first discard"
+        );
+    }
+
+    #[test]
+    fn blueprint_and_brainstorm_dynamic_joker_order_beats_static_worth() {
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Blueprint with Constellation (x1.1, static worth=7.0) vs Hologram (x4.5, static worth=6.0):
+        //    static teacher::joker_order puts Blueprint on Constellation; dynamic best_joker_order_for_play
+        //    must move Blueprint onto Hologram (x4.5) for ~4x higher score!
+        let mut r = Run::new(crate::RunConfig::new("BPDYN01"));
+        let mut con = Joker::new(J::Constellation, 1);
+        con.x_mult = 1.1;
+        let mut holo = Joker::new(J::Hologram, 2);
+        holo.x_mult = 4.5;
+        let bp = Joker::new(J::Blueprint, 3);
+        r.jokers = vec![bp, con, holo];
+        crate::env::apply(&mut r, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let ranks = [
+            Rank::Ace, Rank::Ace, Rank::Ten, Rank::Eight,
+            Rank::Six, Rank::Five, Rank::Three, Rank::Two,
+        ];
+        for (i, &rk) in ranks.iter().enumerate() {
+            let c = r.card_mut(r.hand[i]);
+            c.rank = rk;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let mask = 0b11u64; // Pair of Aces
+        let raw = best_play_order(&r, mask).0.score;
+        let (opt, moves) = best_joker_order_for_play(&r, mask);
+        assert!(
+            !moves.is_empty() && opt.score > raw * 3.5,
+            "Blueprint must dynamically copy Hologram x4.5 over Constellation x1.1: raw={raw}, opt={}, moves={moves:?}",
+            opt.score
+        );
+
+        // 2. Brainstorm with Campfire (x1.0) + Red Card (+50 Mult):
+        //    static worth puts Campfire in Slot 0 (x1.0 = zero effect); dynamic order must put Red Card in Slot 0!
+        let mut r2 = Run::new(crate::RunConfig::new("BSDYN01"));
+        let mut cf = Joker::new(J::Campfire, 1);
+        cf.x_mult = 1.0;
+        let mut rc = Joker::new(J::RedCard, 2);
+        rc.mult = 50.0;
+        let bs = Joker::new(J::Brainstorm, 3);
+        r2.jokers = vec![cf, rc, bs];
+        crate::env::apply(&mut r2, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        for (i, &rk) in ranks.iter().enumerate() {
+            let c = r2.card_mut(r2.hand[i]);
+            c.rank = rk;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let raw2 = best_play_order(&r2, mask).0.score;
+        let (opt2, moves2) = best_joker_order_for_play(&r2, mask);
+        assert!(
+            !moves2.is_empty() && opt2.score > raw2 * 1.8,
+            "Brainstorm must dynamically copy +50 Red Card over x1.0 Campfire: raw={raw2}, opt={}, moves={moves2:?}",
+            opt2.score
         );
     }
 }
