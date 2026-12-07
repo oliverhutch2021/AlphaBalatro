@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT / "python"))
 
 from balatro_meta import policy_schema as SCHEMA  # noqa: E402
 from balatro_meta import ppo_step as ppo_mod  # noqa: E402
+from balatro_meta.telemetry import TelemetryBook  # noqa: E402
 
 N_KINDS = 21
 # Move kinds (env.rs).
@@ -1786,8 +1787,10 @@ class RunBook:
         self.block_runs = int(s.get("block_runs") or block_runs)
         self.blocks = [list(b) for b in s.get("blocks") or []]
         self.block = s.get("block") or dict.fromkeys(BLOCK_FIELDS[2:], 0)
+        self.telemetry = TelemetryBook.from_state(s.get("telemetry"))
 
     def add(self, end: dict, seconds: float) -> None:
+        self.telemetry.add(end)
         end = {k: end[k] for k in END_KEYS if k in end}  # the readouts' keys may be missing (older engines)
         add_end(self.total, end)
         self.recent.append(end)
@@ -1817,7 +1820,7 @@ class RunBook:
 
     def state(self) -> dict:
         return {"total": self.total, "recent": list(self.recent), "block_runs": self.block_runs,
-                "blocks": self.blocks, "block": self.block}
+                "blocks": self.blocks, "block": self.block, "telemetry": self.telemetry.state()}
 
 
 def merge_blocks(blocks: list) -> list:
@@ -1970,7 +1973,10 @@ def eval_policy(a) -> dict:
     report.update({"win_ci": [lo, hi], "mean_ante": mean, "survival": survival(stats["ante_hist"])})
     watch.report(stats, done=True, extra=fields)
     if a.out:
-        write_json(Path(a.out), report)
+        out_p = Path(a.out)
+        write_json(out_p, report)
+        if book.telemetry.jokers or book.telemetry.stacks:
+            write_json(out_p.with_name(out_p.stem + "-telemetry.json"), book.telemetry.summarize(min_offered=5))
     print(f"{runs:,} runs: {wins:,} won ({wins / max(runs, 1):.2%}, 95% range {lo:.2%} to {hi:.2%}), "
           f"mean final ante {mean:.2f}; alive after each ante {survival(stats['ante_hist'])}", flush=True)
     return report
@@ -2901,6 +2907,11 @@ def ppo(a) -> dict:
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / "evals.jsonl", "a") as fh:
                 fh.write(json.dumps(ev) + "\n")
+            if ev_book.telemetry.jokers or ev_book.telemetry.stacks:
+                write_json(folder / f"telemetry-u{state['updates']:06d}.json",
+                           ev_book.telemetry.summarize(min_offered=10))
+            if book.telemetry.jokers or book.telemetry.stacks:
+                write_json(folder / "telemetry-train.json", book.telemetry.summarize(min_offered=20))
             ev_extra = {"eval": ev, "state": {"spread": spread.state(), "beta": state["beta"]}}
             if critic is not None:
                 ev_extra["critic"] = critic.state_dict()

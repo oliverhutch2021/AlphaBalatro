@@ -50,7 +50,11 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_ride_the_bus",
     "j_burnt",
     "j_dna",
+    "j_square",
+    "j_campfire",
+    "j_wee",
     "j_drivers_license",
+    "j_vampire",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 

@@ -5,12 +5,12 @@
 
 use crate::blinds::BlindKind;
 use crate::card::{Edition, Enhancement, Seal};
-use crate::content::ConsumableSet;
+use crate::content::{ConsumableSet, VoucherKind};
 use crate::env::MoveKind;
 use crate::joker_data::JokerKind;
 use crate::packs::PackCard;
 use crate::shop::RowItem;
-use crate::Run;
+use crate::{Phase, Run};
 
 /// What ends a run cut short by its player's move limit.
 pub const CUT: &str = "Too many moves";
@@ -63,6 +63,14 @@ pub struct Tally {
     /// more jokers, those some other joker order would have scored more, and those where it would have beaten the
     /// blind the order used did not.
     pub order: [u64; 3],
+    /// Native offered/bought/scaling telemetry (zero extra GPU cost across training + eval runs).
+    pub jokers_offered: Vec<JokerKind>,
+    pub vouchers_offered: Vec<VoucherKind>,
+    pub vouchers_bought: Vec<VoucherKind>,
+    pub consumables_sold: u64,
+    pub consumables_used_in_pack: u64,
+    /// `(joker.sort_id, rounds_held)` incremented at each CashOut for every currently held joker.
+    pub joker_rounds: Vec<(u64, u32)>,
 }
 
 /// A move about to be made, read before it changes the run: the joker or consumable it would take, money and score before.
@@ -70,7 +78,9 @@ pub struct Tally {
 pub struct Pending {
     kind: MoveKind,
     joker: Option<(JokerKind, bool, bool, bool)>,
+    voucher: Option<VoucherKind>,
     consumable_used: Option<ConsumableSet>,
+    in_pack_before: bool,
     money_before: i64,
     chips_before: f64,
 }
@@ -120,10 +130,20 @@ impl Tally {
             }
             _ => None,
         };
+        let voucher = (kind == MoveKind::RedeemVoucher)
+            .then(|| {
+                run.shop
+                    .as_ref()
+                    .and_then(|sh| sh.vouchers.get(idx))
+                    .map(|v| v.voucher)
+            })
+            .flatten();
         Pending {
             kind,
             joker,
+            voucher,
             consumable_used,
+            in_pack_before: run.phase == Phase::Pack,
             money_before: run.money,
             chips_before: run.round_chips,
         }
@@ -165,13 +185,42 @@ impl Tally {
                 }
             }
             MoveKind::SellJoker => self.jokers_sold += 1,
-            MoveKind::Reroll => self.rerolls += 1,
+            MoveKind::SellConsumable => self.consumables_sold += 1,
+            MoveKind::UseConsumable if p.in_pack_before => self.consumables_used_in_pack += 1,
+            MoveKind::Reroll => {
+                self.rerolls += 1;
+                self.record_shop_offers(run, false);
+            }
             MoveKind::SkipBlind => self.skips += 1,
-            MoveKind::OpenBooster => self.packs += 1,
-            MoveKind::RedeemVoucher => self.vouchers += 1,
+            MoveKind::OpenBooster => {
+                self.packs += 1;
+                if let Some(pack) = run.pack.as_ref() {
+                    for c in &pack.cards {
+                        if let PackCard::Joker(j) = c {
+                            if !self.jokers_offered.contains(&j.kind) {
+                                self.jokers_offered.push(j.kind);
+                            }
+                        }
+                    }
+                }
+            }
+            MoveKind::RedeemVoucher => {
+                self.vouchers += 1;
+                if let Some(vk) = p.voucher {
+                    self.vouchers_bought.push(vk);
+                }
+            }
             MoveKind::CashOut => {
                 self.blinds_beaten += 1;
+                for j in &run.jokers {
+                    if let Some((_, r)) = self.joker_rounds.iter_mut().find(|(id, _)| *id == j.sort_id) {
+                        *r += 1;
+                    } else {
+                        self.joker_rounds.push((j.sort_id, 1));
+                    }
+                }
                 self.shop_open = Some((self.blind_ante, run.money, self.rerolls));
+                self.record_shop_offers(run, true);
             }
             MoveKind::LeaveShop => {
                 if let Some((ante, open, r0)) = self.shop_open.take() {
@@ -204,6 +253,26 @@ impl Tally {
 }
 
 impl Tally {
+    fn record_shop_offers(&mut self, run: &Run, include_vouchers: bool) {
+        let Some(sh) = run.shop.as_ref() else {
+            return;
+        };
+        for slot in &sh.row {
+            if let RowItem::Joker(j) = &slot.item {
+                if !self.jokers_offered.contains(&j.kind) {
+                    self.jokers_offered.push(j.kind);
+                }
+            }
+        }
+        if include_vouchers {
+            for v in &sh.vouchers {
+                if !self.vouchers_offered.contains(&v.voucher) {
+                    self.vouchers_offered.push(v.voucher);
+                }
+            }
+        }
+    }
+
     /// One hand's order check (`Env::measure_order`): the score with the jokers' order used, the best any order
     /// scores, and what the blind still needed.
     pub fn order_check(&mut self, used: f64, best: f64, needed: f64) {
@@ -228,6 +297,8 @@ pub struct RunEnd {
     pub money: i64,
     /// The jokers it held at the end.
     pub held: Vec<JokerKind>,
+    /// Final scaling stacks for each held joker: `(kind, chips, mult, x_mult, rounds_held)`.
+    pub held_stacks: Vec<(JokerKind, f64, f64, f64, u32)>,
     /// Final deck composition (cards in playing_cards and their upgrades).
     pub deck_size: u64,
     pub enhanced_cards: u64,
@@ -279,12 +350,25 @@ impl RunEnd {
             hand_levels_gained += lvl - 1;
             max_hand_level = max_hand_level.max(lvl);
         }
+        let held_stacks: Vec<(JokerKind, f64, f64, f64, u32)> = run
+            .jokers
+            .iter()
+            .map(|j| {
+                let rounds = tally
+                    .joker_rounds
+                    .iter()
+                    .find_map(|&(id, r)| (id == j.sort_id).then_some(r))
+                    .unwrap_or(0);
+                (j.kind, j.chips, j.mult, j.x_mult, rounds)
+            })
+            .collect();
         RunEnd {
             won,
             ante: if won { 9 } else { run.ante.clamp(1, 8) as u8 },
             lost_to,
             money: run.money,
             held: run.jokers.iter().map(|j| j.kind).collect(),
+            held_stacks,
             deck_size: run.playing_cards.len() as u64,
             enhanced_cards,
             edition_cards,

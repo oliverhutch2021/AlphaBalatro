@@ -430,3 +430,55 @@ def test_critic_bf16_disjoint_step_cpu_fallback():
                       stage_coef=0.15, critic=critic, critic_bf16=True)
     for k in ("policy", "value", "entropy", "kl"):
         assert m0[k] == pytest.approx(m1[k], abs=1e-6)
+
+
+def test_telemetry_book_roundtrip_and_scaling_summary():
+    from balatro_meta.telemetry import TelemetryBook
+
+    tb = TelemetryBook()
+    tb.add({
+        "won": True,
+        "jokers_offered": ["Ride the Bus", "Green Joker", "Blueprint"],
+        "bought": ["Ride the Bus", "Blueprint"],
+        "vouchers_offered": ["Grabber", "Overstock"],
+        "vouchers_bought": ["Grabber"],
+        "consumables_sold": 1,
+        "consumables_used_in_pack": 2,
+        "held_stacks": [
+            ("Ride the Bus", 0.0, 24.0, 1.0, 12),
+            ("Hologram", 0.0, 0.0, 3.5, 10),
+        ],
+    })
+    tb.add({
+        "won": False,
+        "jokers_offered": ["Ride the Bus", "Blueprint"],
+        "bought": ["Ride the Bus"],
+        "vouchers_offered": ["Grabber"],
+        "vouchers_bought": [],
+        "consumables_sold": 3,
+        "consumables_used_in_pack": 0,
+        "held_stacks": [
+            ("Ride the Bus", 0.0, 8.0, 1.0, 4),
+        ],
+    })
+    restored = TelemetryBook.from_state(tb.state())
+    rep = restored.summarize(min_offered=1)
+    assert rep["runs"] == 2
+    assert rep["win_rate"] == pytest.approx(0.5)
+    assert rep["consumables_sold_per_run"] == pytest.approx(2.0)
+    assert rep["consumables_used_in_pack_per_run"] == pytest.approx(1.0)
+    assert rep["jokers"]["Ride the Bus"]["offered"] == 2
+    assert rep["jokers"]["Ride the Bus"]["bought"] == 2
+    assert rep["jokers"]["Ride the Bus"]["buy_rate"] == pytest.approx(1.0)
+    assert rep["jokers"]["Ride the Bus"]["win_rate"] == pytest.approx(0.5)
+    assert rep["jokers"]["Blueprint"]["buy_rate"] == pytest.approx(0.5)
+    assert rep["vouchers"]["Grabber"]["buy_rate"] == pytest.approx(0.5)
+    rtb = rep["scaling_jokers"]["Ride the Bus"]
+    assert rtb["held"] == 2
+    assert rtb["mean_rounds"] == pytest.approx(8.0)
+    assert rtb["mean_mult"] == pytest.approx(16.0)
+    assert rtb["mult_per_round"] == pytest.approx(2.0)
+    assert rtb["win_mean_mult"] == pytest.approx(24.0)
+    holo = rep["scaling_jokers"]["Hologram"]
+    assert holo["mean_x_mult"] == pytest.approx(3.5)
+    assert holo["x_mult_gain_per_round"] == pytest.approx(0.25)

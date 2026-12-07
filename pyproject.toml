@@ -40,4 +40,5 @@ typeCheckingMode = "standard"
 strict = [
     "python/balatro_meta/policy_schema.py",
     "python/balatro_meta/ppo_step.py",
+    "python/balatro_meta/telemetry.py",
 ]

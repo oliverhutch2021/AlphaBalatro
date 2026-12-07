@@ -1230,6 +1230,27 @@ fn end_dict<'py>(py: Python<'py>, end: &RunEnd) -> PyResult<Bound<'py, PyDict>> 
     d.set_item("seal_cards", end.seal_cards)?;
     d.set_item("hand_levels_gained", end.hand_levels_gained)?;
     d.set_item("max_hand_level", end.max_hand_level)?;
+    d.set_item(
+        "held_stacks",
+        end.held_stacks
+            .iter()
+            .map(|&(k, ch, mu, xm, r)| (k.name(), ch, mu, xm, r))
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "jokers_offered",
+        t.jokers_offered.iter().map(|k| k.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "vouchers_offered",
+        t.vouchers_offered.iter().map(|v| v.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "vouchers_bought",
+        t.vouchers_bought.iter().map(|v| v.name()).collect::<Vec<_>>(),
+    )?;
+    d.set_item("consumables_sold", t.consumables_sold)?;
+    d.set_item("consumables_used_in_pack", t.consumables_used_in_pack)?;
     Ok(d)
 }
 
