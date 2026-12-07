@@ -379,6 +379,19 @@ pub fn run_auto_premoves(
         }
         Action::LeaveShop if run.phase == Phase::Shop => {
             use crate::joker_data::JokerKind as J;
+            // After finishing all Shop decisions (so weak jokers could be sold first), auto-sell a ready
+            // Invisible Joker (counter >= 2) if duplication is guaranteed: keeping it into the blind gives
+            // 0 scoring and wastes a joker slot.
+            if (run.jokers.len() >= 2)
+                && (run.jokers.len() as i32) <= run.joker_slots
+                && !run.jokers.iter().any(|j| j.face_down)
+            {
+                if let Some(inv_idx) = run.jokers.iter().position(|j| {
+                    j.kind == J::InvisibleJoker && !j.eternal && !j.debuffed && j.counter >= 2
+                }) {
+                    let _ = exec(run, MoveKind::SellJoker, inv_idx as u64);
+                }
+            }
             if crate::learner::has_copy_joker(run)
                 && !run.consumables.is_empty()
                 && run.jokers.iter().any(|j| j.kind == J::Perkeo && !j.debuffed && !j.face_down)
@@ -1298,15 +1311,33 @@ pub fn learner_kinds_full(
             });
         }
         // Skipping a Celestial Pack without Red Card is 100% strictly dominated (a free Planet level has zero downside).
+        // Skipping a Buffoon Pack without Red Card or Joker Stencil when an open slot (or Negative joker) can take a
+        // non-Eternal, non-Rental joker is also strictly dominated (even selling it in Shop yields +$2-$5 free cash).
         if run.phase == Phase::Pack
             && k[MoveKind::PackChoose as usize]
             && !run.has_joker(crate::joker_data::JokerKind::RedCard)
-            && run
-                .pack
-                .as_ref()
-                .is_some_and(|p| p.kind() == crate::content::PackKind::Celestial)
         {
-            k[MoveKind::PackSkip as usize] = false;
+            if let Some(p) = run.pack.as_ref() {
+                if p.kind() == crate::content::PackKind::Celestial {
+                    k[MoveKind::PackSkip as usize] = false;
+                } else if p.kind() == crate::content::PackKind::Buffoon
+                    && !run.has_joker(crate::joker_data::JokerKind::JokerStencil)
+                {
+                    let open_slot = (run.jokers.len() as i32) < run.joker_slots;
+                    let has_free_cash_joker = p.cards.iter().any(|c| {
+                        matches!(
+                            c,
+                            crate::packs::PackCard::Joker(j)
+                                if !j.eternal
+                                    && !j.rental
+                                    && (open_slot || j.edition == crate::card::Edition::Negative)
+                        )
+                    });
+                    if has_free_cash_joker {
+                        k[MoveKind::PackSkip as usize] = false;
+                    }
+                }
+            }
         }
     }
     if !skips {

@@ -1650,35 +1650,18 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         .blind
         .as_ref()
         .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
-    // Scaled Obelisk anti-reset protection:
-    // - On a blind-clearing hand where Slot 0 would reset Obelisk, promote the best non-resetting clearing play.
-    // - On early non-clearing hands (`hands_left >= 2`), promote the best non-resetting play (>= 40% or on pace).
-    if obelisk_max_played > 0
-        && out.first().is_some_and(|c| {
-            fair.hand_levels.hands[c.score.hand as usize].played == obelisk_max_played
-        })
-    {
-        let clears_ob = needed > 0.0 && out[0].score.score >= needed;
-        let pos = if clears_ob {
-            out.iter().position(|c| {
-                fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
-                    && c.score.score >= needed
-            })
-        } else if fair.hands_left >= 2 {
-            let min_keep = out[0].score.score * 0.40;
-            let pace = (needed * 0.85) / (fair.hands_left as f64);
-            out.iter().position(|c| {
-                fair.hand_levels.hands[c.score.hand as usize].played < obelisk_max_played
-                    && (c.score.score >= min_keep || c.score.score >= pace)
-            })
-        } else {
-            None
-        };
-        if let Some(pos) = pos {
-            let safe = out.remove(pos);
-            out.insert(0, safe);
-        }
-    }
+    let resets_obelisk_hs = |hs: &crate::scoring::HandScore| -> bool {
+        obelisk_max_played > 0 && fair.hand_levels.hands[hs.hand as usize].played == obelisk_max_played
+    };
+    let resets_bus_hs = |hs: &crate::scoring::HandScore| -> bool {
+        ride_bus_mult.is_some()
+            && hs.scoring.iter().any(|&cid| fair.card(cid).is_face(false))
+    };
+
+    // Tiered held-value protection (Blue Seal, Purple Seal, Steel, Gold, Baron Kings, Shoot the Moon Queens):
+    // Try keeping ALL worth_holding + throwable Purple Seals first; if no play meets min_score (e.g. a Gold/Queen/
+    // King card was needed to clear), fall back to keeping Blue/Purple Seals + Steel + Gold, and then strictly
+    // Blue/Purple Seals so a single required Gold/Queen card never sacrifices a Blue or Purple Seal!
     let clearing_now = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
     let early_hand = !clearing_now && fair.hands_left >= 2 && out.first().is_some_and(|c| c.score.score > 0.0);
     if clearing_now || early_hand {
@@ -1689,15 +1672,35 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             .as_ref()
             .is_some_and(|b| b.active_boss() == Some(crate::blinds::Boss::Psychic));
         let room = fair.consumable_room_now();
-        let protect = (0..fair.hand.len())
+        let tier_all = (0..fair.hand.len())
             .filter(|&i| {
                 let c = fair.card(fair.hand[i]);
                 crate::planner::worth_holding(&fair, i)
                     || (fair.discards_left > 0 && !c.face_down && c.seal == crate::card::Seal::Purple && room)
             })
             .fold(0u64, |acc, i| acc | (1u64 << i));
-        if protect != 0 && (out[0].mask & protect) != 0 {
-            let mut best_keep: Option<Candidate> = None;
+        let tier_core = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                !c.face_down
+                    && (c.seal == crate::card::Seal::Blue
+                        || matches!(c.enhancement, crate::card::Enhancement::Steel | crate::card::Enhancement::Gold)
+                        || (fair.discards_left > 0 && c.seal == crate::card::Seal::Purple && room))
+            })
+            .fold(0u64, |acc, i| acc | (1u64 << i));
+        let tier_seals = (0..fair.hand.len())
+            .filter(|&i| {
+                let c = fair.card(fair.hand[i]);
+                !c.face_down
+                    && (c.seal == crate::card::Seal::Blue
+                        || (fair.discards_left > 0 && c.seal == crate::card::Seal::Purple && room))
+            })
+            .fold(0u64, |acc, i| acc | (1u64 << i));
+        let mut best_keep: Option<Candidate> = None;
+        for protect in [tier_all, tier_core, tier_seals] {
+            if protect == 0 || (out[0].mask & protect) == 0 {
+                continue;
+            }
             let mut try_mask = |m: u64| {
                 if m == 0
                     || m.count_ones() > 5
@@ -1708,8 +1711,11 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                     return;
                 }
                 let hs = best_play_score(&fair, m);
+                // Never let held-card protection clobber a safe play into a scaled Obelisk or Ride the Bus reset!
                 if !hs.not_allowed
                     && hs.score >= min_score
+                    && !resets_obelisk_hs(&hs)
+                    && !resets_bus_hs(&hs)
                     && best_keep.as_ref().is_none_or(|b| hs.score > b.score.score)
                 {
                     best_keep = Some(Candidate { mask: m, score: hs });
@@ -1719,8 +1725,6 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             for m in crate::planner::shape_candidates(&fair) {
                 try_mask(m);
             }
-            // Also search shapes formed purely from the non-protected cards (e.g. a 5-card Flush using 5
-            // other Spades instead of the Steel/Blue-Seal King of Spades).
             let orig_idx: Vec<usize> = (0..fair.hand.len())
                 .filter(|&i| (protect >> i) & 1 == 0)
                 .collect();
@@ -1737,13 +1741,14 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                     try_mask(m);
                 }
             }
-            if let Some(wk) = best_keep {
-                // Promote the blind-clearing keep-value hand to Slot 0 so winning plays preserve Blue Seals,
-                // Gold Cards, and Steel Cards by default (while keeping the max-raw-score play at Slot 1).
-                out.retain(|c| c.mask != wk.mask);
-                out.insert(0, wk);
-                out.truncate(PLAY_CANDS);
+            if best_keep.is_some() {
+                break;
             }
+        }
+        if let Some(wk) = best_keep {
+            out.retain(|c| c.mask != wk.mask);
+            out.insert(0, wk);
+            out.truncate(PLAY_CANDS);
         }
     }
     // The Mouth Hand-1 anti-trap: on Hand 1 of The Mouth (only one hand type allowed all blind), avoid locking
@@ -1776,33 +1781,51 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             }
         }
     }
-    // Ride the Bus strict anti-reset protection (runs after `protect` so a face-card keep play cannot clobber it):
-    // promote the best non-face-scoring play to Slot 0 whenever it clears the blind, OR on any early non-clearing
-    // hand (`hands_left >= 2`) where it keeps >= 25% of Slot 0 or stays on pace to clear across remaining hands.
-    if ride_bus_mult.is_some() {
-        let resets_bus = |c: &Candidate| {
-            c.score
-                .scoring
-                .iter()
-                .any(|&cid| fair.card(cid).is_face(false))
-        };
-        if out.first().is_some_and(resets_bus) {
-            let clears_bus = needed > 0.0 && out[0].score.score >= needed;
-            let pos = if clears_bus {
-                out.iter()
-                    .position(|c| !resets_bus(c) && c.score.score >= needed)
-            } else if fair.hands_left >= 2 {
-                let min_s = out[0].score.score * 0.25;
-                let pace = (needed * 0.85) / (fair.hands_left as f64);
-                out.iter()
-                    .position(|c| !resets_bus(c) && (c.score.score >= min_s || c.score.score >= pace))
-            } else {
-                None
-            };
-            if let Some(pos) = pos {
-                let safe = out.remove(pos);
-                out.insert(0, safe);
+    // Scaled Obelisk strict anti-reset protection (runs AFTER `protect` so a keep-card play cannot clobber it):
+    // - If any non-resetting play clears the blind, drop resetting plays so neither Slot 0 nor Slot 1..7 wipes Obelisk.
+    // - On early non-clearing hands (`hands_left >= 2`), move all qualifying non-resetting plays (>= 20% or on pace)
+    //   ahead of resetting plays.
+    if obelisk_max_played > 0 {
+        let resets_ob = |c: &Candidate| resets_obelisk_hs(&c.score);
+        if needed > 0.0 && out.iter().any(|c| !resets_ob(c) && c.score.score >= needed) {
+            out.retain(|c| !resets_ob(c));
+        } else if fair.hands_left >= 2 && out.first().is_some_and(resets_ob) {
+            let min_keep = out[0].score.score * 0.20;
+            let pace = (needed * 0.85) / (fair.hands_left as f64);
+            let mut safe: Vec<Candidate> = Vec::new();
+            let mut rest: Vec<Candidate> = Vec::new();
+            for c in out.drain(..) {
+                if !resets_ob(&c) && (c.score.score >= min_keep || c.score.score >= pace) {
+                    safe.push(c);
+                } else {
+                    rest.push(c);
+                }
             }
+            out.extend(safe);
+            out.extend(rest);
+        }
+    }
+    // Ride the Bus strict anti-reset protection (runs after `protect` so a face-card keep play cannot clobber it):
+    // - If any non-face-scoring play clears the blind, drop resetting plays so no candidate slot wipes Ride the Bus.
+    // - On early non-clearing hands (`hands_left >= 2`), place all qualifying non-face plays (>= 15% or on pace) first.
+    if ride_bus_mult.is_some() {
+        let resets_bus = |c: &Candidate| resets_bus_hs(&c.score);
+        if needed > 0.0 && out.iter().any(|c| !resets_bus(c) && c.score.score >= needed) {
+            out.retain(|c| !resets_bus(c));
+        } else if fair.hands_left >= 2 && out.first().is_some_and(resets_bus) {
+            let min_s = out[0].score.score * 0.15;
+            let pace = (needed * 0.85) / (fair.hands_left as f64);
+            let mut safe: Vec<Candidate> = Vec::new();
+            let mut rest: Vec<Candidate> = Vec::new();
+            for c in out.drain(..) {
+                if !resets_bus(&c) && (c.score.score >= min_s || c.score.score >= pace) {
+                    safe.push(c);
+                } else {
+                    rest.push(c);
+                }
+            }
+            out.extend(safe);
+            out.extend(rest);
         }
     }
 
@@ -3625,5 +3648,118 @@ mod tests {
         }
         let pc_hc = play_candidates(&hc, 19);
         assert_eq!(pc_hc[0].mask, 1u64 << 1, "Glass 10 High Card must surface above plain Ace");
+    }
+
+    #[test]
+    fn round8_buffoon_free_cash_invisible_auto_sell_tiered_blue_seal_and_obelisk_filter() {
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+        use crate::content::{PackKind, BOOSTERS};
+        use crate::env::{learner_kinds_full, run_auto_premoves, Action, MoveKind};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::packs::{OpenPack, PackCard};
+        use crate::poker::HandType;
+
+        // 1. Buffoon Pack with open joker slot + non-Eternal non-Rental joker disables PackSkip (free cash!).
+        let mut bp = Run::new(crate::RunConfig::new("BUFF001"));
+        bp.phase = Phase::Pack;
+        let buff_id = BOOSTERS
+            .iter()
+            .position(|b| b.kind == PackKind::Buffoon)
+            .unwrap() as u8;
+        bp.pack = Some(OpenPack {
+            booster: buff_id,
+            choices_left: 1,
+            cards: vec![PackCard::Joker(Joker::new(J::Joker, 99))],
+            return_to: Phase::Shop,
+        });
+        let kinds_open = learner_kinds_full(&bp, true, true, true);
+        assert!(kinds_open[MoveKind::PackChoose as usize]);
+        assert!(!kinds_open[MoveKind::PackSkip as usize], "Buffoon pack with open slot + free-cash joker must disable PackSkip");
+        // With Red Card or all-Eternal jokers, PackSkip MUST remain legal!
+        bp.jokers.push(Joker::new(J::RedCard, 1));
+        assert!(learner_kinds_full(&bp, true, true, true)[MoveKind::PackSkip as usize]);
+        bp.jokers.clear();
+        let mut et = Joker::new(J::Joker, 100);
+        et.eternal = true;
+        bp.pack.as_mut().unwrap().cards = vec![PackCard::Joker(et)];
+        assert!(learner_kinds_full(&bp, true, true, true)[MoveKind::PackSkip as usize]);
+
+        // 2. Ready Invisible Joker (counter >= 2) auto-sells on LeaveShop premove to duplicate!
+        let mut inv_run = Run::new(crate::RunConfig::new("INVIS01"));
+        inv_run.phase = Phase::Shop;
+        let mut inv = Joker::new(J::InvisibleJoker, 1);
+        inv.counter = 2;
+        let bp_j = Joker::new(J::Blueprint, 2);
+        inv_run.jokers = vec![inv, bp_j];
+        let mut sold_inv = false;
+        let _ = run_auto_premoves(&mut inv_run, Action::LeaveShop, |r, mk, ma| {
+            if mk == MoveKind::SellJoker {
+                sold_inv = true;
+            }
+            crate::env::apply(r, mk, ma).is_ok()
+        });
+        assert!(sold_inv, "Ready Invisible Joker (2/2) must auto-sell on LeaveShop");
+        assert_eq!(inv_run.jokers.len(), 2, "Duplicated Blueprint replaces Invisible Joker");
+        assert!(inv_run.jokers.iter().all(|j| j.kind == J::Blueprint));
+
+        // 3. Tiered protect: when a Shoot-the-Moon Queen is needed to clear, fallback tier STILL keeps Blue Seal!
+        let mut bs = Run::new(crate::RunConfig::new("BLUESL1"));
+        let mut flat = Joker::new(J::Joker, 1);
+        flat.mult = 40.0;
+        bs.jokers = vec![flat, Joker::new(J::ShootTheMoon, 2)];
+        crate::env::apply(&mut bs, MoveKind::SelectBlind, 0).unwrap();
+        bs.blind.as_mut().unwrap().chips = 350.0;
+        for (i, &(rk, seal)) in [
+            (Rank::Queen, Seal::None),
+            (Rank::Queen, Seal::None),
+            (Rank::Three, Seal::Blue),
+            (Rank::Two, Seal::None),
+            (Rank::Four, Seal::None),
+            (Rank::Six, Seal::None),
+            (Rank::Seven, Seal::None),
+            (Rank::Nine, Seal::None),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = bs.card_mut(bs.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+            c.seal = seal;
+        }
+        let pc_bs = play_candidates(&bs, 23);
+        assert_eq!(
+            pc_bs[0].mask & (1u64 << 2),
+            0,
+            "Tiered protect must keep Blue Seal (pos 2) even when Queens are played to clear"
+        );
+
+        // 4. Obelisk blind-clearing filter drops ALL resetting plays from PLAY_CANDS!
+        let mut ob = Run::new(crate::RunConfig::new("OBEL002"));
+        let mut ob_j = Joker::new(J::Obelisk, 1);
+        ob_j.x_mult = 3.0;
+        let mut flat2 = Joker::new(J::Joker, 2);
+        flat2.mult = 40.0;
+        ob.jokers = vec![flat2, ob_j];
+        ob.hand_levels.hands[HandType::Pair as usize].played = 10;
+        ob.hand_levels.hands[HandType::HighCard as usize].played = 2;
+        crate::env::apply(&mut ob, MoveKind::SelectBlind, 0).unwrap();
+        ob.blind.as_mut().unwrap().chips = 300.0;
+        for (i, &rk) in [Rank::King, Rank::King, Rank::Ace, Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Seven]
+            .iter()
+            .enumerate()
+        {
+            let c = ob.card_mut(ob.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::ALL[i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_ob = play_candidates(&ob, 29);
+        assert!(
+            pc_ob.iter().all(|c| c.score.hand != HandType::Pair),
+            "Obelisk clearing filter must drop resetting Pair plays from all PLAY_CANDS slots"
+        );
     }
 }

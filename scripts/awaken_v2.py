@@ -46,6 +46,7 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_money_tree",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
+STIER_KEEP_TAROTS: frozenset[str] = frozenset({"c_death", "c_hanged_man", "c_chariot", "c_justice", "c_strength"})
 UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_blueprint",
     "j_brainstorm",
@@ -108,9 +109,12 @@ def _harvest_states(
     n_cons = len(ckeys)
     card_off_in_item = 4 + jw + n_cons
     seal_spec_ids = {i for i, k in enumerate(ckeys) if k in SEAL_SPECTRALS}
+    stier_tarot_ids = {i for i, k in enumerate(ckeys) if k in STIER_KEEP_TAROTS}
     s_joker_toks = {2 + i for i, k in enumerate(jkeys) if k in UNDERBOUGHT_S_JOKERS}
     bull_bs_toks = {2 + i for i, k in enumerate(jkeys) if k in ("j_bull", "j_bootstraps")}
+    campfire_tok = next((2 + i for i, k in enumerate(jkeys) if k == "j_campfire"), -1)
     j_off, j_slots, _ = lay["jokers"]
+    c_off, c_slots, c_w = lay["consumables"]
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
     boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
 
@@ -132,6 +136,7 @@ def _harvest_states(
         "s_joker": [],
         "buy_and_use": [],
         "use_in_pack": [],
+        "keep_tarot": [],
     }
     blinds = np.zeros(n_envs, dtype=np.int32)
     rng = np.random.default_rng(seed)
@@ -178,7 +183,7 @@ def _harvest_states(
                         if vf[0] > 0.5:
                             voh = vf[1 : 1 + len(vkeys)]
                             vid = int(np.argmax(voh)) if voh.max() > 0.5 else -1
-                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 16.0):
+                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 14.0):
                                 buckets["vouch"].append((obs[i].copy(), legal[i].copy(), vs))
                                 break
                 if j_len[i] < j_cap[i] and legal[i, tp.BUY] and len(buckets["s_joker"]) < 300:
@@ -191,6 +196,25 @@ def _harvest_states(
                                 break
                 if legal[i, tp.BUY_AND_USE] and money >= 12.0 and len(buckets["buy_and_use"]) < 300:
                     buckets["buy_and_use"].append((obs[i].copy(), legal[i].copy()))
+                if legal[i, tp.SELL_CONSUMABLE] and money >= 6.0 and len(buckets["keep_tarot"]) < 300:
+                    has_camp = False
+                    if campfire_tok >= 0:
+                        for js in range(j_slots):
+                            jf = obs[i, j_off + js * jw : j_off + (js + 1) * jw]
+                            if jf[0] > 0.5 and round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2)) == campfire_tok:
+                                has_camp = True
+                                break
+                    if not has_camp:
+                        has_stier = False
+                        for cs_i in range(c_slots):
+                            cf = obs[i, c_off + cs_i * c_w : c_off + (cs_i + 1) * c_w]
+                            if cf[0] > 0.5 and n_cons > 0:
+                                coh = cf[1 : 1 + n_cons]
+                                if coh.max() > 0.5 and int(np.argmax(coh)) in stier_tarot_ids:
+                                    has_stier = True
+                                    break
+                        if has_stier:
+                            buckets["keep_tarot"].append((obs[i].copy(), legal[i].copy()))
                 can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
                 late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.50
                 early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
@@ -282,6 +306,30 @@ def _build_cash_burn_target(torch: Any, ref_model: Any, batch: tuple[Any, ...] |
     return tgt
 
 
+def _build_keep_tarot_target(torch: Any, ref_model: Any, batch: tuple[Any, ...] | None, shift: float = 0.50) -> Any:
+    """Shift `shift` of Shop SellConsumable probability mass on S-tier Tarots onto other legal actions."""
+    if batch is None:
+        return None
+    f = torch.nn.functional
+    with torch.no_grad():
+        _, _, cls = ref_model.encode(batch[0])
+        pr = f.softmax(ref_model.kind_logits(cls, batch[1]), dim=-1)
+    other_mask = batch[1].clone()
+    other_mask[:, tp.SELL_CONSUMABLE] = False
+    other_p = pr * other_mask.float()
+    other_sum = other_p.sum(1, keepdim=True)
+    other_w = torch.where(
+        other_sum > 1e-4,
+        other_p / other_sum.clamp_min(1e-6),
+        other_mask.float() / other_mask.float().sum(1, keepdim=True).clamp_min(1.0),
+    )
+    take = pr[:, tp.SELL_CONSUMABLE : tp.SELL_CONSUMABLE + 1] * shift
+    tgt = pr.clone()
+    tgt[:, tp.SELL_CONSUMABLE : tp.SELL_CONSUMABLE + 1] = tgt[:, tp.SELL_CONSUMABLE : tp.SELL_CONSUMABLE + 1] - take
+    tgt = tgt + take * other_w
+    return tgt
+
+
 def run_awaken(a: argparse.Namespace) -> None:
     t0 = time.time()
     torch = tp.need_torch()
@@ -317,6 +365,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     b_sjok = _pack(torch, device, buckets["s_joker"], has_slot=True)
     b_bau = _pack(torch, device, buckets["buy_and_use"])
     b_upk = _pack(torch, device, buckets["use_in_pack"])
+    b_ktarot = _pack(torch, device, buckets["keep_tarot"])
     assert b_anch is not None
 
     # Precompute full-head reference distributions on anchors (kind + slot + card)
@@ -362,6 +411,7 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
     tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.20)
     tgt_upk = ref_mix(b_upk, tp.USE_CONSUMABLE, 0.25)
+    tgt_ktarot = _build_keep_tarot_target(torch, ref_model, b_ktarot, 0.50)
 
     def report(tag: str) -> None:
         model.eval()
@@ -398,6 +448,7 @@ def run_awaken(a: argparse.Namespace) -> None:
                 f"P(SJoker)={ksp(b_sjok, tp.BUY, 'shop_row'):.3f} | "
                 f"P(BuyAndUse)={kp(b_bau, tp.BUY_AND_USE):.3f} | "
                 f"P(UseInPack)={kp(b_upk, tp.USE_CONSUMABLE):.3f} | "
+                f"P(SellSTier)={kp(b_ktarot, tp.SELL_CONSUMABLE):.3f} | "
                 f"P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
                 flush=True,
             )
@@ -476,6 +527,7 @@ def run_awaken(a: argparse.Namespace) -> None:
         step_term(b_sjok, tgt_sjok, tp.BUY, "shop_row", 1.0, 0.45)
         step_term(b_bau, tgt_bau, tp.BUY_AND_USE, None, 0.7, 0.0)
         step_term(b_upk, tgt_upk, tp.USE_CONSUMABLE, None, 0.7, 0.0)
+        step_term(b_ktarot, tgt_ktarot, None, None, 0.9, 0.0)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
