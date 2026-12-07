@@ -66,6 +66,10 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_invisible",
     "j_marble",
     "j_diet_cola",
+    "j_hiker",
+    "j_astronomer",
+    "j_four_fingers",
+    "j_merry_andy",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -104,6 +108,8 @@ def _harvest_states(
     card_off_in_item = 4 + jw + n_cons
     seal_spec_ids = {i for i, k in enumerate(ckeys) if k in SEAL_SPECTRALS}
     s_joker_toks = {2 + i for i, k in enumerate(jkeys) if k in UNDERBOUGHT_S_JOKERS}
+    bull_bs_toks = {2 + i for i, k in enumerate(jkeys) if k in ("j_bull", "j_bootstraps")}
+    j_off, j_slots, _ = lay["jokers"]
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
     boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
 
@@ -187,10 +193,18 @@ def _harvest_states(
                 can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
                 late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.50
                 early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
+                has_bull_bs = False
+                if an == 8 and money >= 12.0 and boss_clear < 0.90:
+                    for js in range(j_slots):
+                        jf = obs[i, j_off + js * jw : j_off + (js + 1) * jw]
+                        if jf[0] > 0.5 and round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2)) in bull_bs_toks:
+                            has_bull_bs = True
+                            break
+                ante8_burn = an == 8 and not has_bull_bs and money >= 12.0 and boss_clear < 0.90
                 if (
                     legal[i, tp.LEAVE_SHOP]
                     and can_spend
-                    and (late_burn or early_burn)
+                    and (late_burn or early_burn or ante8_burn)
                     and len(buckets["cash_burn"]) < 500
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))

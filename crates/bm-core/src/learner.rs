@@ -70,7 +70,19 @@ pub fn asks(run: &Run) -> [f64; ASKS] {
 pub fn play_order_matters(run: &Run, mask: u64) -> bool {
     use crate::card::{Edition, Enhancement};
     use crate::joker_data::JokerKind as J;
-    if mask.count_ones() < 2 || run.hand.iter().any(|&id| run.card(id).face_down) {
+    if run.hand.iter().any(|&id| run.card(id).face_down) {
+        return false;
+    }
+    // Held-in-hand ordering (applies even on 1-card High Card plays): Raised Fist / Shoot the Moon trigger
+    // left-to-right alongside held Steel cards.
+    if (run.has_joker(J::RaisedFist) || run.has_joker(J::ShootTheMoon))
+        && (0..run.hand.len()).any(|i| {
+            (mask >> i) & 1 == 0 && run.card(run.hand[i]).enhancement == Enhancement::Steel
+        })
+    {
+        return true;
+    }
+    if mask.count_ones() < 2 {
         return false;
     }
     if run.has_joker(J::HangingChad)
@@ -176,14 +188,100 @@ pub fn best_play_order(
             cur_mask = next_mask;
             best_score = next_score;
         }
+        // Held-in-hand Steel interaction: move lowest-rank unplayed card (Raised Fist) or unplayed Queens
+        // (Shoot the Moon) to index 0 (left of all held Steel cards) if that strictly boosts score.
+        use crate::card::{Enhancement, Rank};
+        use crate::joker_data::JokerKind as J;
+        let has_held_mult = cur.has_joker(J::RaisedFist) || cur.has_joker(J::ShootTheMoon);
+        if has_held_mult && cur.hand.len() <= saved_hand.len() {
+            let has_held_steel = (0..cur.hand.len()).any(|i| {
+                (cur_mask >> i) & 1 == 0 && cur.card(cur.hand[i]).enhancement == Enhancement::Steel
+            });
+            if has_held_steel {
+                let mut try_held: Vec<usize> = Vec::new();
+                if cur.has_joker(J::RaisedFist) {
+                    if let Some(low_i) = (0..cur.hand.len())
+                        .filter(|&i| {
+                            (cur_mask >> i) & 1 == 0
+                                && !cur.card(cur.hand[i]).face_down
+                                && cur.card(cur.hand[i]).enhancement != Enhancement::Stone
+                        })
+                        .min_by_key(|&i| cur.card(cur.hand[i]).rank.id())
+                    {
+                        try_held.push(low_i);
+                    }
+                }
+                if cur.has_joker(J::ShootTheMoon) {
+                    for i in 0..cur.hand.len() {
+                        if (cur_mask >> i) & 1 == 0
+                            && !cur.card(cur.hand[i]).face_down
+                            && cur.card(cur.hand[i]).rank == Rank::Queen
+                            && !try_held.contains(&i)
+                        {
+                            try_held.push(i);
+                        }
+                    }
+                }
+                let mut played_ids = [0u32; 5];
+                let mut n_p = 0usize;
+                for (i, &cid) in cur.hand.iter().enumerate() {
+                    if (cur_mask >> i) & 1 == 1 && n_p < 5 {
+                        played_ids[n_p] = cid;
+                        n_p += 1;
+                    }
+                }
+                let target_ids: Vec<u32> = try_held.into_iter().map(|i| cur.hand[i]).collect();
+                for tid in target_ids {
+                    let Some(p) = cur.hand.iter().position(|&cid| cid == tid) else {
+                        continue;
+                    };
+                    if p == 0 {
+                        continue;
+                    }
+                    let hlen = cur.hand.len();
+                    saved_hand[..hlen].copy_from_slice(&cur.hand);
+                    if cur.move_hand_card(p, 0).is_err() {
+                        continue;
+                    }
+                    let mut m = 0u64;
+                    for (i, &cid) in cur.hand.iter().enumerate() {
+                        if played_ids[..n_p].contains(&cid) {
+                            m |= 1u64 << i;
+                        }
+                    }
+                    let hs = crate::bots::preview(cur, m);
+                    if hs.score > best_score.score * 1.001 + 1.0 {
+                        moves.push((p, 0));
+                        cur_mask = m;
+                        best_score = hs;
+                    } else {
+                        cur.hand.copy_from_slice(&saved_hand[..hlen]);
+                    }
+                }
+            }
+        }
         (best_score, moves, cur_mask)
     })
 }
 
-/// Optimal per-hand joker ordering when an active (non-debuffed, face-up) Blueprint or Brainstorm is held,
-/// replacing static `worth(kind)` copying with live scoring over every blueprint-compatible non-debuffed target.
-/// Deterministic purely over visible joker slot indices (never hidden `sort_id`), and skipped if any joker is
-/// face-down (Amber Acorn). Reuses a thread-local scratch `Run` (zero inner `Run::clone()`s).
+/// Whether per-hand joker ordering can improve score on `run` (active Blueprint/Brainstorm, Baseball Card,
+/// or Polychrome/Holographic editions, with all jokers face-up).
+pub fn joker_order_matters(run: &Run) -> bool {
+    use crate::card::Edition;
+    use crate::joker_data::JokerKind as J;
+    if run.jokers.len() < 2 || run.jokers.iter().any(|j| j.face_down) {
+        return false;
+    }
+    run.jokers.iter().any(|j| {
+        !j.debuffed
+            && (matches!(j.kind, J::Blueprint | J::Brainstorm | J::BaseballCard)
+                || matches!(j.edition, Edition::Polychrome | Edition::Holographic))
+    })
+}
+
+/// Optimal per-hand joker ordering when active Blueprint/Brainstorm, Baseball Card, or Polychrome/Holographic
+/// editions are held. Deterministic purely over visible joker slot indices (never hidden `sort_id`), and skipped
+/// if any joker is face-down (Amber Acorn). Reuses a thread-local scratch `Run` (zero inner `Run::clone()`s).
 pub fn best_joker_order_for_play(
     fair: &Run,
     mask: u64,
@@ -192,9 +290,13 @@ pub fn best_joker_order_for_play(
     use crate::joker_data::JokerKind as J;
     let base = best_play_order(fair, mask).0;
     let n = fair.jokers.len();
-    if n < 2 || !has_copy_joker(fair) || fair.jokers.iter().any(|j| j.face_down) {
+    if !joker_order_matters(fair) {
         return (base, Vec::new());
     }
+    let has_baseball = fair
+        .jokers
+        .iter()
+        .any(|j| !j.debuffed && j.kind == J::BaseballCard);
     let mut prints: Vec<usize> = Vec::new();
     let mut storms: Vec<usize> = Vec::new();
     let mut daggers: Vec<usize> = Vec::new();
@@ -207,68 +309,108 @@ pub fn best_joker_order_for_play(
             _ => rest.push(i),
         }
     }
+    // Tier 0: plain non-mult (non-Baseball-Uncommon) -> Tier 1/2: Poly/Baseball-Uncommon non-mult (Holo first)
+    // -> Tier 3: Holographic xMult (so +10 Mult is multiplied by plain xMults to its right) -> Tier 4: plain xMult.
     rest.sort_by_key(|&i| {
-        (
-            crate::teacher::multiplies(fair.jokers[i].kind),
-            fair.jokers[i].edition == Edition::Polychrome,
-            i,
-        )
+        let j = &fair.jokers[i];
+        let mult = crate::teacher::multiplies(j.kind);
+        let poly_or_unc = j.edition == Edition::Polychrome || (has_baseball && j.kind.info().rarity == 2);
+        let holo = j.edition == Edition::Holographic;
+        let tier = match (mult, poly_or_unc, holo) {
+            (false, false, _) => 0u8,
+            (false, true, true) => 1u8,
+            (false, true, false) => 2u8,
+            (true, _, true) => 3u8,
+            (true, _, false) => 4u8,
+        };
+        (tier, i)
     });
-    let targets: Vec<usize> = rest
-        .iter()
-        .copied()
-        .filter(|&i| !fair.jokers[i].debuffed && fair.jokers[i].kind.info().blueprint_compat)
-        .collect();
-    if targets.is_empty() {
-        return (base, Vec::new());
-    }
 
-    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(targets.len() * 2);
-    for &t in &targets {
-        let mut want = Vec::with_capacity(n);
-        if !storms.is_empty() {
-            let others: Vec<usize> = rest.iter().copied().filter(|&i| i != t).collect();
-            let split = if crate::teacher::multiplies(fair.jokers[t].kind) {
-                others.len()
-            } else {
-                others
-                    .iter()
-                    .position(|&i| crate::teacher::multiplies(fair.jokers[i].kind))
-                    .unwrap_or(others.len())
-            };
-            want.push(t);
-            want.extend_from_slice(&others[..split]);
-            want.extend_from_slice(&prints);
-            want.extend_from_slice(&storms);
-            want.extend_from_slice(&others[split..]);
-            want.extend_from_slice(&daggers);
-            orders.push(want);
-
-            // When both Blueprint and Brainstorm are held, also test Blueprint copying a second target `t2`
-            // in its natural adder/multiplier slot while Brainstorm copies `t` at Slot 0.
-            if !prints.is_empty() && targets.len() >= 2 {
-                for &t2 in &targets {
-                    if t2 == t {
+    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(12);
+    if prints.is_empty() && storms.is_empty() {
+        let mut canon = Vec::with_capacity(n);
+        canon.extend_from_slice(&rest);
+        canon.extend_from_slice(&daggers);
+        orders.push(canon.clone());
+        // Also test moving each Polychrome / Holographic / Baseball-Uncommon joker to the front or back of `rest`
+        // (e.g., Polychrome +Mult left of Polychrome Chips, or Baseball-Uncommon +Mult left of Uncommon Chips).
+        let nr = rest.len();
+        if nr >= 2 {
+            for (pos, &j_idx) in rest.iter().enumerate() {
+                let j = &fair.jokers[j_idx];
+                let special = matches!(j.edition, Edition::Polychrome | Edition::Holographic)
+                    || (has_baseball && j.kind.info().rarity == 2);
+                if !special {
+                    continue;
+                }
+                for dest in [0usize, nr - 1] {
+                    if dest == pos {
                         continue;
                     }
-                    let mut w2 = Vec::with_capacity(n);
-                    let at2 = others.iter().position(|&i| i == t2).unwrap_or(others.len());
-                    w2.push(t);
-                    w2.extend_from_slice(&others[..at2]);
-                    w2.extend_from_slice(&prints);
-                    w2.extend_from_slice(&others[at2..]);
-                    w2.extend_from_slice(&storms);
-                    w2.extend_from_slice(&daggers);
-                    orders.push(w2);
+                    let mut cand = canon.clone();
+                    let moved = cand.remove(pos);
+                    cand.insert(dest, moved);
+                    if !orders.contains(&cand) {
+                        orders.push(cand);
+                    }
                 }
             }
-        } else {
-            let at = rest.iter().position(|&i| i == t).unwrap_or(rest.len());
-            want.extend_from_slice(&rest[..at]);
-            want.extend_from_slice(&prints);
-            want.extend_from_slice(&rest[at..]);
-            want.extend_from_slice(&daggers);
-            orders.push(want);
+        }
+    } else {
+        let targets: Vec<usize> = rest
+            .iter()
+            .copied()
+            .filter(|&i| !fair.jokers[i].debuffed && fair.jokers[i].kind.info().blueprint_compat)
+            .collect();
+        if targets.is_empty() {
+            return (base, Vec::new());
+        }
+        for &t in &targets {
+            let mut want = Vec::with_capacity(n);
+            if !storms.is_empty() {
+                let others: Vec<usize> = rest.iter().copied().filter(|&i| i != t).collect();
+                let split = if crate::teacher::multiplies(fair.jokers[t].kind) {
+                    others.len()
+                } else {
+                    others
+                        .iter()
+                        .position(|&i| crate::teacher::multiplies(fair.jokers[i].kind))
+                        .unwrap_or(others.len())
+                };
+                want.push(t);
+                want.extend_from_slice(&others[..split]);
+                want.extend_from_slice(&prints);
+                want.extend_from_slice(&storms);
+                want.extend_from_slice(&others[split..]);
+                want.extend_from_slice(&daggers);
+                orders.push(want);
+
+                // When both Blueprint and Brainstorm are held, also test Blueprint copying a second target `t2`
+                // in its natural adder/multiplier slot while Brainstorm copies `t` at Slot 0.
+                if !prints.is_empty() && targets.len() >= 2 {
+                    for &t2 in &targets {
+                        if t2 == t {
+                            continue;
+                        }
+                        let mut w2 = Vec::with_capacity(n);
+                        let at2 = others.iter().position(|&i| i == t2).unwrap_or(others.len());
+                        w2.push(t);
+                        w2.extend_from_slice(&others[..at2]);
+                        w2.extend_from_slice(&prints);
+                        w2.extend_from_slice(&others[at2..]);
+                        w2.extend_from_slice(&storms);
+                        w2.extend_from_slice(&daggers);
+                        orders.push(w2);
+                    }
+                }
+            } else {
+                let at = rest.iter().position(|&i| i == t).unwrap_or(rest.len());
+                want.extend_from_slice(&rest[..at]);
+                want.extend_from_slice(&prints);
+                want.extend_from_slice(&rest[at..]);
+                want.extend_from_slice(&daggers);
+                orders.push(want);
+            }
         }
     }
 
@@ -320,9 +462,9 @@ pub fn best_joker_order_for_play(
     })
 }
 
-/// Best hand score under optimal card ordering AND optimal Blueprint/Brainstorm joker targeting.
+/// Best hand score under optimal card ordering AND optimal joker ordering.
 fn best_play_score(fair: &Run, mask: u64) -> crate::scoring::HandScore {
-    if fair.jokers.len() >= 2 && has_copy_joker(fair) && !fair.jokers.iter().any(|j| j.face_down) {
+    if joker_order_matters(fair) {
         best_joker_order_for_play(fair, mask).0
     } else {
         best_play_order(fair, mask).0
@@ -1264,6 +1406,36 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 out.retain(|c| c.mask != wk.mask);
                 out.insert(0, wk);
                 out.truncate(PLAY_CANDS);
+            }
+        }
+    }
+    // The Mouth Hand-1 anti-trap: on Hand 1 of The Mouth (only one hand type allowed all blind), avoid locking
+    // into a fragile non-clearing 5-card hand (Full House / Straight / 4oak / SF not heavily played) when a
+    // reliably repeatable hand (High Card / Pair / Two Pair / 3oak, or an established main hand) stays on pace.
+    if active_boss == Some(crate::blinds::Boss::Mouth)
+        && fair.hands_played_round == 0
+        && fair.hands_left >= 2
+        && out.first().is_some_and(|c| c.score.score < needed)
+    {
+        use crate::poker::HandType as H;
+        let fragile = |h: H| {
+            matches!(
+                h,
+                H::Straight | H::FullHouse | H::FourOfAKind | H::StraightFlush | H::FiveOfAKind | H::FlushHouse
+            ) && fair.hand_levels.hands[h as usize].played < 5
+        };
+        let repeatable = |h: H| {
+            matches!(h, H::HighCard | H::Pair | H::TwoPair | H::ThreeOfAKind)
+                || fair.hand_levels.hands[h as usize].played >= 6
+        };
+        if fragile(out[0].score.hand) {
+            let min_s = out[0].score.score * 0.50;
+            let pace = (needed * 0.85) / (fair.hands_left as f64);
+            if let Some(pos) = out.iter().position(|c| {
+                repeatable(c.score.hand) && (c.score.score >= min_s || c.score.score >= pace)
+            }) {
+                let safe = out.remove(pos);
+                out.insert(0, safe);
             }
         }
     }
@@ -2477,6 +2649,89 @@ mod tests {
             !moves2.is_empty() && opt2.score > raw2 * 1.8,
             "Brainstorm must dynamically copy +50 Red Card over x1.0 Campfire: raw={raw2}, opt={}, moves={moves2:?}",
             opt2.score
+        );
+    }
+
+    #[test]
+    fn baseball_card_raised_fist_steel_and_mouth_hand1_anti_trap() {
+        use crate::blinds::{BlindKind, Boss};
+        use crate::card::{Enhancement, Rank, Suit};
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+        use crate::poker::HandType;
+
+        // 1. Baseball Card + Uncommon (Bull, rarity=2) left of Common (+40 Mult Red Card):
+        //    moving Common Red Card left of Uncommon Bull multiplies +40 Mult by 1.5x!
+        let mut bb = Run::new(crate::RunConfig::new("BBASE01"));
+        bb.money = 50;
+        let mut rc = Joker::new(J::RedCard, 1);
+        rc.mult = 40.0;
+        let bull = Joker::new(J::Bull, 2); // Uncommon (rarity = 2)
+        let base_j = Joker::new(J::BaseballCard, 3);
+        bb.jokers = vec![bull, rc, base_j];
+        crate::env::apply(&mut bb, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let raw_bb = best_play_order(&bb, 0b1u64).0.score;
+        let (opt_bb, jmoves) = best_joker_order_for_play(&bb, 0b1u64);
+        assert!(
+            !jmoves.is_empty() && opt_bb.score > raw_bb * 1.25,
+            "Baseball Card must put Common +40 Red Card left of Uncommon Bull: raw={raw_bb}, opt={}",
+            opt_bb.score
+        );
+
+        // 2. Raised Fist + Steel King left of plain 10 (held in hand):
+        //    moving 10 left of Steel King multiplies +20 Raised Fist mult by 1.5x!
+        let mut rf = Run::new(crate::RunConfig::new("RFSTL01"));
+        rf.jokers = vec![Joker::new(J::RaisedFist, 1)];
+        crate::env::apply(&mut rf, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        let hand_specs = [
+            (Rank::Ace, Enhancement::None),
+            (Rank::King, Enhancement::Steel),
+            (Rank::Queen, Enhancement::Steel),
+            (Rank::Jack, Enhancement::None),
+            (Rank::Ten, Enhancement::None),
+        ];
+        rf.hand.truncate(5);
+        for (i, &(rk, enh)) in hand_specs.iter().enumerate() {
+            let c = rf.card_mut(rf.hand[i]);
+            c.rank = rk;
+            c.suit = Suit::Spades;
+            c.enhancement = enh;
+        }
+        let raw_rf = crate::bots::preview(&rf, 0b1u64).score;
+        let (opt_rf, cmoves, _) = best_play_order(&rf, 0b1u64);
+        assert!(
+            !cmoves.is_empty() && opt_rf.score > raw_rf * 1.5,
+            "Raised Fist must move lowest card (10) left of Steel cards: raw={raw_rf}, opt={}",
+            opt_rf.score
+        );
+
+        // 3. The Mouth Hand 1: leveled Pair build offered a 1-off Full House (not played) + Pair:
+        //    must promote repeatable Pair over fragile Full House lock-in when non-clearing!
+        let mut mo = Run::new(crate::RunConfig::new("MOUTH01"));
+        mo.hand_levels.level_up(HandType::Pair, 6);
+        mo.hand_levels.hands[HandType::Pair as usize].played = 12;
+        crate::env::apply(&mut mo, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        mo.force_blind(BlindKind::Boss(Boss::Mouth));
+        mo.hands_left = 4;
+        mo.hands_played_round = 0;
+        mo.blind.as_mut().unwrap().chips = 50_000.0;
+        let mranks = [
+            Rank::King, Rank::King, Rank::King, Rank::Nine,
+            Rank::Nine, Rank::Seven, Rank::Four, Rank::Two,
+        ];
+        mo.hand.truncate(8);
+        for (i, &rk) in mranks.iter().enumerate() {
+            let c = mo.card_mut(mo.hand[i]);
+            c.rank = rk;
+            c.suit = [Suit::Spades, Suit::Hearts, Suit::Clubs, Suit::Diamonds][i % 4];
+            c.enhancement = Enhancement::None;
+        }
+        let pc_mo = play_candidates(&mo, 17);
+        assert!(!pc_mo.is_empty());
+        assert_ne!(
+            pc_mo[0].score.hand,
+            HandType::FullHouse,
+            "The Mouth Hand 1 must not lock into a fragile unplayed Full House over leveled Pair"
         );
     }
 }

@@ -247,10 +247,7 @@ pub fn run_auto_premoves(
                 && mask.count_ones() <= 5
                 && (n >= 64 || (mask >> n) == 0)
                 && run.forced_card().is_none_or(|f| (mask >> f) & 1 == 1);
-            let want_jokers = valid
-                && run.jokers.len() >= 2
-                && crate::learner::has_copy_joker(run)
-                && !run.jokers.iter().any(|j| j.face_down);
+            let want_jokers = valid && crate::learner::joker_order_matters(run);
             let want_cards = valid && crate::learner::play_order_matters(run, mask);
             if !want_jokers && !want_cards {
                 return action;
