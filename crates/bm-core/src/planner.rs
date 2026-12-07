@@ -439,7 +439,7 @@ fn not_to_throw(run: &Run, i: usize) -> bool {
 }
 
 /// A Purple Seal card while a consumable slot is free: throwing it makes a Tarot, so it is thrown first.
-fn pays_thrown(run: &Run, i: usize) -> bool {
+pub(crate) fn pays_thrown(run: &Run, i: usize) -> bool {
     let c = run.card(run.hand[i]);
     !c.face_down
         && c.seal == crate::card::Seal::Purple
@@ -475,8 +475,17 @@ fn winning_keep(run: &Run, keep: u64, needed: f64) -> u64 {
 /// worth least to the run, and never a card with a seal, an enhancement or an edition (`not_to_throw`) while anything
 /// else can go.
 pub(crate) fn throw(run: &Run, hand: &[Seen], keep: u64) -> u64 {
+    throw_with_protection(run, hand, keep, crate::teacher::on("round-fixes"))
+}
+
+/// Like `throw`, always protecting held-value/enhanced cards and throwing Purple Seals first (for learner candidates).
+pub(crate) fn throw_smart(run: &Run, hand: &[Seen], keep: u64) -> u64 {
+    throw_with_protection(run, hand, keep, true)
+}
+
+fn throw_with_protection(run: &Run, hand: &[Seen], keep: u64, protect_cards: bool) -> u64 {
     let mut out: Vec<usize> = (0..hand.len()).filter(|&i| keep >> i & 1 == 0).collect();
-    if crate::teacher::on("round-fixes") && hand.len() == run.hand.len() {
+    if protect_cards && hand.len() == run.hand.len() {
         let held: Vec<usize> = out
             .iter()
             .copied()

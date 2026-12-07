@@ -1,0 +1,409 @@
+"""Full-head KL-locked Awakening v2 targeting all 5 remaining Shop/Blind policy blind spots.
+
+Preserves <0.005 full-head (kind + slot + card) Anchor KL and exact Disjoint Critic weights while
+awakening exploration probability on:
+  1. S-tier Gold Stake Vouchers (Wasteful, Grabber, Telescope, Overstock, Reroll Surplus,
+     Crystal Ball, Director's Cut, Retcon)
+  2. Emergency Cash Burn (Ante 4-8 with >=$20 & boss_clear < 0.50, or Ante 1-3 with >=$15, open
+     joker slot & next_clear < 0.70 -> shift LeaveShop mass to legal spending actions)
+  3. Full-slot Atomic SwapJoker upgrades (Shop/Pack joker with fair-copy delta_ln >= +0.15)
+  4. Ante 1 $0-payout Small Blind S-tier Tag Skips (Investment, Coupon, Charm, Buffoon, Holo, Poly)
+  5. Lethal-boss RerollBoss (when Director's Cut/Retcon owned & boss_clear < 0.35)
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "python"))
+
+import train_policy as tp
+from balatro_meta import policy_schema as SCHEMA
+from balatro_meta.env import VecEnv
+
+# TagKind::ALL indices: 4=Holographic, 5=Polychrome, 6=Investment, 10=Charm, 12=Buffoon, 16=Coupon
+A1_GOOD_TAG_IDS: frozenset[int] = frozenset({4, 5, 6, 10, 12, 16})
+S_TIER_VOUCHERS: frozenset[str] = frozenset({
+    "v_wasteful",
+    "v_grabber",
+    "v_telescope",
+    "v_overstock",
+    "v_reroll_surplus",
+    "v_crystal_ball",
+    "v_directors_cut",
+    "v_retcon",
+})
+SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
+
+
+def _pack(torch: Any, device: Any, items: list[tuple[Any, ...]], has_slot: bool = False) -> tuple[Any, ...] | None:
+    if not items:
+        return None
+    x = torch.from_numpy(np.stack([it[0] for it in items])).to(device)
+    leg = torch.from_numpy(np.stack([it[1] for it in items])).to(device)
+    if has_slot:
+        sl = torch.tensor([it[2] for it in items], dtype=torch.long, device=device)
+        return x, leg, sl
+    return x, leg
+
+
+def _harvest_states(
+    torch: Any,
+    pp_ref: Any,
+    device: Any,
+    lay: dict[str, tuple[int, int, int]],
+    vkeys: list[str],
+    seed: int,
+    threads: int,
+) -> dict[str, list[tuple[Any, ...]]]:
+    e = tp.engine()
+    gs = lay["global"][0]
+    ss, sn, sw = lay["shop_row"]
+    ps_off, pn_slots, pw_feat = lay["pack"]
+    vs_off, vn_slots, vw_feat = lay["shop_vouchers"]
+    ls = lay["learner"][0]
+    tag0_off = gs + 98
+    s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
+    boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
+
+    n_envs = 128
+    env = VecEnv(n_envs, seed=seed, stake=8, threads=threads, auto=True, skips=True, full_actions=True)
+    env.discard_candidates(True)
+    env.reject_seeds(tp.eval_seeds(e, tp.EVAL_BASE, 10000) + tp.eval_seeds(e, tp.EXAM_BASE, 2000))
+    guard = tp.Guard(n_envs, skips=True, shop_cap=tp.SHOP_CAP, full_actions=True, no_move_card=False)
+
+    buckets: dict[str, list[tuple[Any, ...]]] = {
+        "anchors": [],
+        "skip": [],
+        "swap_shop": [],
+        "swap_pack": [],
+        "vouch": [],
+        "cash_burn": [],
+        "reroll_boss": [],
+    }
+    blinds = np.zeros(n_envs, dtype=np.int32)
+    rng = np.random.default_rng(seed)
+
+    for _ in range(480):
+        obs = env.observe()
+        legal = guard.mask(env.legal_kinds())
+        phases = env.phases()
+        antes = env.antes()
+        shop_info = env.shop()
+        j_len = np.round(obs[:, gs + SCHEMA.GLOBAL_JOKER_LEN_DIV5] * 5.0).astype(int)
+        j_cap = np.round(obs[:, gs + SCHEMA.GLOBAL_JOKER_SLOTS_DIV5] * 5.0).astype(int)
+
+        if len(buckets["anchors"]) < 4000:
+            for i in rng.choice(n_envs, size=min(12, n_envs), replace=False):
+                buckets["anchors"].append((obs[i].copy(), legal[i].copy()))
+
+        for i in range(n_envs):
+            ph, an = int(phases[i]), int(antes[i])
+            next_clear = float(obs[i, ls + 2])
+            boss_clear = float(obs[i, ls + 4])
+            if ph == 0:
+                if an == 1 and blinds[i] == 0 and legal[i, tp.SKIP_BLIND] and len(buckets["skip"]) < 400:
+                    tvec = obs[i, tag0_off : tag0_off + 24]
+                    if tvec.max() > 0.5 and int(np.argmax(tvec)) in A1_GOOD_TAG_IDS:
+                        buckets["skip"].append((obs[i].copy(), legal[i].copy()))
+                if legal[i, tp.REROLL_BOSS] and boss_clear < 0.35 and len(buckets["reroll_boss"]) < 200:
+                    buckets["reroll_boss"].append((obs[i].copy(), legal[i].copy()))
+            elif ph == 3:
+                money = float(shop_info[i, 1])
+                if j_len[i] == j_cap[i] and legal[i, tp.BUY] and len(buckets["swap_shop"]) < 400:
+                    best_s, best_dln = -1, 0.15
+                    for sl in range(sn):
+                        srf = obs[i, ss + sl * sw : ss + (sl + 1) * sw]
+                        if srf[SCHEMA.ITEM_IS_JOKER] > 0.5 and srf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
+                            dln = float(obs[i, ls + 14 + 2 * sl])
+                            if dln > best_dln:
+                                best_dln, best_s = dln, sl
+                    if best_s >= 0:
+                        buckets["swap_shop"].append((obs[i].copy(), legal[i].copy(), best_s))
+                if legal[i, tp.REDEEM_VOUCHER] and money >= 18.0 and len(buckets["vouch"]) < 500:
+                    for vs in range(vn_slots):
+                        vf = obs[i, vs_off + vs * vw_feat : vs_off + (vs + 1) * vw_feat]
+                        if vf[0] > 0.5:
+                            voh = vf[1 : 1 + len(vkeys)]
+                            vid = int(np.argmax(voh)) if voh.max() > 0.5 else -1
+                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 24.0):
+                                buckets["vouch"].append((obs[i].copy(), legal[i].copy(), vs))
+                                break
+                can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
+                late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.50
+                early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
+                if (
+                    legal[i, tp.LEAVE_SHOP]
+                    and can_spend
+                    and (late_burn or early_burn)
+                    and len(buckets["cash_burn"]) < 500
+                ):
+                    buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
+            elif ph == 4 and j_len[i] == j_cap[i] and legal[i, tp.PACK_CHOOSE] and len(buckets["swap_pack"]) < 300:
+                best_s, best_dln = -1, 0.15
+                for sl in range(pn_slots):
+                    pkf = obs[i, ps_off + sl * pw_feat : ps_off + (sl + 1) * pw_feat]
+                    if pkf[SCHEMA.ITEM_IS_JOKER] > 0.5 and pkf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
+                        dln = float(obs[i, ls + 14 + 2 * sl])
+                        if dln > best_dln:
+                            best_dln, best_s = dln, sl
+                if best_s >= 0:
+                    buckets["swap_pack"].append((obs[i].copy(), legal[i].copy(), best_s))
+
+        with torch.no_grad():
+            kind, slot, to, cards, _, _ = pp_ref.act(
+                torch.from_numpy(obs).to(device), torch.from_numpy(legal).to(device), greedy=False, skip_value=True
+            )
+        k_np = kind.cpu().numpy()
+        a_np = tp.to_moves(k_np, slot.cpu().numpy(), to.cpu().numpy(), cards.cpu().numpy())
+        _, done, _, refused, _ = env.step(k_np, a_np)
+        blinds = np.where(done, 0, blinds + env.cleared.astype(np.int32))
+        guard.after(k_np, refused, done)
+
+        if all(
+            len(buckets[k]) >= req
+            for k, req in (("anchors", 3500), ("skip", 300), ("swap_shop", 250), ("vouch", 300), ("cash_burn", 350))
+        ):
+            break
+    return buckets
+
+
+def _build_cash_burn_target(torch: Any, ref_model: Any, batch: tuple[Any, ...] | None, shift: float = 0.30) -> Any:
+    """Shift `shift` of LeaveShop probability mass onto legal spending actions proportionally."""
+    if batch is None:
+        return None
+    f = torch.nn.functional
+    with torch.no_grad():
+        _, _, cls = ref_model.encode(batch[0])
+        pr = f.softmax(ref_model.kind_logits(cls, batch[1]), dim=-1)
+    spend_mask = torch.zeros_like(batch[1])
+    for k in SPEND_KINDS:
+        spend_mask[:, k] = batch[1][:, k]
+    spend_p = pr * spend_mask.float()
+    spend_sum = spend_p.sum(1, keepdim=True)
+    # If ref puts ~0 on spend actions, distribute uniformly across legal spend actions
+    spend_w = torch.where(
+        spend_sum > 1e-4,
+        spend_p / spend_sum.clamp_min(1e-6),
+        spend_mask.float() / spend_mask.float().sum(1, keepdim=True).clamp_min(1.0),
+    )
+    take = pr[:, tp.LEAVE_SHOP : tp.LEAVE_SHOP + 1] * shift
+    tgt = pr.clone()
+    tgt[:, tp.LEAVE_SHOP : tp.LEAVE_SHOP + 1] = tgt[:, tp.LEAVE_SHOP : tp.LEAVE_SHOP + 1] - take
+    tgt = tgt + take * spend_w
+    return tgt
+
+
+def run_awaken(a: argparse.Namespace) -> None:
+    t0 = time.time()
+    torch = tp.need_torch()
+    f = torch.nn.functional
+    device = tp.device_of(torch, cpu=bool(a.cpu))
+    e = tp.engine()
+
+    model, ck = tp.load_model(torch, Path(a.src), device)
+    ref_model = copy.deepcopy(model).eval()
+    for p in ref_model.parameters():
+        p.requires_grad_(False)
+    pp_ref = tp.Parts(torch, ref_model, value_detached=True)
+    pp = tp.Parts(torch, model, value_detached=True)
+
+    lay = tp.layout()
+    vkeys = list(getattr(e, "VOUCHER_KEYS", ()))
+    print("Harvesting fresh Stake-8 training states for Awakening v2...", flush=True)
+    buckets = _harvest_states(torch, pp_ref, device, lay, vkeys, int(a.seed), int(a.threads))
+    print(
+        f"Harvested ({time.time() - t0:.1f}s): "
+        + ", ".join(f"{k}={len(v)}" for k, v in buckets.items()),
+        flush=True,
+    )
+
+    b_anch = _pack(torch, device, buckets["anchors"])
+    b_skip = _pack(torch, device, buckets["skip"])
+    b_sw_s = _pack(torch, device, buckets["swap_shop"], has_slot=True)
+    b_sw_p = _pack(torch, device, buckets["swap_pack"], has_slot=True)
+    b_vouch = _pack(torch, device, buckets["vouch"], has_slot=True)
+    b_burn = _pack(torch, device, buckets["cash_burn"])
+    b_rboss = _pack(torch, device, buckets["reroll_boss"])
+    assert b_anch is not None
+
+    # Precompute full-head reference distributions on anchors (kind + slot + card)
+    with torch.no_grad():
+        ha_ref, presa_ref, clsa_ref = ref_model.encode(b_anch[0])
+        p_anch_ref = f.softmax(ref_model.kind_logits(clsa_ref, b_anch[1]), dim=-1)
+        ka_ref = p_anch_ref.argmax(1)
+        sla_ref, soka_ref = ref_model.slot_logits(ha_ref, presa_ref, clsa_ref, ka_ref)
+        sla_ref, soka_ref = pp_ref.refine_slot_logits(b_anch[0], ka_ref, sla_ref, soka_ref)
+        ps_anch_ref = f.softmax(sla_ref, dim=-1)
+        span_start, has_slot_t, _ = pp_ref._tables(device)
+        has_slot_a = has_slot_t[ka_ref] & soka_ref.any(1)
+        st_a = torch.where(has_slot_a, sla_ref.argmax(1), 0)
+        slot_a = torch.where(has_slot_a, st_a - span_start[ka_ref], -1)
+        slot_tok_a = pp_ref.slot_token(ka_ref, slot_a)
+        _, hi_a = pp_ref.lo_hi(ka_ref, b_anch[0], slot_a)
+        cand_a = pp_ref.is_candidate(ka_ref, slot_a) & has_slot_a
+        has_cards_a = (hi_a > 0) & ~cand_a
+        cla_ref, herea_ref = ref_model.card_logits(
+            ha_ref, presa_ref, clsa_ref, ka_ref, slot_tok_a, pp_ref.forced(b_anch[0]) & has_cards_a[:, None]
+        )
+        cla_ref, herea_ref = pp_ref.refine_card_logits(b_anch[0], ka_ref, slot_a, cla_ref, herea_ref)
+        has_cards_a = has_cards_a & herea_ref.any(1)
+        pc_anch_ref = torch.sigmoid(cla_ref)
+
+    def ref_mix(batch: tuple[Any, ...] | None, k_id: int, mix: float = 0.20) -> Any:
+        if batch is None:
+            return None
+        with torch.no_grad():
+            _, _, cls = ref_model.encode(batch[0])
+            pr = f.softmax(ref_model.kind_logits(cls, batch[1]), dim=-1)
+        tgt = (1.0 - mix) * pr
+        tgt[:, k_id] += mix
+        return tgt
+
+    tgt_skip = ref_mix(b_skip, tp.SKIP_BLIND, 0.20)
+    tgt_sw_s = ref_mix(b_sw_s, tp.BUY, 0.20)
+    tgt_sw_p = ref_mix(b_sw_p, tp.PACK_CHOOSE, 0.20)
+    tgt_vouch = ref_mix(b_vouch, tp.REDEEM_VOUCHER, 0.25)
+    tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.30)
+    tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
+
+    def report(tag: str) -> None:
+        model.eval()
+        with torch.no_grad():
+            _, _, cls_a = model.encode(b_anch[0])
+            logp_a = f.log_softmax(model.kind_logits(cls_a, b_anch[1]), dim=-1)
+            kl_a = float((p_anch_ref * (p_anch_ref.clamp_min(1e-9).log() - logp_a)).sum(-1).mean().item())
+
+            def kp(batch: tuple[Any, ...] | None, k_id: int) -> float:
+                if batch is None:
+                    return float("nan")
+                _, _, cls = model.encode(batch[0])
+                return float(f.softmax(model.kind_logits(cls, batch[1]), dim=-1)[:, k_id].mean().item())
+
+            def ksp(batch: tuple[Any, ...] | None, k_id: int, g_name: str) -> float:
+                if batch is None:
+                    return float("nan")
+                h, pres, cls = model.encode(batch[0])
+                pk = f.softmax(model.kind_logits(cls, batch[1]), dim=-1)[:, k_id]
+                kt = torch.full((batch[0].shape[0],), k_id, dtype=torch.long, device=device)
+                sl_l, sok = model.slot_logits(h, pres, cls, kt)
+                sl_l, _ = pp.refine_slot_logits(batch[0], kt, sl_l, sok)
+                ps = f.softmax(sl_l, dim=-1)
+                tok = model.spans[g_name][0] + batch[2]
+                return float((pk * ps.gather(1, tok[:, None]).squeeze(1)).mean().item())
+
+            print(
+                f"  [{tag:6s}] anchor_KL={kl_a:.5f} | P(A1_Skip)={kp(b_skip, tp.SKIP_BLIND):.3f} | "
+                f"P(SwapShop)={ksp(b_sw_s, tp.BUY, 'shop_row'):.3f} | "
+                f"P(SwapPack)={ksp(b_sw_p, tp.PACK_CHOOSE, 'pack'):.3f} | "
+                f"P(SVouch)={ksp(b_vouch, tp.REDEEM_VOUCHER, 'shop_vouchers'):.3f} | "
+                f"P(Leave@Burn)={kp(b_burn, tp.LEAVE_SHOP):.3f} | P(RerollBoss)={kp(b_rboss, tp.REROLL_BOSS):.3f}",
+                flush=True,
+            )
+
+    report("BEFORE")
+    opt = torch.optim.Adam(model.parameters(), lr=float(a.lr), eps=1e-5)
+    model.train()
+    n_anch = int(b_anch[0].shape[0])
+
+    def step_term(
+        batch: tuple[Any, ...] | None,
+        tgt: Any,
+        k_id: int | None = None,
+        g_name: str | None = None,
+        kw: float = 0.8,
+        sw: float = 0.35,
+    ) -> None:
+        if batch is None or tgt is None:
+            return
+        m = int(batch[0].shape[0])
+        sel = torch.randint(0, m, (min(m, 96),), device=device) if m > 96 else None
+        bx = batch[0][sel] if sel is not None else batch[0]
+        bleg = batch[1][sel] if sel is not None else batch[1]
+        btgt = tgt[sel] if sel is not None else tgt
+        bsl = (batch[2][sel] if sel is not None else batch[2]) if len(batch) > 2 else None
+        h, pres, cls = model.encode(bx)
+        lp = f.log_softmax(model.kind_logits(cls, bleg), dim=-1)
+        loss = kw * (-(btgt * lp).sum(-1).mean())
+        if g_name is not None and bsl is not None and k_id is not None:
+            kt = torch.full((bx.shape[0],), k_id, dtype=torch.long, device=device)
+            sl_l, sok = model.slot_logits(h, pres, cls, kt)
+            sl_l, sok = pp.refine_slot_logits(bx, kt, sl_l, sok)
+            tok = model.spans[g_name][0] + bsl
+            valid = sok.gather(1, tok[:, None]).squeeze(1)
+            if valid.any():
+                lps = f.log_softmax(sl_l[valid], dim=-1)
+                loss = loss + sw * (-lps.gather(1, tok[valid, None]).squeeze(1).mean())
+        loss.backward()
+
+    for _ in range(int(a.steps)):
+        opt.zero_grad(set_to_none=True)
+        idx_a = torch.randint(0, n_anch, (128,), device=device)
+        xa, lega = b_anch[0][idx_a], b_anch[1][idx_a]
+        ha, presa, clsa = model.encode(xa)
+        logp_a = f.log_softmax(model.kind_logits(clsa, lega), dim=-1)
+        pa_ref = p_anch_ref[idx_a]
+        loss_kl = (pa_ref * (pa_ref.clamp_min(1e-9).log() - logp_a)).sum(-1).mean()
+        hs_m = has_slot_a[idx_a]
+        if hs_m.any():
+            sl_a, _ = model.slot_logits(ha[hs_m], presa[hs_m], clsa[hs_m], ka_ref[idx_a][hs_m])
+            sl_a, _ = pp.refine_slot_logits(xa[hs_m], ka_ref[idx_a][hs_m], sl_a, soka_ref[idx_a][hs_m])
+            lps_a = f.log_softmax(sl_a, dim=-1)
+            ps_r = ps_anch_ref[idx_a][hs_m]
+            loss_kl = loss_kl + (ps_r * (ps_r.clamp_min(1e-9).log() - lps_a)).sum(-1).mean()
+        hc_m = has_cards_a[idx_a]
+        if hc_m.any():
+            cl_a, _ = model.card_logits(
+                ha[hc_m], presa[hc_m], clsa[hc_m], ka_ref[idx_a][hc_m], slot_tok_a[idx_a][hc_m], pp.forced(xa[hc_m])
+            )
+            cl_a, h_a = pp.refine_card_logits(
+                xa[hc_m], ka_ref[idx_a][hc_m], slot_a[idx_a][hc_m], cl_a, herea_ref[idx_a][hc_m]
+            )
+            p_c = torch.sigmoid(cl_a).clamp(1e-6, 1.0 - 1e-6)
+            pr_c = pc_anch_ref[idx_a][hc_m].clamp(1e-6, 1.0 - 1e-6)
+            kl_c = pr_c * (pr_c.log() - p_c.log()) + (1.0 - pr_c) * ((1.0 - pr_c).log() - (1.0 - p_c).log())
+            loss_kl = loss_kl + (kl_c * h_a.float()).sum(-1).mean() / 4.0
+        (float(a.kl_weight) * loss_kl).backward()
+
+        step_term(b_skip, tgt_skip, tp.SKIP_BLIND, None, 1.0, 0.0)
+        step_term(b_sw_s, tgt_sw_s, tp.BUY, "shop_row", 0.8, 0.35)
+        step_term(b_sw_p, tgt_sw_p, tp.PACK_CHOOSE, "pack", 0.8, 0.35)
+        step_term(b_vouch, tgt_vouch, tp.REDEEM_VOUCHER, "shop_vouchers", 1.0, 0.45)
+        step_term(b_burn, tgt_burn, None, None, 1.0, 0.0)
+        step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 0.8, 0.0)
+
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+
+    report("AFTER")
+    out_ck = dict(ck)
+    out_ck["model"] = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    dst = Path(a.dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(out_ck, dst)
+    print(f"Saved awakened checkpoint -> {dst} ({time.time() - t0:.1f}s total)", flush=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Full-head KL-locked Awakening v2 for Balatro Gold Stake policy.")
+    ap.add_argument("--src", required=True)
+    ap.add_argument("--dst", required=True)
+    ap.add_argument("--cpu", action="store_true")
+    ap.add_argument("--threads", type=int, default=14)
+    ap.add_argument("--steps", type=int, default=90)
+    ap.add_argument("--lr", type=float, default=3e-5)
+    ap.add_argument("--kl-weight", type=float, default=120.0)
+    ap.add_argument("--seed", type=int, default=777456)
+    run_awaken(ap.parse_args())
+
+
+if __name__ == "__main__":
+    main()

@@ -649,6 +649,95 @@ pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option
     })
 }
 
+/// Fair-copy check on active Verdant Leaf: if current debuffed hand cannot clear the blind, returns the
+/// non-Eternal joker index whose sale most improves best-hand score (preferring dead Perishables / Rentals on ties)
+/// when selling boosts best-hand score by >15%.
+pub fn smart_verdant_sale(run: &Run) -> Option<usize> {
+    if run.phase != Phase::Round || run.hands_left <= 0 || run.hand.is_empty() || run.won {
+        return None;
+    }
+    let blind = run.blind.as_ref()?;
+    if blind.active_boss() != Some(Boss::VerdantLeaf) {
+        return None;
+    }
+    let sellable: Vec<usize> = run
+        .jokers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, j)| (!j.eternal).then_some(i))
+        .collect();
+    if sellable.is_empty() {
+        return None;
+    }
+    let mut sv = Vec::new();
+    crate::observe::encode(&crate::observe::screen(run), &mut sv);
+    let fair = crate::observe::fair_copy(run, screen_salt(&sv) ^ 0x5E2D_4A7F);
+    let needed = (blind.chips - fair.round_chips).max(0.0);
+    let best_now = learner_quick_best(&fair);
+    if best_now >= needed {
+        return None;
+    }
+    thread_local! {
+        static VERDANT_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
+    }
+    VERDANT_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let mut best: Option<(bool, f64, f64, usize)> = None;
+        for &idx in &sellable {
+            let t = match slot.as_mut() {
+                Some(r) => {
+                    r.clone_from(&fair);
+                    r
+                }
+                None => slot.insert(fair.clone()),
+            };
+            if crate::env::apply(t, crate::env::MoveKind::SellJoker, idx as u64).is_err() {
+                continue;
+            }
+            let score = learner_quick_best(t);
+            let clears = score >= needed;
+            let drop_pref = -swap_keep_bonus(&run.jokers[idx]);
+            let better = best.is_none_or(|(bc, bs, bp, _)| {
+                (clears != bc && clears)
+                    || (clears == bc
+                        && (score > bs * 1.005 + 1.0
+                            || ((score - bs).abs() <= bs * 0.005 + 1.0 && drop_pref > bp)))
+            });
+            if better {
+                best = Some((clears, score, drop_pref, idx));
+            }
+        }
+        // Verdant Leaf is the Ante 8 finisher: if selling a joker strictly boosts best-hand score (or clears),
+        // sell it to undebuff all playing cards and their seals/enhancements.
+        best.filter(|&(clears, score, _, _)| clears || score > best_now * 1.01 + 1.0)
+            .map(|(_, _, _, idx)| idx)
+    })
+}
+
+/// Strictly dominant Shop auto-sale: a completely dead Perishable (`perishable == Some(0) && debuffed`) that is ALSO
+/// a Rental (`-$3/round` bleed for zero effect), unless needed as a free Ante 8 Verdant Leaf sacrifice or counted by
+/// Abstract Joker / Swashbuckler / Campfire.
+pub fn dead_rental_perishable_sale(run: &Run) -> Option<usize> {
+    use crate::joker_data::JokerKind as J;
+    if run.phase != Phase::Shop || run.won {
+        return None;
+    }
+    if run.ante == 8 && run.boss == Boss::VerdantLeaf {
+        return None;
+    }
+    if run.has_joker(J::AbstractJoker)
+        || run.has_joker(J::Swashbuckler)
+        || run.has_joker(J::Campfire)
+    {
+        return None;
+    }
+    run.jokers
+        .iter()
+        .enumerate()
+        .find(|(_, j)| !j.eternal && j.rental && j.debuffed && j.perishable && j.perish_tally == 0)
+        .map(|(i, _)| i)
+}
+
 /// Fair-copy wrapper around `best_swap_out_on_deal` for `Env::step` atomic full-slot joker swaps.
 pub fn best_swap_out_joker(run: &Run, salt: u64, cost: Option<i64>) -> Option<usize> {
     if let Some(deal) = next_round_fair(run, salt) {
@@ -844,19 +933,11 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 }
             }
             if let Some(wk) = best_keep {
-                if !out.iter().any(|c| c.mask == wk.mask) {
-                    if out.len() >= PLAY_CANDS {
-                        out[PLAY_CANDS - 1] = wk;
-                    } else {
-                        out.push(wk);
-                    }
-                    out.sort_by(|a, b| {
-                        b.score
-                            .score
-                            .partial_cmp(&a.score.score)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                }
+                // Promote the blind-clearing keep-value hand to Slot 0 so winning plays preserve Blue Seals,
+                // Gold Cards, and Steel Cards by default (while keeping the max-raw-score play at Slot 1).
+                out.retain(|c| c.mask != wk.mask);
+                out.insert(0, wk);
+                out.truncate(PLAY_CANDS);
             }
         }
     }
@@ -1050,7 +1131,7 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             Plan::Best => best.1,
             p => p.keep(&hand),
         };
-        let mask = crate::planner::throw(&fair, &hand, keep);
+        let mask = crate::planner::throw_smart(&fair, &hand, keep);
         if mask == 0 || out.iter().any(|d| d.mask == mask) {
             continue;
         }
@@ -1178,6 +1259,27 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             let keep = out.len().min(DISCARD_CANDS.saturating_sub(extra.len()));
             out.truncate(keep);
             out.extend(extra);
+        }
+    }
+    // Purple Seal free-Tarot discard candidate: whenever consumable room is open and visible Purple Seal cards exist
+    // in hand, ensure a discard throwing them is offered at the front of `out` if not already at slot 0.
+    let purple_mask: u64 = (0..fair.hand.len())
+        .filter(|&i| crate::planner::pays_thrown(&fair, i))
+        .fold(0u64, |m, i| m | (1u64 << i));
+    if purple_mask != 0 && !out.first().is_some_and(|d| (d.mask & purple_mask) == purple_mask) {
+        let mask = crate::planner::throw_smart(&fair, &hand, !purple_mask);
+        if mask != 0 && (mask & purple_mask) != 0 {
+            let cand = DiscardCand {
+                mask,
+                plan: 0,
+                kept: (fair.hand.len() as u32).saturating_sub(mask.count_ones()),
+                need: 0,
+                outs: 0,
+                pile,
+            };
+            out.retain(|d| d.mask != mask);
+            out.insert(0, cand);
+            out.truncate(DISCARD_CANDS);
         }
     }
     out
@@ -1726,5 +1828,88 @@ mod tests {
             pc_mouth.iter().all(|c| !c.score.not_allowed && c.score.hand == HandType::Pair),
             "Locked Mouth (Pair) must surface legal Pair plays and filter disallowed 0-chip hands"
         );
+    }
+
+    #[test]
+    fn smart_verdant_and_dead_rental_perishable_sales() {
+        use crate::blinds::Boss;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Active Verdant Leaf where cards are needed to clear: sells weakest non-Eternal joker.
+        let mut run = Run::new(crate::RunConfig::new("VERDANT1"));
+        run.ante = 8;
+        run.boss = Boss::VerdantLeaf;
+        run.slots[0] = crate::blinds::SlotState::Defeated;
+        run.slots[1] = crate::blinds::SlotState::Defeated;
+        run.slots[2] = crate::blinds::SlotState::Select;
+        let mut et = Joker::new(J::GrosMichel, 1);
+        et.eternal = true;
+        let weak = Joker::new(J::Joker, 2);
+        let strong = Joker::new(J::Cavendish, 3);
+        run.jokers = vec![et, weak, strong];
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        // Make cards carry strong bonus chips so undebuffing hand boosts score sharply;
+        // keeping Eternal Gros Michel (+15) + Cavendish (x3) crushes keeping +15 + Joker (+4).
+        let hand_ids = run.hand.clone();
+        for cid in hand_ids {
+            run.card_mut(cid).perma_bonus = 200;
+        }
+        assert_eq!(smart_verdant_sale(&run), Some(1));
+
+        // 2. Dead Rental Perishable in Shop is auto-sold unless Ante 8 Verdant Leaf or Abstract Joker present.
+        let mut shop = Run::new(crate::RunConfig::new("DEADRP1"));
+        shop.phase = Phase::Shop;
+        shop.ante = 4;
+        let mut dead_rp = Joker::new(J::Banner, 1);
+        dead_rp.rental = true;
+        dead_rp.perishable = true;
+        dead_rp.perish_tally = 0;
+        dead_rp.debuffed = true;
+        shop.jokers = vec![dead_rp];
+        assert_eq!(dead_rental_perishable_sale(&shop), Some(0));
+        shop.ante = 8;
+        shop.boss = Boss::VerdantLeaf;
+        assert_eq!(dead_rental_perishable_sale(&shop), None);
+        shop.ante = 4;
+        shop.jokers.push(Joker::new(J::AbstractJoker, 2));
+        assert_eq!(dead_rental_perishable_sale(&shop), None);
+    }
+
+    #[test]
+    fn winning_keep_promotes_slot0_and_purple_seal_discards_first() {
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+
+        let mut run = Run::new(crate::RunConfig::new("SEALKEEP1"));
+        crate::env::apply(&mut run, crate::env::MoveKind::SelectBlind, 0).unwrap();
+        // Hand: Pair of Aces (pos 0, 1) + 2..7 with Blue Seal at pos 2 (Gold at pos 3) and Purple Seal at pos 4.
+        let ranks = [
+            Rank::Ace, Rank::Ace, Rank::King, Rank::Queen,
+            Rank::Nine, Rank::Seven, Rank::Four, Rank::Two,
+        ];
+        for (i, &r) in ranks.iter().enumerate() {
+            let c = run.card_mut(run.hand[i]);
+            c.rank = r;
+            c.suit = if i % 2 == 0 { Suit::Spades } else { Suit::Hearts };
+            c.enhancement = Enhancement::None;
+            c.seal = Seal::None;
+        }
+        run.card_mut(run.hand[2]).seal = Seal::Blue;
+        run.card_mut(run.hand[3]).enhancement = Enhancement::Gold;
+        run.card_mut(run.hand[4]).seal = Seal::Purple;
+        // Set remaining chips low so Pair of Aces (pos 0,1) clears blind without touching pos 2/3/4.
+        run.round_chips = run.blind.as_ref().unwrap().chips - 40.0;
+        let pc = play_candidates(&run, 11);
+        assert!(!pc.is_empty());
+        assert_eq!(
+            pc[0].mask & ((1u64 << 2) | (1u64 << 3) | (1u64 << 4)),
+            0,
+            "Slot 0 winning-keep candidate must preserve Blue Seal, Gold Card, and Purple Seal"
+        );
+        // Discard candidates must offer throwing Purple Seal (pos 4) at slot 0 while protecting pos 2 (Blue) & 3 (Gold).
+        let dc = discard_candidates(&run, 11);
+        assert!(!dc.is_empty());
+        assert_ne!(dc[0].mask & (1u64 << 4), 0, "Slot 0 discard must throw Purple Seal when consumable room is open");
+        assert_eq!(dc[0].mask & ((1u64 << 2) | (1u64 << 3)), 0, "Smart discard must protect Blue Seal and Gold Card");
     }
 }

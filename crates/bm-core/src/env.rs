@@ -834,6 +834,10 @@ impl Env {
                 // evaluation's teacher sets its own per-hand order; reordering back after every move made the two
                 // undo each other until the move limit: 88% of its runs.)
                 Some(m)
+            } else if let Some(idx) = crate::learner::smart_verdant_sale(&self.run) {
+                Some((MoveKind::SellJoker, idx as u64))
+            } else if let Some(idx) = crate::learner::dead_rental_perishable_sale(&self.run) {
+                Some((MoveKind::SellJoker, idx as u64))
             } else {
                 let k = self.learner_kinds();
                 let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();
