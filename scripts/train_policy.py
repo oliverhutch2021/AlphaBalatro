@@ -150,9 +150,13 @@ def to_parts(kinds: np.ndarray, args: np.ndarray) -> dict[str, np.ndarray]:
 
 
 def to_moves(kind: np.ndarray, slot: np.ndarray, to: np.ndarray, cards: np.ndarray) -> np.ndarray:
-    """The engine's argument for each move from its parts."""
+    """The engine's argument for each move from its parts (`cards` may be bool (N, MAX_HAND) or pre-packed bitmasks)."""
     kind = kind.astype(np.int64)
-    bits = (cards.astype(np.uint64) << np.arange(MAX_HAND, dtype=np.uint64)[None, :]).sum(1).astype(np.uint64)
+    bits = (
+        cards.astype(np.uint64)
+        if cards.ndim == 1
+        else (cards.astype(np.uint64) << np.arange(MAX_HAND, dtype=np.uint64)[None, :]).sum(1).astype(np.uint64)
+    )
     s = np.maximum(slot, 0).astype(np.uint64)
     t = np.maximum(to, 0).astype(np.uint64)
     arg = np.zeros(len(kind), np.uint64)
@@ -380,7 +384,7 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
 
         def card_logits(self, h, present, cls, kind, slot_tok, forced):
             a, b = self.spans["hand"]
-            with_slot = torch.isin(kind, torch.tensor([USE_CONSUMABLE, PACK_CHOOSE], device=h.device))
+            with_slot = (kind == USE_CONSUMABLE) | (kind == PACK_CHOOSE)
             src = h[torch.arange(h.shape[0], device=h.device), slot_tok] * with_slot[:, None]
             q = (cls + self.kind_emb(kind) + src)[:, None, :].expand(-1, b - a, -1)
             logits = self.card_head(torch.cat([h[:, a:b], q], -1)).squeeze(-1).float()
@@ -477,7 +481,7 @@ def conditioned_picks(torch, logits, here, lo, hi, gen=None):
     l = logits.float()
     lp1 = torch.where(here, -torch.nn.functional.softplus(-l).double(), torch.full((B, n), float("-inf"), dtype=torch.float64, device=l.device))
     lp0 = torch.where(here, -torch.nn.functional.softplus(l).double(), torch.zeros((B, n), dtype=torch.float64, device=l.device))
-    K = int(hi.max()) + 2 if B else 2  # counts 0 .. the largest hi, and "more" (which never fits)
+    K = 7  # Balatro selections always satisfy hi <= 5 -> fixed static shape, zero GPU sync
     suffix = torch.full((B, n + 1, K), float("-inf"), dtype=torch.float64, device=l.device)
     suffix[:, n, 0] = 0.0
     for i in range(n - 1, -1, -1):
@@ -513,18 +517,15 @@ def conditioned_picks(torch, logits, here, lo, hi, gen=None):
 
 
 def sample_cards(torch, logits, here, lo, hi, greedy: bool, gen=None):
-    """Picks between lo and hi of the present cards: sampled from the picks' distribution given that the count fits
-    (conditioned_picks: exactly what cards_logp scores), or the likeliest."""
+    """Picks between lo and hi of the present cards (100% branchless, zero GPU syncs)."""
     l = logits.float()
+    if l.shape[1] == 0:
+        return torch.zeros_like(here)
     if greedy:
         pick = (l > 0.0) & here
     else:
-        # Only the columns up to the last card present in any row: the rest pick nothing.
-        cols = int(here.any(0).nonzero().max()) + 1 if here.any() else 0
-        pick = torch.zeros_like(here)
-        if cols:
-            got, _ = conditioned_picks(torch, l[:, :cols], here[:, :cols], lo, hi, gen)
-            pick[:, :cols] = got & here[:, :cols]
+        got, _ = conditioned_picks(torch, l, here, lo, hi, gen)
+        pick = got & here
     # Rows outside the range (greedy, or a row no pick could fit): the likeliest cards by raw logit fill or trim them.
     n = pick.sum(1)
     score = torch.where(here, l, torch.full_like(l, float("-inf")))
@@ -534,10 +535,10 @@ def sample_cards(torch, logits, here, lo, hi, greedy: bool, gen=None):
     need_more = n < lo
     pick = torch.where(need_more[:, None], (rank < lo[:, None]) & here, pick)
     too_many = pick.sum(1) > hi
-    if too_many.any():
-        sel_rank = torch.argsort(torch.argsort(torch.where(pick, l, torch.full_like(l, float("-inf"))), 1, descending=True), 1)
-        pick = torch.where(too_many[:, None], pick & (sel_rank < hi[:, None]), pick)
-    return pick
+    sel_order = torch.argsort(torch.where(pick, l, torch.full_like(l, float("-inf"))), 1, descending=True)
+    sel_rank = torch.empty_like(sel_order)
+    sel_rank.scatter_(1, sel_order, torch.arange(l.shape[1], device=l.device)[None].expand_as(sel_order))
+    return torch.where(too_many[:, None], pick & (sel_rank < hi[:, None]), pick)
 
 
 class Parts:
@@ -569,6 +570,8 @@ class Parts:
         self._has_slot_cpu = torch.tensor(has_slot_kind, dtype=torch.bool)
         self._has_to_cpu = torch.tensor(has_to_kind, dtype=torch.bool)
         self._dev_tables: dict[str, tuple] = {}
+        self._cards_logp = cards_logp
+        self._cards_entropy = cards_entropy
         if ckeys:
             def _mask(names):
                 s = set(names)
@@ -709,103 +712,88 @@ class Parts:
         return can_free_slot, max_after_spend
 
     def refine_slot_logits(self, x, kind, sl, sok):
-        """Mask structurally illegal slots (eternal SellJoker, unaffordable/full-slot Buy/OpenBooster/RedeemVoucher,
-        unusable consumables/BuyAndUse/PackChoose) purely from x so act() and evaluate() match bit-for-bit."""
+        """Mask structurally illegal slots purely from x (100% branchless, zero GPU syncs)."""
         torch = self.t
         B = x.shape[0]
         ok = sok.clone()
-        # 1. SellJoker: eternal jokers cannot be sold (f[7] = eternal).
-        is_sell = kind == SELL_JOKER
-        if is_sell.any():
-            a, b = self.m.spans["jokers"]
-            js, jn, jw = self.m.lay["jokers"]
-            jokers = x[:, js:js + jn * jw].reshape(B, jn, jw)
-            sellable = (jokers[:, :, 0] > 0.5) & (jokers[:, :, 7] <= 0.5)
-            ok[:, a:b] = torch.where(is_sell[:, None], ok[:, a:b] & sellable, ok[:, a:b])
-        # 2. UseConsumable: only consumables usable in the current phase/state.
-        is_use = kind == USE_CONSUMABLE
-        if is_use.any() and self._n_cons:
+        gs, _, _ = self.m.lay["global"]
+        js, jn, jw = self.m.lay["jokers"]
+        jokers = x[:, js:js + jn * jw].reshape(B, jn, jw)
+        cs_c, cn_c, cw_c = self.m.lay["consumables"]
+        c_rows = x[:, cs_c:cs_c + cn_c * cw_c].reshape(B, cn_c, cw_c)
+        spendable = self._spendable(x)
+        joker_room = (
+            torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_LEN_DIV5].float() * 5.0).long()
+            < torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_SLOTS_DIV5].float() * 5.0).long()
+        )
+        n_cons = (c_rows[:, :, 0] > 0.5).sum(1)
+        cons_room = n_cons < torch.round(x[:, gs + SCHEMA.GLOBAL_CONS_SLOTS_DIV2].float() * 2.0).long()
+        can_free_slot, max_after_spend = self._swap_joker_info(x)
+
+        # 1. SellJoker: eternal jokers cannot be sold.
+        a, b = self.m.spans["jokers"]
+        sellable = (jokers[:, :, SCHEMA.JOKER_PRESENT] > 0.5) & (jokers[:, :, SCHEMA.JOKER_ETERNAL] <= 0.5)
+        ok[:, a:b] = torch.where((kind == SELL_JOKER)[:, None], ok[:, a:b] & sellable, ok[:, a:b])
+
+        # 2. UseConsumable / 3. Buy / 4. BuyAndUse / 7. PackChoose (only when consumable schema present)
+        if self._n_cons:
             a, b = self.m.spans["consumables"]
-            cs, cn, cw = self.m.lay["consumables"]
-            c_rows = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
-            usable = self._consumable_usable(x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True)
-            ok[:, a:b] = torch.where(is_use[:, None], ok[:, a:b] & usable, ok[:, a:b])
-        # 3. Buy: affordable shop items that fit in slots (Negative always fits; full-slot jokers can atomically
-        #    swap out the weakest swappable held joker under `auto=true`).
-        is_buy = kind == BUY
-        if is_buy.any() and self._n_cons:
+            usable_c = self._consumable_usable(
+                x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True
+            )
+            ok[:, a:b] = torch.where((kind == USE_CONSUMABLE)[:, None], ok[:, a:b] & usable_c, ok[:, a:b])
+
             a, b = self.m.spans["shop_row"]
             ss, sn, sw = self.m.lay["shop_row"]
-            jw = self.m.lay["jokers"][2]
             sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
-            gs, _, _ = self.m.lay["global"]
-            joker_room = torch.round(x[:, gs + 17].float() * 5.0).long() < torch.round(x[:, gs + 13].float() * 5.0).long()
-            cs, cn, cw = self.m.lay["consumables"]
-            n_cons = (x[:, cs:cs + cn * cw].reshape(B, cn, cw)[:, :, 0] > 0.5).sum(1)
-            cons_room = n_cons < torch.round(x[:, gs + 14].float() * 2.0).long()
-            spendable = self._spendable(x)
-            cost = torch.round(sr[:, :, sw - 1].float() * 5.0)
-            afford = (cost <= 0.0) | (cost <= spendable[:, None])
-            can_free_slot, max_after_spend = self._swap_joker_info(x)
-            j_fits = (sr[:, :, 3 + 6] > 0.5) | joker_room[:, None]
-            j_swap = (~j_fits) & can_free_slot[:, None] & ((cost <= 0.0) | (cost <= max_after_spend[:, None]))
-            j_ok = (sr[:, :, 0] > 0.5) & ((j_fits & afford) | j_swap)
-            c_ok = (sr[:, :, 1] > 0.5) & afford & ((sr[:, :, 3 + jw + self._n_cons] > 0.5) | cons_room[:, None])
-            card_ok = (sr[:, :, 2] > 0.5) & afford
-            ok[:, a:b] = torch.where(is_buy[:, None], ok[:, a:b] & (j_ok | c_ok | card_ok), ok[:, a:b])
-        # 4. BuyAndUse: only affordable shop consumables usable immediately in Shop (never targeted Tarots).
-        is_bau = kind == BUY_AND_USE
-        if is_bau.any() and self._n_cons:
-            a, b = self.m.spans["shop_row"]
-            ss, sn, sw = self.m.lay["shop_row"]
-            jw = self.m.lay["jokers"][2]
-            sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
-            c_oh = sr[:, :, 3 + jw:3 + jw + self._n_cons]
-            usable = self._consumable_usable(x, c_oh, sr[:, :, 1] > 0.5, from_slots=False)
-            spendable = self._spendable(x)
-            cost = torch.round(sr[:, :, sw - 1].float() * 5.0)
-            afford = (cost <= 0.0) | (cost <= spendable[:, None])
-            ok[:, a:b] = torch.where(is_bau[:, None], ok[:, a:b] & usable & afford, ok[:, a:b])
-        # 5. OpenBooster: only affordable boosters.
-        is_pack_open = kind == OPEN_BOOSTER
-        if is_pack_open.any():
-            a, b = self.m.spans["boosters"]
-            bs, bn, bw = self.m.lay["boosters"]
-            bo = x[:, bs:bs + bn * bw].reshape(B, bn, bw)
-            spendable = self._spendable(x)
-            cost = torch.round(bo[:, :, bw - 1].float() * 5.0)
-            afford = (bo[:, :, 0] > 0.5) & ((cost <= 0.0) | (cost <= spendable[:, None]))
-            ok[:, a:b] = torch.where(is_pack_open[:, None], ok[:, a:b] & afford, ok[:, a:b])
-        # 6. RedeemVoucher: only affordable vouchers.
-        is_vouch = kind == REDEEM_VOUCHER
-        if is_vouch.any():
-            a, b = self.m.spans["shop_vouchers"]
-            vs, vn, vw = self.m.lay["shop_vouchers"]
-            vo = x[:, vs:vs + vn * vw].reshape(B, vn, vw)
-            spendable = self._spendable(x)
-            cost = torch.round(vo[:, :, vw - 1].float() * 10.0)
-            afford = (vo[:, :, 0] > 0.5) & (cost <= spendable[:, None])
-            ok[:, a:b] = torch.where(is_vouch[:, None], ok[:, a:b] & afford, ok[:, a:b])
-        # 7. PackChoose: usable consumables, Negative/room-fitting/swappable jokers, and any playing card.
-        is_pack = kind == PACK_CHOOSE
-        if is_pack.any() and self._n_cons:
+            cost_sr = torch.round(sr[:, :, sw - 1].float() * 5.0)
+            afford_sr = (cost_sr <= 0.0) | (cost_sr <= spendable[:, None])
+            j_fits = (sr[:, :, SCHEMA.ITEM_JOKER_NEG] > 0.5) | joker_room[:, None]
+            j_swap = (~j_fits) & can_free_slot[:, None] & ((cost_sr <= 0.0) | (cost_sr <= max_after_spend[:, None]))
+            j_ok = (sr[:, :, SCHEMA.ITEM_IS_JOKER] > 0.5) & ((j_fits & afford_sr) | j_swap)
+            c_ok = (
+                (sr[:, :, SCHEMA.ITEM_IS_CONS] > 0.5)
+                & afford_sr
+                & ((sr[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons] > 0.5) | cons_room[:, None])
+            )
+            card_ok = (sr[:, :, SCHEMA.ITEM_IS_CARD] > 0.5) & afford_sr
+            ok[:, a:b] = torch.where((kind == BUY)[:, None], ok[:, a:b] & (j_ok | c_ok | card_ok), ok[:, a:b])
+
+            sr_c_oh = sr[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw:SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons]
+            usable_bau = self._consumable_usable(x, sr_c_oh, sr[:, :, SCHEMA.ITEM_IS_CONS] > 0.5, from_slots=False)
+            ok[:, a:b] = torch.where((kind == BUY_AND_USE)[:, None], ok[:, a:b] & usable_bau & afford_sr, ok[:, a:b])
+
             a, b = self.m.spans["pack"]
             ps, pn, pw = self.m.lay["pack"]
-            jw = self.m.lay["jokers"][2]
             pk = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
-            gs, _, _ = self.m.lay["global"]
-            joker_room = torch.round(x[:, gs + 17].float() * 5.0).long() < torch.round(x[:, gs + 13].float() * 5.0).long()
-            can_free_slot, _ = self._swap_joker_info(x)
-            j_ok = (pk[:, :, 0] > 0.5) & ((pk[:, :, 3 + 6] > 0.5) | joker_room[:, None] | can_free_slot[:, None])
-            c_ok = self._consumable_usable(x, pk[:, :, 3 + jw:3 + jw + self._n_cons], pk[:, :, 1] > 0.5, from_slots=False)
-            card_ok = pk[:, :, 2] > 0.5
-            p_ok = j_ok | c_ok | card_ok
-            ok[:, a:b] = torch.where(is_pack[:, None], ok[:, a:b] & p_ok, ok[:, a:b])
-        # 8. Play: mask boss-disallowed 0-chip candidates when any legal scoring candidate exists, and on active
-        #    The Eye / The Mouth mask the Free Pick slot whenever legal scoring candidates exist so the card head
-        #    never accidentally submits a 0-chip repeat or wrong-type hand.
-        is_play = kind == PLAY
-        if is_play.any() and "cands" in self.m.spans:
+            pk_j_ok = (pk[:, :, SCHEMA.ITEM_IS_JOKER] > 0.5) & (
+                (pk[:, :, SCHEMA.ITEM_JOKER_NEG] > 0.5) | joker_room[:, None] | can_free_slot[:, None]
+            )
+            pk_c_ok = self._consumable_usable(
+                x, pk[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw:SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons],
+                pk[:, :, SCHEMA.ITEM_IS_CONS] > 0.5, from_slots=False,
+            )
+            pk_card_ok = pk[:, :, SCHEMA.ITEM_IS_CARD] > 0.5
+            ok[:, a:b] = torch.where((kind == PACK_CHOOSE)[:, None], ok[:, a:b] & (pk_j_ok | pk_c_ok | pk_card_ok), ok[:, a:b])
+
+        # 5. OpenBooster: affordable boosters.
+        a, b = self.m.spans["boosters"]
+        bs, bn, bw = self.m.lay["boosters"]
+        bo = x[:, bs:bs + bn * bw].reshape(B, bn, bw)
+        cost_bo = torch.round(bo[:, :, bw - 1].float() * 5.0)
+        afford_bo = (bo[:, :, 0] > 0.5) & ((cost_bo <= 0.0) | (cost_bo <= spendable[:, None]))
+        ok[:, a:b] = torch.where((kind == OPEN_BOOSTER)[:, None], ok[:, a:b] & afford_bo, ok[:, a:b])
+
+        # 6. RedeemVoucher: affordable vouchers.
+        a, b = self.m.spans["shop_vouchers"]
+        vs, vn, vw = self.m.lay["shop_vouchers"]
+        vo = x[:, vs:vs + vn * vw].reshape(B, vn, vw)
+        cost_vo = torch.round(vo[:, :, vw - 1].float() * 10.0)
+        afford_vo = (vo[:, :, 0] > 0.5) & (cost_vo <= spendable[:, None])
+        ok[:, a:b] = torch.where((kind == REDEEM_VOUCHER)[:, None], ok[:, a:b] & afford_vo, ok[:, a:b])
+
+        # 8. Play: mask boss-disallowed 0-chip candidates and Eye/Mouth Free Pick when legal scoring candidates exist.
+        if "cands" in self.m.spans:
             a, b = self.m.spans["cands"]
             cs, cn, cw = self.m.lay["cands"]
             if x.shape[1] >= cs + cn * cw:
@@ -813,18 +801,20 @@ class Parts:
                 is_cand = (cd[:, :, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, :, SCHEMA.CAND_IS_FREE] <= 0.5)
                 not_allowed = is_cand & (cd[:, :, SCHEMA.CAND_NOT_ALLOWED] > 0.5)
                 has_good = (is_cand & ~not_allowed).any(1)
-                gs, _, _ = self.m.lay["global"]
                 boss_active = x[:, gs + SCHEMA.GLOBAL_BOSS_DISABLED] <= 0.5
-                eye_or_mouth = boss_active & ((x[:, gs + SCHEMA.GLOBAL_BOSS_EYE] > 0.5) | (x[:, gs + SCHEMA.GLOBAL_BOSS_MOUTH] > 0.5))
+                eye_or_mouth = boss_active & (
+                    (x[:, gs + SCHEMA.GLOBAL_BOSS_EYE] > 0.5) | (x[:, gs + SCHEMA.GLOBAL_BOSS_MOUTH] > 0.5)
+                )
                 is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
                 drop = (not_allowed | (is_free & eye_or_mouth[:, None])) & has_good[:, None]
-                ok[:, a:b] = torch.where(is_play[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
+                ok[:, a:b] = torch.where((kind == PLAY)[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
+
         # Safety fallback: never produce an all-masked row if an edge case or synthetic input has no match.
         ok = torch.where(ok.any(1, keepdim=True), ok, sok)
         return sl.masked_fill(~ok, -1e9), ok
 
     def refine_card_logits(self, x, kind, slot, cl, here):
-        """For Aura, mask out hand cards that already carry an edition (only Edition::None is legal)."""
+        """For Aura, mask out hand cards that already carry an edition (branchless, zero GPU syncs)."""
         torch = self.t
         if self._c_aura < 0 or not self._n_cons:
             return cl, here
@@ -840,11 +830,9 @@ class Parts:
         p_oh = p_row[:, 3 + jw:3 + jw + self._n_cons]
         aura_pack = (kind == PACK_CHOOSE) & (slot >= 0) & (p_row[:, 1] > 0.5) & (p_oh.max(1).values > 0.5) & (p_oh.argmax(1) == self._c_aura)
         is_aura = aura_use | aura_pack
-        if not is_aura.any():
-            return cl, here
         hs, hn, hw = self.m.lay["hand"]
         hand = x[:, hs:hs + hn * hw].reshape(B, hn, hw)
-        edless = here & (hand[:, :, 27] > 0.5)
+        edless = here & (hand[:, :, SCHEMA.CARD_NO_EDITION] > 0.5)
         new_here = torch.where(is_aura[:, None] & edless.any(1, keepdim=True), edless, here)
         return cl.masked_fill(~new_here, -1e9), new_here
 
@@ -951,10 +939,8 @@ class Parts:
         cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
         cl, here = self.refine_card_logits(x, kind, slot, cl, here)
         has_cards = has_cards & here.any(1)
-        if has_cards.any():
-            idx = has_cards.nonzero(as_tuple=True)[0]
-            logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
-            ent = ent.index_add(0, idx, cards_entropy(torch, cl[idx], here[idx]))
+        logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
+        ent = ent + torch.where(has_cards, self._cards_entropy(torch, cl, here), 0.0)
         self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
@@ -982,15 +968,13 @@ class Parts:
         cl, here = m.card_logits(h, present, cls, kind, slot_tok, self.forced(x) & has_cards[:, None])
         cl, here = self.refine_card_logits(x, kind, slot, cl, here)
         has_cards = has_cards & here.any(1)
-        cards = sample_cards(torch, cl, here, lo, hi, greedy) & has_cards[:, None]
+        cards = sample_cards(torch, cl, here & has_cards[:, None], lo, hi, greedy) & has_cards[:, None]
         cards = torch.where(cand[:, None], self.candidate_cards(x, kind, slot), cards)
         logp = cat_logp(torch, kl, kind)
         logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
         to_tok = self.slot_token(kind, to)
         logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), 0.0)
-        if has_cards.any():
-            idx = has_cards.nonzero(as_tuple=True)[0]
-            logp = logp.index_add(0, idx, cards_logp(torch, cl[idx], here[idx], cards[idx], lo[idx], hi[idx]))
+        logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
         v = None if skip_value else m.value(cls)
         return kind, slot, to, cards, logp, v
 
@@ -2084,10 +2068,11 @@ parse_stakes = ppo_mod.parse_stakes
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
               warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0,
-              critic=None) -> dict:
+              critic=None, critic_bf16: bool = False) -> dict:
     return ppo_mod.ppo_grads(
         torch, pp, batch, mb, micro, device, clip, value_coef, ent_coef,
         warm, shop_ent_mult, dual_clip, stage_coef, critic=critic, autocast_fn=autocast,
+        critic_bf16=critic_bf16,
     )
 
 
@@ -2145,7 +2130,7 @@ def judge_progress(best: dict | None, win: float, ante: float, runs: int, judge_
     return ""
 
 
-def compile_encode(torch, model, device, x, micro: int) -> str:
+def compile_encode(torch, model, device, x, micro: int, use_bf16: bool = False) -> str:
     """Has PyTorch compile the network's main part (`encode`: the objects into tokens and the transformer), which
     fuses its many small steps into fewer GPU kernels. It is tried first on real positions, as training uses it
     (learning on `micro` positions; playing on all of `x` without gradients); if compiling or those first calls fail
@@ -2155,12 +2140,12 @@ def compile_encode(torch, model, device, x, micro: int) -> str:
     try:
         fn = torch.compile(eager, dynamic=False)
         model.train()
-        with autocast(torch, device):
+        with ppo_mod.critic_autocast(torch, device, use_bf16, autocast):
             h, _, cls = fn(x[:micro])
             (h.float().mean() + cls.float().mean()).backward()
         model.zero_grad(set_to_none=True)
         model.eval()
-        with torch.no_grad(), autocast(torch, device):
+        with torch.no_grad(), ppo_mod.critic_autocast(torch, device, use_bf16, autocast):
             fn(x)
     except Exception as exc:  # noqa: BLE001 - any failure: train as before
         model.encode = eager
@@ -2170,7 +2155,57 @@ def compile_encode(torch, model, device, x, micro: int) -> str:
         return f"not compiled ({type(exc).__name__}: {first}); training without it"
     model.encode = fn
     model.train(was)
-    return "compiled"
+    return "compiled (bf16)" if (use_bf16 and device.type == "cuda") else "compiled"
+
+
+def compile_parts(torch, pp: Parts, device, x, micro: int) -> str:
+    """Compile branchless `cards_logp`, `cards_entropy`, `refine_slot_logits`, and `refine_card_logits`."""
+    eager_lp, eager_ent = pp._cards_logp, pp._cards_entropy
+    eager_rsl, eager_rcl = pp.refine_slot_logits, pp.refine_card_logits
+    pp._sync_tables(device)
+    pp._tables(device)
+    try:
+        fn_lp = torch.compile(lambda l, h, c, lo, hi: eager_lp(torch, l, h, c, lo, hi), dynamic=False)
+        fn_ent = torch.compile(lambda l, h: eager_ent(torch, l, h), dynamic=False)
+        fn_rsl = torch.compile(eager_rsl, dynamic=False)
+        fn_rcl = torch.compile(eager_rcl, dynamic=False)
+        for bsz in {micro, int(x.shape[0])}:
+            xb = x[:bsz]
+            l = torch.zeros(bsz, MAX_HAND, device=device, requires_grad=True)
+            h = torch.ones(bsz, MAX_HAND, dtype=torch.bool, device=device)
+            c = torch.zeros(bsz, MAX_HAND, dtype=torch.bool, device=device)
+            c[:, 0] = True
+            lo = torch.ones(bsz, dtype=torch.long, device=device)
+            hi = torch.full((bsz,), 5, dtype=torch.long, device=device)
+            lp_c = fn_lp(l, h, c, lo, hi)
+            ent_c = fn_ent(l, h)
+            with torch.no_grad():
+                lp_e = eager_lp(torch, l, h, c, lo, hi)
+                if float((lp_c.detach() - lp_e).abs().max().item()) > 1e-4:
+                    raise RuntimeError("compiled cards_logp diverged from eager")
+                kd = torch.full((bsz,), PLAY, dtype=torch.long, device=device)
+                sl_in = torch.zeros(bsz, pp.m.n_tokens, device=device)
+                sok_in = torch.ones(bsz, pp.m.n_tokens, dtype=torch.bool, device=device)
+                sl_c, sok_c = fn_rsl(xb, kd, sl_in, sok_in)
+                sl_e, sok_e = eager_rsl(xb, kd, sl_in, sok_in)
+                if not torch.equal(sok_c, sok_e) or float((sl_c - sl_e).abs().max().item()) > 1e-4:
+                    raise RuntimeError("compiled refine_slot_logits diverged from eager")
+                slot0 = torch.zeros(bsz, dtype=torch.long, device=device)
+                cl_c, hr_c = fn_rcl(xb, kd, slot0, l.detach(), h)
+                cl_e, hr_e = eager_rcl(xb, kd, slot0, l.detach(), h)
+                if not torch.equal(hr_c, hr_e) or float((cl_c - cl_e).abs().max().item()) > 1e-4:
+                    raise RuntimeError("compiled refine_card_logits diverged from eager")
+            (lp_c.mean() + ent_c.mean()).backward()
+        pp._cards_logp = lambda _t, l, h, c, lo, hi: fn_lp(l, h, c, lo, hi)
+        pp._cards_entropy = lambda _t, l, h: fn_ent(l, h)
+        pp.refine_slot_logits = fn_rsl
+        pp.refine_card_logits = fn_rcl
+    except Exception as exc:  # noqa: BLE001
+        pp._cards_logp, pp._cards_entropy = eager_lp, eager_ent
+        pp.refine_slot_logits, pp.refine_card_logits = eager_rsl, eager_rcl
+        first = (str(exc).strip().splitlines() or [""])[0][:200]
+        return f"parts not compiled ({type(exc).__name__}: {first})"
+    return "parts compiled"
 
 
 def value_only(model) -> None:
@@ -2321,14 +2356,18 @@ def ppo(a) -> dict:
     held_out = eval_seeds(e, EVAL_BASE, max(a.eval_runs, EVAL_RUNS)) + eval_seeds(e, EXAM_BASE, EVAL_RUNS)
     env.reject_seeds(held_out)
     held_set = set(held_out)
+    critic_bf16 = bool(getattr(a, "critic_bf16", False)) and critic is not None and device.type == "cuda"
+    if critic_bf16:
+        print("Disjoint critic BF16 autocast enabled (Actor stays FP32/TF32).", flush=True)
     if a.compile:
         t0 = time.time()
         sample_obs = torch.from_numpy(env.observe().copy()).to(device)
         how = compile_encode(torch, model, device, sample_obs, min(a.micro, a.minibatch))
-        print(f"The network: {how} ({time.time() - t0:.0f} s).", flush=True)
+        how_p = compile_parts(torch, pp, device, sample_obs, min(a.micro, a.minibatch))
+        print(f"The network: {how}, {how_p} ({time.time() - t0:.0f} s).", flush=True)
         if critic is not None:
             t0c = time.time()
-            how_c = compile_encode(torch, critic, device, sample_obs, min(a.micro, a.minibatch))
+            how_c = compile_encode(torch, critic, device, sample_obs, min(a.micro, a.minibatch), use_bf16=critic_bf16)
             print(f"The critic: {how_c} ({time.time() - t0c:.0f} s).", flush=True)
     lay = layout()
     obs_len = e.OBS_LEN
@@ -2340,11 +2379,13 @@ def ppo(a) -> dict:
     buf_cards = torch.zeros(T, N, MAX_HAND, dtype=torch.bool, device=device)
     buf_logp = torch.zeros(T, N, device=device)
     buf_v = torch.zeros(T, N, N_VALUES, device=device)  # the heads' values, each in units of its spread
-    buf_r = torch.zeros(T, N, N_VALUES, device=device)  # the win reward and the depth reward
-    buf_done = torch.zeros(T, N, device=device)
-    buf_gamma = torch.ones(T, N, device=device)  # each transition's discount: --gamma-blind if it ends a blind, else 1
-    buf_shop = torch.zeros(T, N, dtype=torch.bool, device=device)  # shop and pack states (more entropy there)
-    buf_stage = torch.full((T, N), -1, dtype=torch.int8, device=device)  # online end_stage (0..24) for stage_head
+    # Small scalar rollout buffers live in CPU NumPy during play and upload ONCE after T steps (avoids ~10k tiny H2D ops).
+    buf_r_np = np.zeros((T, N, N_VALUES), dtype=np.float32)
+    buf_done_np = np.zeros((T, N), dtype=np.float32)
+    buf_gamma_np = np.ones((T, N), dtype=np.float32)
+    buf_shop_np = np.zeros((T, N), dtype=np.bool_)
+    buf_stage_np = np.full((T, N), -1, dtype=np.int8)
+    card_bit_shifts = torch.arange(MAX_HAND, dtype=torch.int64, device=device)[None, :]
     del lay
     moves = np.zeros(N, np.int64)
     blinds = np.zeros(N, np.int64)
@@ -2430,7 +2471,7 @@ def ppo(a) -> dict:
         model.eval()
         if critic is not None:
             critic.eval()
-        buf_stage.fill_(-1)
+        buf_stage_np.fill(-1)
         ep_start.fill(0)
         t_play = time.time()
         for t in range(T):
@@ -2439,16 +2480,18 @@ def ppo(a) -> dict:
             x = torch.from_numpy(x_np).to(device)
             legal_np = guard.mask(env.legal_kinds())
             legal = torch.from_numpy(legal_np).to(device)
-            with torch.no_grad(), autocast(torch, device):
-                kind, slot, to, cards, logp, v = pp.act(x, legal, skip_value=(critic is not None))
+            with torch.no_grad():
+                with autocast(torch, device):
+                    kind, slot, to, cards, logp, v = pp.act(x, legal, skip_value=(critic is not None))
                 if critic is not None:
-                    _, _, c_cls = critic.encode(x)
-                    v = critic.value(c_cls)
-            # Single GPU->CPU sync for (kind, slot, to) instead of 3 separate syncs!
-            kst = torch.stack((kind, slot, to), 1).cpu().numpy()
-            kind_np, slot_np, to_np = kst[:, 0], kst[:, 1], kst[:, 2]
-            cards_np = cards.cpu().numpy()
-            args = to_moves(kind_np, slot_np, to_np, cards_np)
+                    with ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
+                        _, _, c_cls = critic.encode(x)
+                        v = critic.value(c_cls).float()
+            # Single GPU->CPU sync for (kind, slot, to, card_bits) instead of 4 separate syncs!
+            card_bits = (cards.to(torch.int64) << card_bit_shifts).sum(1)
+            kstc = torch.stack((kind, slot, to, card_bits), 1).cpu().numpy()
+            kind_np, slot_np, to_np, bits_np = kstc[:, 0], kstc[:, 1], kstc[:, 2], kstc[:, 3]
+            args = to_moves(kind_np, slot_np, to_np, bits_np)
             was_snap = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
             _, done, won, refused, ante = env.step(kind_np, args)
             cleared = env.cleared
@@ -2468,7 +2511,7 @@ def ppo(a) -> dict:
                 # (B, lab #38: a cut valued at 0 is the time-limit-as-terminal error).
                 after = torch.from_numpy(env.observe().copy()).to(device)
                 idx = np.flatnonzero(cut)
-                with torch.no_grad(), autocast(torch, device):
+                with torch.no_grad(), ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
                     v_mod = critic if critic is not None else model
                     _, _, cls_cut = v_mod.encode(after[idx])
                     v_cut = v_mod.value(cls_cut).float().cpu().numpy() * np.array(spread.sigma())
@@ -2515,7 +2558,7 @@ def ppo(a) -> dict:
             for i in np.flatnonzero(ended):
                 if not cut[i]:
                     estage = 24 if won[i] else ended_stage(int(blinds[i]), int(ante[i]))
-                    buf_stage[int(ep_start[i]):t + 1, int(i)] = estage
+                    buf_stage_np[int(ep_start[i]):t + 1, int(i)] = estage
                 ep_start[i] = t + 1
                 if not was_snap[i]:
                     finish(int(i), bool(won[i]), int(ante[i]))
@@ -2531,10 +2574,11 @@ def ppo(a) -> dict:
             buf_legal[t] = legal
             buf_kind[t], buf_slot[t], buf_to[t], buf_cards[t] = kind, slot, to, cards
             buf_logp[t], buf_v[t] = logp.float(), v.float()
-            buf_r[t] = torch.from_numpy(np.stack([r_win, r_depth], -1).astype(np.float32)).to(device)
-            buf_done[t] = torch.from_numpy(ended.astype(np.float32)).to(device)
-            buf_gamma[t] = torch.from_numpy(g.astype(np.float32)).to(device)
-            buf_shop[t] = torch.from_numpy(Guard.in_shop(legal_np)).to(device)
+            buf_r_np[t, :, 0] = r_win
+            buf_r_np[t, :, 1] = r_depth
+            buf_done_np[t] = ended
+            buf_gamma_np[t] = g
+            buf_shop_np[t] = Guard.in_shop(legal_np)
             x_np = env.observe()
             if ended.any():
                 stats["elapsed"] = seconds
@@ -2542,8 +2586,14 @@ def ppo(a) -> dict:
                 watch.report(stats, extra=live)  # at most once a second
         if stop["now"]:
             break  # a part-played batch isn't learned from; the runs start afresh on the next start
+        # Upload compact scalar rollout buffers in one batch instead of ~10k tiny per-step H2D copies.
+        buf_r = torch.from_numpy(buf_r_np).to(device)
+        buf_done = torch.from_numpy(buf_done_np).to(device)
+        buf_gamma = torch.from_numpy(buf_gamma_np).to(device)
+        buf_shop = torch.from_numpy(buf_shop_np).to(device)
+        buf_stage = torch.from_numpy(buf_stage_np).to(device)
         # Advantages (GAE) from the value of where the runs are now.
-        with torch.no_grad(), autocast(torch, device):
+        with torch.no_grad(), ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
             v_mod = critic if critic is not None else model
             _, _, last_cls = v_mod.encode(torch.from_numpy(x_np).to(device))
             last_v = v_mod.value(last_cls).float()
@@ -2627,7 +2677,7 @@ def ppo(a) -> dict:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
                                         a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip,
-                                        float(getattr(a, "stage_coef", 0.0)), critic=critic)
+                                        float(getattr(a, "stage_coef", 0.0)), critic=critic, critic_bf16=critic_bf16)
                         if device.type == "cuda" and a.micro > 256:
                             # Clear of the card's memory (lab #38): what the allocator holds is checked after every
                             # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
@@ -3045,6 +3095,8 @@ def main() -> None:
     p.add_argument("--critic-lr", type=float, default=1.5e-4)
     p.add_argument("--critic-init-actor", action="store_true",
                    help="warm-start separate critic backbone from Actor weights when widths/layers match")
+    p.add_argument("--critic-bf16", action="store_true",
+                   help="run separate critic forward/backward in BF16 on CUDA (Actor stays FP32/TF32)")
     p.add_argument("--stage-coef", type=float, default=0.15,
                    help="weight on online 25-stage ending auxiliary cross-entropy when model has stage_head")
     p.add_argument("--init-beta", type=float, default=None,

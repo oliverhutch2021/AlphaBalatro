@@ -388,3 +388,45 @@ def test_aura_and_slot_legality_masks_and_act_eval_parity():
         assert int(sl.item()) == 0
         lp_ev, _, _ = pp.evaluate(xb.half().float(), legal_bo, k, sl, to, cards)
         assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-3
+
+
+def test_to_moves_prepacked_bits_parity():
+    rng = np.random.default_rng(13)
+    n = 64
+    kind = rng.integers(0, tp.N_KINDS, size=n, dtype=np.int64)
+    slot = rng.integers(-1, 8, size=n, dtype=np.int64)
+    to = rng.integers(-1, 8, size=n, dtype=np.int64)
+    cards = rng.random((n, tp.MAX_HAND)) > 0.7
+    bits = (cards.astype(np.uint64) << np.arange(tp.MAX_HAND, dtype=np.uint64)[None, :]).sum(1).astype(np.uint64)
+    np.testing.assert_array_equal(tp.to_moves(kind, slot, to, cards), tp.to_moves(kind, slot, to, bits))
+
+
+def test_critic_bf16_disjoint_step_cpu_fallback():
+    torch = pytest.importorskip("torch")
+    from balatro_meta.env import VecEnv
+
+    torch.manual_seed(11)
+    actor = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+                           full_actions=True, stage_head=True)
+    critic = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+                            full_actions=True, stage_head=True)
+    pp = tp.Parts(torch, actor, value_detached=True)
+    env = VecEnv(8, seed=91, stake=8, threads=1, auto=True, skips=True, full_actions=True)
+    x = torch.from_numpy(env.observe().copy())
+    leg = torch.from_numpy(env.legal_kinds().copy())
+    with torch.no_grad():
+        kd, sl, tt, cd, lp, _ = pp.act(x, leg, greedy=True, skip_value=True)
+    adv = torch.randn(8)
+    ret = torch.rand(8, 2)
+    sh = torch.zeros(8, dtype=torch.bool)
+    st = torch.full((8,), 5, dtype=torch.int8)
+    batch = (x.half(), leg, kd, sl, tt, cd, lp, adv, ret, sh, st)
+    mb = torch.arange(8)
+    m0 = tp.ppo_grads(torch, pp, batch, mb, 4, torch.device("cpu"), 0.15, 0.5, 0.001, False,
+                      stage_coef=0.15, critic=critic, critic_bf16=False)
+    actor.zero_grad(set_to_none=True)
+    critic.zero_grad(set_to_none=True)
+    m1 = tp.ppo_grads(torch, pp, batch, mb, 4, torch.device("cpu"), 0.15, 0.5, 0.001, False,
+                      stage_coef=0.15, critic=critic, critic_bf16=True)
+    for k in ("policy", "value", "entropy", "kl"):
+        assert m0[k] == pytest.approx(m1[k], abs=1e-6)

@@ -6,14 +6,16 @@ casts `fx[sub].float()` once per microbatch, and removes branching GPU syncs on 
 """
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import Any
 
 from balatro_meta.policy_schema import (
     DISCARD,
     FREE_DISCARD_SLOT,
-    FREE_KINDS,
     FREE_PLAY_SLOT,
+    MOVE_CARD,
+    MOVE_JOKER,
     OUTLIER_KINDS,
     PLAY,
     CriticSpec,
@@ -64,17 +66,25 @@ def gae(xp: Any, r: Any, vals: Any, last_v: Any, done: Any, gamma: Any, lam: flo
     return adv
 
 
+def critic_autocast(torch: Any, device: Any, bf16: bool, fallback_fn: Any) -> Any:
+    """BF16 autocast for the Disjoint Critic on CUDA (MSE/CE regression is BF16-safe; Actor stays FP32)."""
+    if bf16 and getattr(device, "type", "") == "cuda":
+        return torch.amp.autocast("cuda", dtype=torch.bfloat16)
+    return fallback_fn(torch, device)
+
+
 def _stage_loss_no_sync(torch: Any, st_owner: Any, cls_st: Any, st_t: Any) -> Any:
     """Branchless, zero-GPU-sync auxiliary 25-stage cross-entropy (ignores `-1` targets cleanly)."""
     valid = (st_t >= 0).float()
-    ce = torch.nn.functional.cross_entropy(st_owner.stage_logits(cls_st), st_t.clamp_min(0), reduction="none")
+    logits = st_owner.stage_logits(cls_st).float()
+    ce = torch.nn.functional.cross_entropy(logits, st_t.clamp_min(0), reduction="none")
     return (ce * valid).sum() / valid.sum().clamp_min(1.0)
 
 
 def _warmup_disjoint_step(
     torch: Any,
     autocast_fn: Any,
-    critic_model: Any,
+    critic_spec: DisjointCritic,
     x_f: Any,
     fret_sub: Any,
     fstage_sub: Any,
@@ -83,15 +93,68 @@ def _warmup_disjoint_step(
     device: Any,
     acc: Any,
 ) -> None:
-    with autocast_fn(torch, device):
+    critic_model = critic_spec.model
+    with critic_autocast(torch, device, critic_spec.bf16, autocast_fn):
         _, _, c_cls = critic_model.encode(x_f)
-        v = critic_model.value(c_cls)
+        v = critic_model.value(c_cls).float()
     vl = ((v - fret_sub) ** 2).sum(-1).mean()
     loss = cfg.value_coef * vl
     if fstage_sub is not None and cfg.stage_coef > 0.0 and getattr(critic_model, "has_stage_head", False):
         loss = loss + cfg.stage_coef * _stage_loss_no_sync(torch, critic_model, c_cls, fstage_sub.long())
     (loss * weight).backward()
     acc[1] += vl.detach() * weight
+
+
+def _step_metrics(
+    torch: Any,
+    pg: Any,
+    vl: Any,
+    el: Any,
+    ratio: Any,
+    log_ratio: Any,
+    ent: Any,
+    fk_sub: Any,
+    fs_sub: Any,
+    fsh_sub: Any,
+    clip: float,
+    w: float,
+) -> Any:
+    """Pack all 17 per-microbatch metrics into one GPU vector (1 kernel instead of 17 scatter writes)."""
+    lr_d = log_ratio.detach()
+    lr1 = lr_d.clamp(-1.0, 1.0)
+    far = lr_d.abs() > 2.0
+    zero = lr_d.new_zeros(())
+    if fsh_sub is not None:
+        sh_f = fsh_sub.float()
+        rd_f = (~fsh_sub).float()
+        out_shop = (far & fsh_sub).sum().float()
+        out_round = (far & ~fsh_sub).sum().float()
+        ent_s_sum = (ent.detach() * sh_f).sum()
+        ent_s_n = sh_f.sum()
+        ent_r_sum = (ent.detach() * rd_f).sum()
+        ent_r_n = rd_f.sum()
+    else:
+        out_shop = zero
+        out_round = far.sum().float()
+        ent_s_sum = ent_s_n = ent_r_sum = ent_r_n = zero
+    kind_outs = [(far & mask).sum().float() for _, mask in outlier_masks(fk_sub, fs_sub)]
+    return torch.stack(
+        [
+            pg.detach() * w,
+            vl.detach() * w,
+            el.detach() * w,
+            ((ratio.detach() - 1.0).abs() > clip).float().mean() * w,
+            ((ratio.detach() - 1.0) - lr_d).mean() * w,
+            ((torch.exp(lr1) - 1.0) - lr1).mean() * w,
+            out_shop,
+            out_round,
+            *kind_outs,
+            ent_s_sum,
+            ent_s_n,
+            ent_r_sum,
+            ent_r_n,
+        ]
+    )
 
 
 def ppo_grads(
@@ -110,11 +173,10 @@ def ppo_grads(
     stage_coef: float = 0.0,
     critic: Any = None,
     autocast_fn: Any = None,
+    critic_bf16: bool = False,
 ) -> dict[str, float]:
     """Accumulate PPO gradients over minibatch `mb` in `micro`-sized chunks with ONE GPU->CPU sync."""
     if autocast_fn is None:
-        import contextlib
-
         def autocast_fn(_t: Any, _d: Any) -> Any:
             return contextlib.nullcontext()
 
@@ -127,14 +189,15 @@ def ppo_grads(
         dual_clip=dual_clip,
         stage_coef=stage_coef,
     )
-    critic_spec: CriticSpec = DisjointCritic(critic) if critic is not None else SharedCritic(detached=pp.value_detached)
+    critic_spec: CriticSpec = (
+        DisjointCritic(critic, bf16=critic_bf16) if critic is not None else SharedCritic(detached=pp.value_detached)
+    )
 
     fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
     fsh = rest[0] if len(rest) >= 1 else None
     fstage = rest[1] if len(rest) >= 2 else None
     n = len(mb)
     acc = torch.zeros(len(_METRIC_KEYS), dtype=torch.float32, device=device)
-    free_t = torch.tensor(FREE_KINDS, dtype=fk.dtype, device=device)
 
     for c in range(0, n, micro):
         sub = mb[c : c + micro]
@@ -144,18 +207,19 @@ def ppo_grads(
 
         if isinstance(critic_spec, DisjointCritic) and cfg.warm:
             _warmup_disjoint_step(
-                torch, autocast_fn, critic_spec.model, x_f, fret[sub], fstage_sub, cfg, w, device, acc
+                torch, autocast_fn, critic_spec, x_f, fret[sub], fstage_sub, cfg, w, device, acc
             )
             continue
 
         with autocast_fn(torch, device):
             lp, ent, v_actor = pp.evaluate(x_f, fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
-            if isinstance(critic_spec, DisjointCritic):
+        if isinstance(critic_spec, DisjointCritic):
+            with critic_autocast(torch, device, critic_spec.bf16, autocast_fn):
                 _, _, c_cls = critic_spec.model.encode(x_f)
-                v = critic_spec.model.value(c_cls)
-            else:
-                c_cls = pp.last_cls
-                v = v_actor
+                v = critic_spec.model.value(c_cls).float()
+        else:
+            c_cls = pp.last_cls
+            v = v_actor
 
         log_ratio = (lp - flp[sub]).clamp(-20.0, 20.0)
         ratio = torch.exp(log_ratio)
@@ -167,8 +231,10 @@ def ppo_grads(
         vl = ((v - fret[sub]) ** 2).sum(-1).mean()
         el = ent.mean()
 
-        ew = ent if fsh is None else ent * torch.where(fsh[sub], cfg.shop_ent_mult, 1.0)
-        is_free = torch.isin(fk[sub], free_t)
+        fsh_sub = fsh[sub] if fsh is not None else None
+        ew = ent if fsh_sub is None else ent * torch.where(fsh_sub, cfg.shop_ent_mult, 1.0)
+        fk_sub = fk[sub]
+        is_free = (fk_sub == MOVE_CARD) | (fk_sub == MOVE_JOKER)
         ew = torch.where(is_free, torch.zeros_like(ew), ew)
         loss = cfg.value_coef * vl if cfg.warm else pg + cfg.value_coef * vl - cfg.ent_coef * ew.mean()
 
@@ -179,34 +245,11 @@ def ppo_grads(
 
         (loss * w).backward()
 
-        # Pure on-device metric accumulation (ZERO cudaStreamSynchronize inside the microbatch loop!).
         with torch.no_grad():
-            lr_d = log_ratio.detach()
-            lr1 = lr_d.clamp(-1.0, 1.0)
-            far = lr_d.abs() > 2.0
-            acc[0] += pg.detach() * w
-            acc[1] += vl.detach() * w
-            acc[2] += el.detach() * w
-            acc[3] += ((ratio.detach() - 1.0).abs() > cfg.clip).float().mean() * w
-            acc[4] += ((ratio.detach() - 1.0) - lr_d).mean() * w
-            acc[5] += ((torch.exp(lr1) - 1.0) - lr1).mean() * w
-            if fsh is not None:
-                sh = fsh[sub]
-                sh_f = sh.float()
-                rd_f = (~sh).float()
-                acc[6] += (far & sh).sum().float()
-                acc[7] += (far & ~sh).sum().float()
-                acc[13] += (ent.detach() * sh_f).sum()
-                acc[14] += sh_f.sum()
-                acc[15] += (ent.detach() * rd_f).sum()
-                acc[16] += rd_f.sum()
-            else:
-                acc[7] += far.sum().float()
-            k_sub, sl_sub = fk[sub], fs[sub]
-            for j, (_, mask) in enumerate(outlier_masks(k_sub, sl_sub)):
-                acc[8 + j] += (far & mask).sum().float()
+            acc = acc + _step_metrics(
+                torch, pg, vl, el, ratio, log_ratio, ent, fk_sub, fs[sub], fsh_sub, cfg.clip, w
+            )
 
-    # Single GPU -> CPU sync per minibatch!
     vals = acc.cpu().tolist()
     out: dict[str, float] = {k: vals[i] for i, k in enumerate(_METRIC_KEYS[:13])}
     out["entropy_shop"] = vals[13] / vals[14] if vals[14] > 0.0 else 0.0

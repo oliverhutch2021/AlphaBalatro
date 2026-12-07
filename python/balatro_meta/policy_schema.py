@@ -68,6 +68,7 @@ class SharedCritic:
 @dataclass(frozen=True, slots=True)
 class DisjointCritic:
     model: Any
+    bf16: bool = False
     mode: Literal["disjoint"] = "disjoint"
 
 
