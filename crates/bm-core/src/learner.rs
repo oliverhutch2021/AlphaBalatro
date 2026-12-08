@@ -2,9 +2,8 @@
 //! rediscovered from outcomes.
 //!
 //! `fast_capacity`: the build's scoring capacity, the best of the usual hand shapes (`planner::quick_best`) on k
-//! fair deals of the coming round, times the round's hands (antezero's preview, `PREVIEW_HANDS` x `PREVIEW_PLAYS`,
-//! made over our own planner), set against the asks of this ante's next blind and boss and of the next two antes
-//! (S1: nothing in antezero's inputs looks past the current ante). The build is frozen, so the far asks say how far
+//! fair deals of the coming round, times the round's hands (our own planner's fast multi-deal preview), set against
+//! the asks of this ante's next blind and boss and of the next two antes. The build is frozen, so the far asks say how far
 //! today's build would carry. Everything is read from what the screen shows: the deals are fair copies whose salt
 //! comes from the screen itself, so two positions that look the same get the same reading (B's test 4).
 

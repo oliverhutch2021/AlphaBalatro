@@ -1791,7 +1791,7 @@ cd /mnt/h/balatro-meta && git add results && (git commit -qm "results(offered an
 
 The teacher line has stopped (S, lab #38: the learner on billions of moves is the main line, decided by Gate 0). The
 user stopped round 12's recording after two parts. Stage 0, part 1, in `train_policy.py ppo` and the engine's step:
-- float32 with TF32 (bf16 only with `--bf16`): antezero's near-tie flips;
+- float32 with TF32 (bf16 only with `--bf16`) to avoid bf16 near-tie flips;
 - 4,096 games x 128 moves an update, one pass, minibatches of 4,096, a steady rate of 5e-5 (`--lr-fall` for the
   old fall);
 - the reward: the win plus a potential of position kept at a loss, W_BLIND 0.04 a blind on the high-water mark (an

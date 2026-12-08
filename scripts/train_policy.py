@@ -77,7 +77,7 @@ DCAND_CARDS = 16
 HAS_TO = (MOVE_CARD, MOVE_JOKER)
 # Cards picked: (fewest, most) for each kind that picks cards.
 CARD_RANGE = {PLAY: (1, 5), DISCARD: (1, 5), USE_CONSUMABLE: (0, 5), PACK_CHOOSE: (0, 5)}
-# Rewards (lab #38, Stage 0): the win, plus a potential of the run's position kept at a loss (antezero's lesson: zeroed,
+# Rewards (lab #38, Stage 0): the win, plus a potential of the run's position kept at a loss (if zeroed,
 # every loss returns the same and nothing is learned) - W_BLIND a blind beaten, on the high-water mark of position, so
 # an ante sent back (Hieroglyph, Petroglyph) never pays twice, and W_SCORE for the share of the blind's target scored.
 # Time is counted by blinds (B's form): a transition that ends a blind or the run is discounted by --gamma-blind, every
@@ -1185,8 +1185,8 @@ def device_of(torch, cpu: bool):
     return torch.device("cuda" if torch.cuda.is_available() and not cpu else "cpu")
 
 
-# bf16 on the GPU only when asked (--bf16): antezero found bf16 rounding flipping near-tied choices between acting and
-# learning (PPO ratios to e^15), so from Stage 0 (lab #38) the network runs in float32 with TF32 matrix products.
+# bf16 on the GPU only when asked (--bf16): bf16 rounding can flip near-tied choices between acting and
+# learning (blowing up PPO ratios), so from Stage 0 (lab #38) the network runs in float32 with TF32 matrix products.
 BF16 = {"on": False}
 
 
@@ -1532,9 +1532,9 @@ class Guard:
         self.allowed[list(NEVER_FULL if full_actions else NEVER)] = False
         if no_move_card:
             self.allowed[MOVE_CARD] = False
-        # Stage 0 (lab #38): blind skips off (a skip's tag is a reward the learner could farm; antezero's first
-        # cheat), and a cap on moves in one shop, its packs included, after which only leaving is offered (with time
-        # counted by blinds, a shop's moves are otherwise free).
+        # Stage 0 (lab #38): blind skips off (a skip's tag is a reward the learner could farm), and a cap on moves in
+        # one shop, its packs included, after which only leaving is offered (with time counted by blinds, a shop's moves
+        # are otherwise free).
         self.skips = skips
         self.shop_cap = shop_cap
         self.full_actions = bool(full_actions)
@@ -3126,7 +3126,7 @@ def main() -> None:
     p.add_argument("--report")
     p.add_argument("--hours", type=float, default=8.0)
     p.add_argument("--max-updates", type=int, help="stop after this many updates in all (tests)")
-    # Stage 0's recipe (lab #38): big batches used once (antezero: 4,096 games x 128 moves, one pass).
+    # Stage 0's recipe (lab #38): big batches used once (4,096 games x 128 moves, one pass).
     p.add_argument("--envs", type=int, default=4096)
     p.add_argument("--steps", type=int, default=128)
     p.add_argument("--epochs", type=int, default=1)
