@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <img src="https://balatrowiki.org/images/Blueprint.png" alt="Blueprint" title="Blueprint" width="74"> <img src="https://balatrowiki.org/images/Brainstorm.png" alt="Brainstorm" title="Brainstorm" width="74"> <img src="https://balatrowiki.org/images/Cavendish.png" alt="Cavendish" title="Cavendish" width="74"> <img src="https://balatrowiki.org/images/Hologram.png" alt="Hologram" title="Hologram" width="74"> <img src="https://balatrowiki.org/images/Constellation.png" alt="Constellation" title="Constellation" width="74"> <img src="https://balatrowiki.org/images/Baseball_Card.png" alt="Baseball Card" title="Baseball Card" width="74"> <img src="https://balatrowiki.org/images/Blackboard.png" alt="Blackboard" title="Blackboard" width="74">
+</p>
+
+<p align="center">
   <strong>We taught a fair-play, zero-search neural AI to beat Balatro across all 8 stakes.</strong><br>
   <em>80,000 untouched games · ~13 ms per run · 100% original Rust engine + Transformer PPO</em>
 </p>
