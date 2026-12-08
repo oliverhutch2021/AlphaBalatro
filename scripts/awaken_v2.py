@@ -44,6 +44,12 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_reroll_glut",
     "v_observatory",
     "v_money_tree",
+    "v_seed_money",
+    "v_paint_brush",
+    "v_nacho_tong",
+    "v_recyclomancy",
+    "v_liquidation",
+    "v_overstock_plus",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
 STIER_KEEP_TAROTS: frozenset[str] = frozenset({
@@ -96,6 +102,10 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_ceremonial",
     "j_trading",
     "j_glass",
+    "j_lucky_cat",
+    "j_obelisk",
+    "j_oops",
+    "j_showman",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 

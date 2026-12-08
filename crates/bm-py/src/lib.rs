@@ -114,8 +114,8 @@ struct VecEnv {
     snap_min_ante: i32,
     snap_max_ante: i32,
     snap_cap: usize,
-    snap_pool: Vec<bm_core::Run>,
-    snap_cursor: usize,
+    snap_pool: [Vec<bm_core::Run>; 8],
+    snap_cursor: [usize; 8],
     snap_rng: XorShift,
 }
 
@@ -160,8 +160,8 @@ impl VecEnv {
             snap_min_ante: 3,
             snap_max_ante: 7,
             snap_cap: 2048,
-            snap_pool: Vec::new(),
-            snap_cursor: 0,
+            snap_pool: std::array::from_fn(|_| Vec::new()),
+            snap_cursor: [0; 8],
             snap_rng: XorShift(0x5A17_5A17_1234_5678 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
         })
     }
@@ -253,8 +253,8 @@ impl VecEnv {
                     .collect()
             })
         });
-        // Ante-start snapshot restarts: collect fresh ante-start states and restart a share of finished envs
-        // from fair-copied snapshots (hidden state resampled via `observe::fair_copy`).
+        // Ante-start snapshot restarts: collect fresh ante-start states per stake and restart a share of finished
+        // envs from fair-copied snapshots matching that env's own stake (hidden state resampled via `fair_copy`).
         if self.snap_prob > 0.0 {
             let mut added = 0usize;
             for (i, e) in self.envs.iter().enumerate() {
@@ -262,25 +262,28 @@ impl VecEnv {
                     break;
                 }
                 if !infos[i].done && e.snapshot_ready(self.snap_min_ante, self.snap_max_ante) {
-                    if self.snap_pool.len() < self.snap_cap {
-                        self.snap_pool.push(e.run.clone());
+                    let sidx = (e.run.cfg.stake.clamp(1, 8) - 1) as usize;
+                    let pool = &mut self.snap_pool[sidx];
+                    if pool.len() < self.snap_cap {
+                        pool.push(e.run.clone());
                     } else {
-                        let slot = self.snap_cursor % self.snap_cap;
-                        self.snap_pool[slot] = e.run.clone();
-                        self.snap_cursor = self.snap_cursor.wrapping_add(1);
+                        let slot = self.snap_cursor[sidx] % self.snap_cap;
+                        pool[slot] = e.run.clone();
+                        self.snap_cursor[sidx] = self.snap_cursor[sidx].wrapping_add(1);
                     }
                     added += 1;
                 }
             }
-            if !self.snap_pool.is_empty() {
-                let thresh = (self.snap_prob.clamp(0.0, 1.0) as f64 * 1_000_000.0) as usize;
-                let plen = self.snap_pool.len();
-                for (i, info) in infos.iter().enumerate() {
-                    if info.done && self.snap_rng.below(1_000_000) < thresh {
+            let thresh = (self.snap_prob.clamp(0.0, 1.0) as f64 * 1_000_000.0) as usize;
+            for (i, info) in infos.iter().enumerate() {
+                if info.done && self.snap_rng.below(1_000_000) < thresh {
+                    let sidx = (self.envs[i].stake.clamp(1, 8) - 1) as usize;
+                    let plen = self.snap_pool[sidx].len();
+                    if plen > 0 {
                         let pick = self.snap_rng.below(plen);
                         let _ = self.snap_rng.below(1);
                         let salt = self.snap_rng.0;
-                        let snap = self.snap_pool[pick].clone();
+                        let snap = self.snap_pool[sidx][pick].clone();
                         self.envs[i].start_snapshot(&snap, salt);
                     }
                 }
@@ -426,6 +429,10 @@ impl VecEnv {
         for (i, e) in self.envs.iter_mut().enumerate() {
             e.set_stake(stakes[i % stakes.len()]);
         }
+        for p in &mut self.snap_pool {
+            p.clear();
+        }
+        self.snap_cursor = [0; 8];
         Ok(())
     }
 
