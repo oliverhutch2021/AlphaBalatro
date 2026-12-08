@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Balatro Meta: an independent fan research project searching for the strategies that win Balatro most often — combining a bit-exact Rust simulator, a 75.6% search+value teacher, and a zero-search neural PPO learner.">
-<title>Balatro Meta</title>
+<meta name="description" content="BalatroMind: an independent fan research project pushing Pure Gold Stake (Stake 8) Balatro with a bit-exact Rust simulator and a zero-search 6-layer neural PPO Transformer (16.76% EVAL / 16.50% untouched 10k EXAM).">
+<title>BalatroMind — Neural RL for Gold Stake Balatro</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;600&family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -284,12 +284,12 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
 <div class="page">
 <nav class="topnav" aria-label="Section navigation">
   <div class="wrap">
-    <a class="brand" href="#top">Balatro <span>Meta</span></a>
+    <a class="brand" href="#top">Balatro<span>Mind</span></a>
     <div class="navlinks">
-      <a href="#progress">Progress</a>
+      <a href="#progress">Gold Stake Climb</a>
       <a href="#run">Replay Theater</a>
-      <a href="#strategy">Strategy &amp; Stakes</a>
-      <a href="#roadmap">Engine &amp; Next</a>
+      <a href="#strategy">Gold Meta &amp; Stakes</a>
+      <a href="#roadmap">Architecture &amp; Next</a>
     </div>
   </div>
 </nav>
@@ -297,23 +297,23 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
 <header id="top">
   <div class="wrap">
     <div class="topmeta">
-      <span class="eyebrow">Independent fan research · Balatro 1.0.1o</span>
+      <span class="eyebrow">Independent fan research · Balatro 1.0.1o · Fair-play RL</span>
       <span class="chipbar">
-        <span class="tag">White Stake · Red Deck</span>
-        <span class="tag live" id="asOfTag"><span class="dot-live"></span>As of 29 Nov 2026</span>
+        <span class="tag">Pure Gold Stake (Stake 8) · Red Deck</span>
+        <span class="tag live" id="asOfTag"><span class="dot-live"></span>As of 8 Dec 2026</span>
       </span>
     </div>
     <div class="panel hero">
-      <h1>Two bots learning to win Balatro</h1>
-      <p class="lede">On a bit-exact Rust simulator — seeing only what the screen shows, never the seed or draw order — we run two tracks: a <strong>search + learned-value teacher</strong> winning <strong>75.6%</strong> on an unseen 8,000-seed exam, and a <strong>zero-search neural PPO policy</strong> climbing from scratch to <strong id="heroPpoText">35.8%</strong> (<code>smoke-6</code>) at ~170× the speed.</p>
+      <h1>Conquering Gold Stake Balatro with zero-search RL</h1>
+      <p class="lede">On a bit-exact Rust simulator — seeing only what the screen shows, never the seed or draw order — <strong>BalatroMind</strong> trains a 6-layer, 256-wide screen-object Transformer with a Disjoint Critic and KL-locked Awakening. With <strong>zero lookahead at play time</strong> (~13 ms/run), it climbed from a 0.15% search-teacher baseline to <strong id="heroPpoText">16.76%</strong> on 10,000 Pure Gold Stake eval seeds and <strong>16.50%</strong> on an untouched 10,000-seed exam.</p>
       <div class="kpis" aria-label="Headline results">
-        <div class="kpi plain" tabindex="0"><span class="v">0.07%</span><span class="k">First greedy bot · 30 Oct</span></div>
-        <div class="kpi chips" tabindex="0"><span class="v">75.6%</span><span class="k">Teacher · 8,000 exam seeds</span></div>
-        <div class="kpi gold" tabindex="0"><span class="v" id="heroPpoVal">29.5%</span><span class="k" id="heroPpoSub">Neural PPO · 0 lookahead · smoke-5</span></div>
-        <div class="kpi mult" tabindex="0"><span class="v">16.6B</span><span class="k">Teacher's peak hand</span></div>
+        <div class="kpi plain" tabindex="0"><span class="v">0.15%</span><span class="k">Search teacher · Gold Stake</span></div>
+        <div class="kpi gold" tabindex="0"><span class="v" id="heroPpoVal">16.76%</span><span class="k" id="heroPpoSub">Neural PPO · 10k Gold EVAL · v18</span></div>
+        <div class="kpi chips" tabindex="0"><span class="v">16.50%</span><span class="k">Untouched 10k Gold EXAM (1,650 wins)</span></div>
+        <div class="kpi mult" tabindex="0"><span class="v">110×</span><span class="k">Gain over Gold teacher · 0 lookahead</span></div>
       </div>
       <div class="hero-foot">
-        <details class="col"><summary>New to Balatro? The game in 30 seconds</summary><p style="margin-top:8px">Balatro is a solitaire poker roguelike. Across eight escalating stages (antes) of three score targets (blinds), you hold eight cards, play up to four poker hands, and discard up to three times to score chips × mult. Between blinds, shops offer jokers (up to five held, driving nearly all scaling), planet hand upgrades, tarot card modifiers, vouchers, and booster packs; unspent cash earns interest. Beat Ante 8's boss to win. Everything random comes from the seed.</p></details>
+        <details class="col"><summary>New to Balatro &amp; Gold Stake? The game in 30 seconds</summary><p style="margin-top:8px">Balatro is a solitaire poker roguelike. Across eight escalating stages (antes) of three score targets (blinds), you hold eight cards, play up to four poker hands, and discard up to three times to score chips × mult. Between blinds, shops offer jokers (up to five held, driving nearly all scaling), planet hand upgrades, tarot card modifiers, vouchers, and booster packs; unspent cash earns interest. <strong>Gold Stake (Stake 8)</strong> stacks every difficulty modifier at once: $0 Small Blind payout, steeper score scaling, −1 discard, and Eternal, Perishable, and Rental ($3/round) jokers.</p></details>
         <span class="hint">Hover or tap any chart for exact figures.</span>
       </div>
     </div>
@@ -321,79 +321,73 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
 </header>
 
 <main>
-  <!-- CHAPTER 1: PROGRESS (TABBED: NEURAL PPO | TEACHER CLIMB | COMPARISON) -->
+  <!-- CHAPTER 1: PROGRESS (TABBED: GOLD STAKE PPO | TEACHER BASELINE | PPO VS TEACHER) -->
   <section id="progress">
     <div class="wrap">
       <div class="sec-head">
         <div>
-          <span class="eyebrow">Chapter 1 · Progress</span>
-          <h2>From 0.07% to 75.6% teacher &amp; <span id="ch1PpoWin">35.8%</span> zero-search PPO</h2>
+          <span class="eyebrow">Chapter 1 · Gold Stake Progression</span>
+          <h2>From 0.15% teacher to <span id="ch1PpoWin">16.76%</span> Pure Gold PPO</h2>
         </div>
         <div class="tabs" role="tablist" aria-label="Progress view">
-          <button class="tab-btn gold-tab" role="tab" data-grp="prog" data-tab="ppo" aria-selected="true">Neural PPO</button>
-          <button class="tab-btn" role="tab" data-grp="prog" data-tab="teacher" aria-selected="false">Teacher Climb</button>
-          <button class="tab-btn" role="tab" data-grp="prog" data-tab="compare" aria-selected="false">Teacher vs PPO</button>
+          <button class="tab-btn gold-tab" role="tab" data-grp="prog" data-tab="ppo" aria-selected="true">Gold Stake PPO</button>
+          <button class="tab-btn" role="tab" data-grp="prog" data-tab="teacher" aria-selected="false">White Teacher Climb</button>
+          <button class="tab-btn" role="tab" data-grp="prog" data-tab="compare" aria-selected="false">PPO vs Teacher</button>
         </div>
       </div>
 
       <div class="panel">
-        <!-- TAB: NEURAL PPO -->
+        <!-- TAB: GOLD STAKE PPO -->
         <div class="tab-pane" id="prog-ppo">
-          <p class="col lead">An end-to-end 2M-parameter neural network trained purely from scratch by PPO — one forward pass per move (~13 ms per run, zero lookahead), climbing from <strong>0.1%</strong> to <strong id="ppoLedeWin">29.53%</strong> on 10,000 unseen seeds.</p>
+          <p class="col lead">A 6-layer, 256-wide screen-object Transformer trained end-to-end by PPO with a Disjoint BF16 Critic, fair-copied Ante 4–7 snapshot restarts, and telemetry-driven mechanical + KL-locked Awakening cycles — climbing to <strong id="ppoLedeWin">16.76%</strong> on 10,000 unseen Pure Gold Stake seeds and <strong>16.50%</strong> on the untouched 10,000-seed <code>EXAM_BASE</code> gate.</p>
 
           <div class="train-cards" aria-label="Training indicators">
             <div class="tcard c-win">
-              <span class="tk">Best Eval Win Rate</span>
-              <span class="tv gold" id="trBestWin">29.5%</span>
-              <span class="ts" id="trBestWinSub">smoke-5 · 10,000 unseen seeds</span>
+              <span class="tk">Best Gold EVAL (10k seeds)</span>
+              <span class="tv gold" id="trBestWin">16.76%</span>
+              <span class="ts" id="trBestWinSub">v18 u40 · +1.93 pp vs v15 (p = 2.5e-7)</span>
             </div>
             <div class="tcard c-ante">
-              <span class="tk">Best Mean Final Ante</span>
-              <span class="tv chips" id="trBestAnte">7.06</span>
-              <span class="ts" id="trBestAnteSub">48.5% reach Ante 8</span>
+              <span class="tk">Untouched Gold EXAM (10k)</span>
+              <span class="tv chips" id="trBestAnte">16.50%</span>
+              <span class="ts" id="trBestAnteSub">95% CI 15.8–17.2% · 25.4% reach Ante 8</span>
             </div>
             <div class="tcard live">
-              <span class="tk"><span class="dot-live" style="background:var(--emerald);box-shadow:0 0 0 3px rgba(57,189,132,0.28)"></span>Active Run · smoke-6</span>
-              <span class="tv emerald" id="trLivePct">11%</span>
-              <span class="ts" id="trLiveSub">u68 / 600 · live ante 4.81 · win 1.4%</span>
+              <span class="tk"><span class="dot-live" style="background:var(--emerald);box-shadow:0 0 0 3px rgba(57,189,132,0.28)"></span>Training Live · v19</span>
+              <span class="tv emerald" id="trLivePct">Round 9</span>
+              <span class="ts" id="trLiveSub">Card-xMult &amp; Baseball order · Shop mask · KL 0.0046</span>
             </div>
           </div>
 
-          <div class="run-prog" aria-label="Active training run progress">
+          <div class="run-prog" aria-label="Gold Stake milestone ladder">
             <div class="run-prog-top">
-              <span class="run-prog-title"><span class="dot-live"></span><span id="runProgLabel">smoke-6 training progress</span></span>
-              <span class="run-prog-meta" id="runProgMeta">Update 68 of 600 · Next 10k-seed eval at u100</span>
+              <span class="run-prog-title"><span class="dot-live"></span><span id="runProgLabel">Pure Gold Stake (Stake 8) EXAM milestone gates</span></span>
+              <span class="run-prog-meta" id="runProgMeta">Cleared 13% (13.95%) · 14% (14.52%) · 15% (15.56%) · 16% (16.50%) → Next gate: 17%</span>
             </div>
-            <div class="run-track"><div class="run-track-fill" id="runProgFill" style="width:11%"></div></div>
+            <div class="run-track"><div class="run-track-fill" id="runProgFill" style="width:82.5%"></div></div>
             <div class="run-ticks" id="runProgTicks">
-              <span class="hit">u0</span><span>u100</span><span>u200</span><span>u300</span><span>u400</span><span>u500</span><span>u600</span>
+              <span class="hit">0.15%</span><span class="hit">8%</span><span class="hit">11%</span><span class="hit">13%</span><span class="hit">14%</span><span class="hit">15%</span><span class="hit">16%</span><span>18%</span><span>20%</span>
             </div>
           </div>
 
           <div class="chart-head">
-            <h3>Win rate progression (10,000 unseen seeds)</h3>
-            <span>Evaluated every 100 updates across all PPO generations</span>
+            <h3>Pure Gold Stake win-rate climb (10,000 unseen seeds per milestone)</h3>
+            <span>Official <code>EVAL_BASE</code> curve (gold line) + untouched <code>EXAM_BASE</code> milestone gates (blue diamonds)</span>
           </div>
-          <div class="legend" id="policyLegend" aria-label="Toggle PPO curves"></div>
-          <div class="chart" id="policyChart" role="img" aria-label="PPO win rate progression on 10,000 unseen seeds."></div>
+          <div class="legend" id="policyLegend" aria-label="Gold Stake progression legend"></div>
+          <div class="chart" id="policyChart" role="img" aria-label="Pure Gold Stake PPO win rate progression from 0.15% to 16.76% EVAL and 16.50% EXAM."></div>
 
           <div class="chart-head">
-            <h3>Mean final ante progression (live training curve)</h3>
-            <span>How far runs reach from Ante 1 to Win (9) — tracks <code>smoke-6</code> live against <code>smoke-5</code></span>
+            <h3>Ante 1–8 survival funnel (<span id="funnelRunName">v18 u40 · 10,000 Gold EXAM seeds</span>)</h3>
+            <span>Share of 10,000 unseen Pure Gold Stake runs clearing each ante (mean final ante 5.32 · 14.53 blinds/run)</span>
           </div>
-          <div class="chart" id="anteCurveChart" role="img" aria-label="Live mean final ante progression of smoke-6 versus smoke-5."></div>
+          <div class="ante-funnel" id="anteFunnel" aria-label="Ante 1 through 8 survival rates on Gold Stake"></div>
 
-          <div class="chart-head">
-            <h3>Ante 1–8 survival funnel (<span id="funnelRunName">smoke-5</span>)</h3>
-            <span>Share of 10,000 unseen runs clearing each ante</span>
-          </div>
-          <div class="ante-funnel" id="anteFunnel" aria-label="Ante 1 through 8 survival rates"></div>
-
-          <details><summary>Show evaluation checkpoints &amp; what changed between runs</summary>
-            <div class="tbl" style="margin-top:10px"><table id="policyTable"><thead><tr><th>Run</th><th class="r">Update</th><th class="r">Won (10k eval)</th><th class="r">Mean Ante</th><th class="r">Ante 4 / 6 / 8 Surv.</th></tr></thead><tbody></tbody></table></div>
+          <details><summary>Show all Gold Stake milestones &amp; what drove each jump</summary>
+            <div class="tbl" style="margin-top:10px"><table id="policyTable"><thead><tr><th>Milestone</th><th>Seed Set</th><th class="r">Won (10k)</th><th class="r">Gain vs Prev</th><th>Key Unlock</th></tr></thead><tbody></tbody></table></div>
             <div class="grid2" style="margin-top:12px">
-              <div class="subbox"><h3>smoke-1 → smoke-5</h3><p>Adding play &amp; discard candidates lifted win rate from <strong>0.1% → 18.7%</strong>; stabilizing PPO clipping lifted <code>smoke-5</code> to <strong>29.5%</strong> across 600 updates.</p></div>
-              <div class="subbox hi-gold"><h3>smoke-6 (training now)</h3><p>Fixes Boss-blind progress accounting, adds structured item-effect features for all jokers/consumables/vouchers, and adds fair-copied Ante 3–7 snapshot restarts.</p></div>
+              <div class="subbox"><h3>Rounds 1–7b (7.96% → 16.10%)</h3><p>Dynamic per-hand <code>Blueprint</code>/<code>Brainstorm</code>/<code>Baseball Card</code>/<code>Ceremonial Dagger</code> ordering, <code>Photochad</code>/<code>Baron</code> card ordering, full-slot atomic joker swaps, <code>Luchador</code>/<code>Verdant Leaf</code> auto-sales, boss-aware digs, and native 150-joker telemetry.</p></div>
+              <div class="subbox hi-gold"><h3>Rounds 8–9 (16.76% EVAL · 16.50% EXAM · v19 live)</h3><p>Buffoon free-cash anti-skip, ready <code>Invisible Joker</code> auto-sell, tiered Blue/Purple Seal protection, card-phase <code>Smiley Face</code>/<code>Photograph</code> ordering, open-slot Shop <code>SellConsumable</code> hygiene, and <code>Obelisk</code>/<code>Ride the Bus</code> Free-Play masks.</p></div>
             </div>
           </details>
         </div>
@@ -406,19 +400,19 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
           <p class="muted" style="font-size:13.5px">Measured on 2,000 to 1,000,000 seeds per version (95% CI ≈ ±2 pts at 2,000 runs, ±0.6 at 25,000). Pushing network weight past 4× collapsed play — maximizing over noisy judges picks their errors, motivating direct policy learning.</p>
         </div>
 
-        <!-- TAB: TEACHER VS PPO -->
+        <!-- TAB: PPO VS TEACHER -->
         <div class="tab-pane" id="prog-compare" hidden>
-          <p class="col lead">The two tracks occupy opposite ends of the search-vs-intuition spectrum: the teacher spends seconds per run simulating fair copies, while the neural policy acts in a single forward pass.</p>
+          <p class="col lead">The two tracks occupy opposite ends of the search-vs-intuition spectrum: the earlier teacher spent seconds per run simulating fair copies (strong at White Stake, collapsing on Gold Stake constraints), while <strong>BalatroMind</strong>'s neural PPO policy acts in a single forward pass and thrives on Pure Gold Stake.</p>
           <div class="tbl">
             <table>
-              <thead><tr><th>Dimension</th><th>Search + Value Teacher</th><th>Neural Policy (PPO · <code>smoke-5</code>)</th></tr></thead>
+              <thead><tr><th>Dimension</th><th>Search + Value Teacher (Nov)</th><th>BalatroMind Neural PPO (<code>v18 u40</code>)</th></tr></thead>
               <tbody>
-                <tr><td>Architecture</td><td>Fair-copy rollout planner + 14-MLP value ensemble</td><td>2M-weight screen-object Transformer (policy + win/depth heads)</td></tr>
+                <tr><td>Architecture</td><td>Fair-copy rollout planner + 14-MLP value ensemble</td><td>6L×256W screen-object Transformer + 4.9M Disjoint BF16 Critic</td></tr>
                 <tr><td>Lookahead</td><td>3× samples every ante, 4× in bosses</td><td><strong>Zero lookahead</strong> (single pass + fast fair-copy candidate scores)</td></tr>
                 <tr><td>Speed</td><td class="num">~0.44 runs/s (16 CPU threads · ~2.25 s/run)</td><td class="num good">~76 runs/s (1 GPU · ~13 ms/run · ~170× faster)</td></tr>
-                <tr><td>White Stake Win Rate</td><td class="num up">75.64% (8,000 exam seeds)</td><td class="num warn" id="cmpPpoWin">29.53% (10,000 eval seeds · u600)</td></tr>
-                <tr><td>Mean Final Ante</td><td class="num">8.5+ (22.1 blinds/run)</td><td class="num" id="cmpPpoAnte">7.06 (48.5% reach Ante 8)</td></tr>
-                <tr><td>Key Bottleneck</td><td>Slow per run; formula-bounded ceiling</td><td>Under-uses vouchers &amp; planets — targeted by <code>smoke-6</code> + GPU scale-up</td></tr>
+                <tr><td>Pure Gold Stake (Stake 8)</td><td class="num down">0.15% (2,000 seeds · 9.8 blinds/run)</td><td class="num warn" id="cmpPpoWin">16.50% EXAM / 16.76% EVAL (10,000 seeds · 110× gain)</td></tr>
+                <tr><td>Gold Mean Final Ante</td><td class="num">3.6 (9.8 blinds/run)</td><td class="num good" id="cmpPpoAnte">5.32 (14.53 blinds/run · 25.4% reach Ante 8)</td></tr>
+                <tr><td>White Stake (Stake 1)</td><td class="num up">75.64% (8,000 exam seeds)</td><td class="num">36.54% EXAM (earlier 2M <code>smoke-6</code> before Gold pivot)</td></tr>
               </tbody>
             </table>
           </div>
@@ -493,125 +487,125 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
     </div>
   </section>
 
-  <!-- CHAPTER 3: STRATEGY & STAKES (TABBED: WINNING BUILDS | WHERE RUNS DIE | STAKES) -->
+  <!-- CHAPTER 3: GOLD STAKE META & STAKES -->
   <section id="strategy">
     <div class="wrap">
       <div class="sec-head">
         <div>
-          <span class="eyebrow">Chapter 3 · Strategy &amp; Stakes</span>
-          <h2>What wins, where runs die, and White → Gold</h2>
+          <span class="eyebrow">Chapter 3 · Gold Stake Meta &amp; Telemetry</span>
+          <h2>What wins Gold Stake, where runs die, and White → Gold</h2>
         </div>
         <div class="tabs" role="tablist" aria-label="Strategy analysis view">
-          <button class="tab-btn" role="tab" data-grp="strat" data-tab="wins" aria-selected="true">Winning Builds</button>
-          <button class="tab-btn" role="tab" data-grp="strat" data-tab="loses" aria-selected="false">Where Runs Die</button>
+          <button class="tab-btn gold-tab" role="tab" data-grp="strat" data-tab="wins" aria-selected="true">Gold Stake Meta</button>
+          <button class="tab-btn" role="tab" data-grp="strat" data-tab="loses" aria-selected="false">Where Gold Runs Die</button>
           <button class="tab-btn" role="tab" data-grp="strat" data-tab="stakes" aria-selected="false">White → Gold Stakes</button>
         </div>
       </div>
 
       <div class="panel">
-        <!-- TAB: WINNING BUILDS -->
+        <!-- TAB: GOLD STAKE META -->
         <div class="tab-pane" id="strat-wins">
-          <p class="col lead">From 3,000 recorded teacher runs (61% base win rate with exploration): Straights carry a third of runs, levelled Pairs win most reliably, and holding two ×Mult jokers by Ante 4 wins <strong>91%</strong>.</p>
+          <p class="col lead">From <strong>10,000 untouched Pure Gold Stake exam runs</strong> (<code>v18 u40</code> · 16.50% win rate): the bot plays 9.2 rerolls, 15.9 packs, 9.1 planets, and 11.3 tarots per run (85.5% spend ratio), leaning on reliable Pairs, Two Pairs, and Straights powered by scaling ×Mult engines.</p>
           <div class="chart-head">
-            <h3>Main scoring hand</h3>
+            <h3>Hands played on Pure Gold Stake (346,796 hands · 10k EXAM)</h3>
             <div class="legend">
-              <span><i style="background:var(--gold)"></i>Strong (≥70% win)</span>
-              <span><i style="background:var(--chips)"></i>Solid (55–69%)</span>
-              <span><i style="background:var(--mult)"></i>Weak (&lt;55%)</span>
+              <span><i style="background:var(--gold)"></i>Core Gold engines (≥15% share)</span>
+              <span><i style="background:var(--chips)"></i>Secondary (5–15%)</span>
+              <span><i style="background:var(--faint)"></i>Situational (&lt;5%)</span>
             </div>
           </div>
-          <div class="chart" id="handsChart" role="img" aria-label="Share of runs and win rate by main scoring hand."></div>
+          <div class="chart" id="handsChart" role="img" aria-label="Share of poker hands played across 10,000 Pure Gold Stake exam runs."></div>
           <div class="chart-head">
-            <h3>Biggest win-rate swings</h3>
+            <h3>Top Pure Gold Stake Jokers &amp; Vouchers (10k EXAM win rate when bought)</h3>
             <div class="legend">
-              <span><i style="background:var(--gold)"></i>≥70% win</span>
-              <span><i style="background:var(--chips)"></i>50–69%</span>
-              <span><i style="background:var(--mult)"></i>&lt;50%</span>
+              <span><i style="background:var(--gold)"></i>≥35% Gold win rate</span>
+              <span><i style="background:var(--chips)"></i>28–34%</span>
             </div>
           </div>
-          <div class="chart" id="swingsChart" role="img" aria-label="Win rate swings by x-mult jokers, ante-3 money, hand level, vouchers, and joker count."></div>
+          <div class="chart" id="swingsChart" role="img" aria-label="Gold Stake win rate of top jokers and vouchers when bought on 10,000 exam seeds."></div>
           <details>
-            <summary>Show top &amp; bottom jokers held at run end</summary>
+            <summary>Show Gold Stake Joker &amp; Voucher telemetry tables (10,000 untouched EXAM runs)</summary>
             <div class="grid3" style="margin-top:12px">
-              <div class="tbl"><table><thead><tr><th>Most held</th><th class="r">Runs</th><th class="r">Won</th></tr></thead><tbody>
-                <tr><td>Runner</td><td class="r num">25%</td><td class="r num">68%</td></tr>
-                <tr><td>Supernova</td><td class="r num">20%</td><td class="r num">55%</td></tr>
-                <tr><td>Card Sharp</td><td class="r num">19%</td><td class="r num up">77%</td></tr>
-                <tr><td>Hologram</td><td class="r num">17%</td><td class="r num up">78%</td></tr>
-                <tr><td>Constellation</td><td class="r num">17%</td><td class="r num up">76%</td></tr>
-                <tr><td>Bootstraps</td><td class="r num">14%</td><td class="r num up">78%</td></tr>
+              <div class="tbl"><table><thead><tr><th>Most common in wins</th><th class="r">Win %</th><th class="r">Buy %</th></tr></thead><tbody>
+                <tr><td>Hologram</td><td class="r num up">37.1%</td><td class="r num">87.7%</td></tr>
+                <tr><td>Runner</td><td class="r num up">33.3%</td><td class="r num">59.3%</td></tr>
+                <tr><td>Constellation</td><td class="r num up">31.5%</td><td class="r num">79.1%</td></tr>
+                <tr><td>Red Card</td><td class="r num">21.9%</td><td class="r num">39.1%</td></tr>
+                <tr><td>Blackboard</td><td class="r num">21.6%</td><td class="r num">83.2%</td></tr>
+                <tr><td>Green Joker</td><td class="r num">17.6%</td><td class="r num">38.1%</td></tr>
               </tbody></table></div>
-              <div class="tbl"><table><thead><tr><th>Best company</th><th class="r">Runs</th><th class="r">Won</th></tr></thead><tbody>
-                <tr><td>Baseball Card</td><td class="r num">10%</td><td class="r num up">86%</td></tr>
-                <tr><td>Ramen</td><td class="r num">3%</td><td class="r num up">85%</td></tr>
-                <tr><td>Blueprint</td><td class="r num">9%</td><td class="r num up">84%</td></tr>
-                <tr><td>Blackboard</td><td class="r num">4%</td><td class="r num up">80%</td></tr>
-                <tr><td>Obelisk</td><td class="r num">3%</td><td class="r num up">80%</td></tr>
-                <tr><td>Brainstorm</td><td class="r num">4%</td><td class="r num up">79%</td></tr>
+              <div class="tbl"><table><thead><tr><th>Highest Gold WR (bought)</th><th class="r">Bought</th><th class="r">Won</th></tr></thead><tbody>
+                <tr><td>Cavendish</td><td class="r num">423</td><td class="r num warn">50.1%</td></tr>
+                <tr><td>Hologram</td><td class="r num">1,423</td><td class="r num warn">41.4%</td></tr>
+                <tr><td>Constellation</td><td class="r num">1,290</td><td class="r num warn">40.0%</td></tr>
+                <tr><td>Mr. Bones</td><td class="r num">965</td><td class="r num up">36.9%</td></tr>
+                <tr><td>Blueprint</td><td class="r num">796</td><td class="r num up">35.9%</td></tr>
+                <tr><td>Baseball Card</td><td class="r num">848</td><td class="r num up">35.3%</td></tr>
               </tbody></table></div>
-              <div class="tbl"><table><thead><tr><th>Worst company (unreplaced bridges)</th><th class="r">Runs</th><th class="r">Won</th></tr></thead><tbody>
-                <tr><td>Mail-In Rebate</td><td class="r num">4%</td><td class="r num down">18%</td></tr>
-                <tr><td>Even Steven</td><td class="r num">2%</td><td class="r num down">23%</td></tr>
-                <tr><td>Golden Joker</td><td class="r num">2%</td><td class="r num down">24%</td></tr>
-                <tr><td>Business Card</td><td class="r num">2%</td><td class="r num down">25%</td></tr>
-                <tr><td>Hiker</td><td class="r num">2%</td><td class="r num down">25%</td></tr>
-                <tr><td>Space Joker</td><td class="r num">6%</td><td class="r num down">33%</td></tr>
+              <div class="tbl"><table><thead><tr><th>Top Gold Vouchers</th><th class="r">Bought</th><th class="r">Won</th></tr></thead><tbody>
+                <tr><td>Recyclomancy</td><td class="r num">129</td><td class="r num warn">53.5%</td></tr>
+                <tr><td>Overstock Plus</td><td class="r num">243</td><td class="r num warn">49.8%</td></tr>
+                <tr><td>Director's Cut</td><td class="r num">51</td><td class="r num warn">49.0%</td></tr>
+                <tr><td>Nacho Tong</td><td class="r num">313</td><td class="r num up">45.7%</td></tr>
+                <tr><td>Telescope</td><td class="r num">651</td><td class="r num up">44.7%</td></tr>
+                <tr><td>Money Tree</td><td class="r num">138</td><td class="r num up">42.8%</td></tr>
               </tbody></table></div>
             </div>
           </details>
         </div>
 
-        <!-- TAB: WHERE RUNS DIE -->
+        <!-- TAB: WHERE GOLD RUNS DIE -->
         <div class="tab-pane" id="strat-loses" hidden>
-          <p class="col lead">Across 747 diagnosed losses: <strong>88% die at a boss</strong>, <strong>83% in Antes 5–8</strong>, and 46% score 80%+ of the target. Replaying lost blinds with 4× search beats no more than draw luck alone (25.3% vs 26.6%) — losses come from a build &amp; economy gap compounding from Ante 3 onward.</p>
+          <p class="col lead">Across 8,350 losses in the 10,000-seed <code>v18 u40</code> Gold Stake exam: early survival through Ante 4 is brutal (39.2% eliminated by Ante 4 under −1 discard and $0 Small Blinds), Ante 5 is the single sharpest choke point (16.0% of all runs), and <strong>Violet Vessel</strong> alone kills <strong>52.9%</strong> of runs that reach it.</p>
           <div class="chart-head">
-            <h3>Share of losses by ante</h3>
+            <h3>Where Pure Gold Stake runs end (10,000 EXAM runs · 8,350 losses)</h3>
             <div class="legend">
-              <span><i style="background:var(--chips)"></i>Early (Antes 1–4 · 17% of losses)</span>
-              <span><i style="background:var(--mult)"></i>Late danger zone (Antes 5–8 · 83% of losses)</span>
+              <span><i style="background:var(--chips)"></i>Early squeeze (Antes 1–4 · 39.2% of runs)</span>
+              <span><i style="background:var(--mult)"></i>Late bosses &amp; scaling wall (Antes 5–8 · 44.3%)</span>
             </div>
           </div>
-          <div class="chart" id="lossChart" role="img" aria-label="Share of losses by ante: 83% occur in antes 5 through 8."></div>
-          <h3>The build gap compounds from Ante 4 (winners vs late losers)</h3>
-          <div class="legend"><span><i style="background:var(--chips)"></i>Winners</span><span><i style="background:var(--mult)"></i>Lost at Antes 5–8</span></div>
-          <div class="chart" id="gapChart" role="img" aria-label="Median biggest hand and starting money of winners vs late losers across antes 1 to 8."></div>
+          <div class="chart" id="lossChart" role="img" aria-label="Share of 10,000 Gold Stake runs lost at each ante 1 through 8."></div>
+          <h3>Gold Stake shop economy across Antes 1–8 (<code>v18 u40</code> EXAM)</h3>
+          <div class="legend"><span><i style="background:var(--gold)"></i>Mean cash entering shop</span><span><i style="background:var(--chips)"></i>Mean cash leaving shop</span></div>
+          <div class="chart" id="gapChart" role="img" aria-label="Mean cash entering and leaving shops across Antes 1 to 8 on Gold Stake."></div>
           <details>
-            <summary>Show top boss killers (747 diagnosed losses)</summary>
-            <div class="tbl col" style="margin-top:10px"><table><thead><tr><th>Boss</th><th class="r">Loss share</th><th class="r">Median scored</th><th class="r">2nd try</th><th class="r">4× search</th></tr></thead><tbody>
-              <tr><td>Violet Vessel (6× target)</td><td class="r num">17.9%</td><td class="r num">71%</td><td class="r num">8%</td><td class="r num">9%</td></tr>
-              <tr><td>The Wall (4× target)</td><td class="r num">10.8%</td><td class="r num">75%</td><td class="r num">13%</td><td class="r num">14%</td></tr>
-              <tr><td>The Needle (1 hand)</td><td class="r num">6.6%</td><td class="r num">79%</td><td class="r num">22%</td><td class="r num">21%</td></tr>
-              <tr><td>Crimson Heart</td><td class="r num">4.4%</td><td class="r num">82%</td><td class="r num">20%</td><td class="r num">21%</td></tr>
-              <tr><td>The Mouth (1 hand type)</td><td class="r num">4.3%</td><td class="r num">75%</td><td class="r num">41%</td><td class="r num">42%</td></tr>
-              <tr><td>The Eye (no repeat hands)</td><td class="r num">3.8%</td><td class="r num">77%</td><td class="r num">28%</td><td class="r num">21%</td></tr>
-              <tr><td>Amber Acorn (flipped jokers)</td><td class="r num">3.2%</td><td class="r num">85%</td><td class="r num">34%</td><td class="r num">34%</td></tr>
+            <summary>Show deadliest Gold Stake bosses (10,000 untouched EXAM runs)</summary>
+            <div class="tbl col" style="margin-top:10px"><table><thead><tr><th>Boss</th><th class="r">Faced</th><th class="r">Lost</th><th class="r">Kill Rate</th></tr></thead><tbody>
+              <tr><td>Violet Vessel (6× target · Ante 8)</td><td class="r num">480</td><td class="r num">254</td><td class="r num down">52.9%</td></tr>
+              <tr><td>Crimson Heart (debuffs 1 joker/hand)</td><td class="r num">495</td><td class="r num">178</td><td class="r num down">36.0%</td></tr>
+              <tr><td>Amber Acorn (flips &amp; shuffles jokers)</td><td class="r num">502</td><td class="r num">151</td><td class="r num down">30.1%</td></tr>
+              <tr><td>The Wall (4× target)</td><td class="r num">1,955</td><td class="r num">409</td><td class="r num warn">20.9%</td></tr>
+              <tr><td>Verdant Leaf (debuffs cards until sell)</td><td class="r num">465</td><td class="r num">90</td><td class="r num warn">19.4%</td></tr>
+              <tr><td>The Eye (no repeat hand types)</td><td class="r num">1,492</td><td class="r num">267</td><td class="r num">17.9%</td></tr>
+              <tr><td>The Needle (1 hand only)</td><td class="r num">1,936</td><td class="r num">308</td><td class="r num">15.9%</td></tr>
+              <tr><td>The Mouth (1 hand type only)</td><td class="r num">1,881</td><td class="r num">296</td><td class="r num">15.7%</td></tr>
             </tbody></table></div>
           </details>
         </div>
 
         <!-- TAB: STAKES -->
         <div class="tab-pane" id="strat-stakes" hidden>
-          <p class="col lead">Stakes stack constraints one by one (Red removes Small Blind pay, Green accelerates targets, Black adds Eternals, Gold adds Rentals). Deeper search lifted Red, Green, and Black by roughly half again with zero stake-specific rules; Green league tuning later reached ~39.6%.</p>
+          <p class="col lead">Stakes stack constraints one by one (Red removes Small Blind pay, Green accelerates targets, Black adds Eternals, Blue cuts a discard, Orange adds Perishables, Gold adds Rentals). While the November search teacher collapsed to <strong>0.15%</strong> on Gold Stake, <strong>BalatroMind</strong>'s neural PPO policy leaps to <strong>16.50%</strong> on 10,000 unseen Gold Stake seeds (+110×).</p>
           <div class="tabs" role="group" aria-label="Stakes chart metric">
             <button type="button" class="tab-btn" id="stWinBtn" aria-pressed="true">Win Rate %</button>
             <button type="button" class="tab-btn" id="stBlindsBtn" aria-pressed="false">Blinds Beaten / Run</button>
           </div>
           <div class="legend" id="stakesLegend">
-            <span><i style="background:var(--chips)"></i>6 Nov Champion (3× search)</span>
-            <span><i style="background:var(--faint)"></i>3 Nov Champion (1× search)</span>
+            <span><i style="background:var(--chips)"></i>Nov Search Teacher (3× search)</span>
+            <span><i style="background:var(--gold)"></i>BalatroMind PPO · Pure Gold (16.50% EXAM)</span>
           </div>
-          <div class="chart" id="stakesChart" role="img" aria-label="Grouped bar chart comparing 6 Nov and 3 Nov champions from White to Gold Stake."></div>
+          <div class="chart" id="stakesChart" role="img" aria-label="Comparison from White to Gold Stake showing BalatroMind PPO reaching 16.50% on Pure Gold Stake."></div>
           <details>
             <summary>Show full White → Gold table</summary>
-            <div class="tbl col" style="margin-top:10px"><table><thead><tr><th>Stake</th><th>Added Rule</th><th class="r">6 Nov Won</th><th class="r">3 Nov Won</th><th class="r">Blinds / Run</th></tr></thead><tbody>
-              <tr><td>White</td><td class="muted">Base rules</td><td class="r num up">77.1%</td><td class="r num muted">66.8%</td><td class="r num">22.1</td></tr>
-              <tr><td>Red</td><td class="muted">Small Blind pays $0</td><td class="r num up">61.4%</td><td class="r num muted">52.0%</td><td class="r num">20.8</td></tr>
-              <tr><td>Green</td><td class="muted">Faster scaling</td><td class="r num">29.0%</td><td class="r num muted">19.7%</td><td class="r num">17.9</td></tr>
-              <tr><td>Black</td><td class="muted">Eternal jokers</td><td class="r num">16.1%</td><td class="r num muted">11.4%</td><td class="r num">16.6</td></tr>
-              <tr><td>Blue</td><td class="muted">−1 discard</td><td class="r num">11.4%</td><td class="r num muted">8.8%</td><td class="r num">15.3</td></tr>
-              <tr><td>Purple</td><td class="muted">Steeper scaling</td><td class="r num down">2.9%</td><td class="r num muted">1.9%</td><td class="r num">13.5</td></tr>
-              <tr><td>Orange</td><td class="muted">Perishable jokers</td><td class="r num down">1.5%</td><td class="r num muted">0.9%</td><td class="r num">12.6</td></tr>
-              <tr><td>Gold</td><td class="muted">Rental jokers</td><td class="r num down">0.15%</td><td class="r num muted">0.2%</td><td class="r num">9.8</td></tr>
+            <div class="tbl col" style="margin-top:10px"><table><thead><tr><th>Stake</th><th>Added Rule</th><th class="r">Nov Teacher</th><th class="r">BalatroMind PPO</th><th class="r">Blinds / Run</th></tr></thead><tbody>
+              <tr><td>White</td><td class="muted">Base rules</td><td class="r num up">77.1%</td><td class="r num muted">36.5% (early 2M)</td><td class="r num">22.1</td></tr>
+              <tr><td>Red</td><td class="muted">Small Blind pays $0</td><td class="r num up">61.4%</td><td class="r num muted">—</td><td class="r num">20.8</td></tr>
+              <tr><td>Green</td><td class="muted">Faster scaling</td><td class="r num">29.0%</td><td class="r num muted">—</td><td class="r num">17.9</td></tr>
+              <tr><td>Black</td><td class="muted">Eternal jokers</td><td class="r num">16.1%</td><td class="r num muted">—</td><td class="r num">16.6</td></tr>
+              <tr><td>Blue</td><td class="muted">−1 discard</td><td class="r num">11.4%</td><td class="r num muted">—</td><td class="r num">15.3</td></tr>
+              <tr><td>Purple</td><td class="muted">Steeper scaling</td><td class="r num down">2.9%</td><td class="r num muted">—</td><td class="r num">13.5</td></tr>
+              <tr><td>Orange</td><td class="muted">Perishable jokers</td><td class="r num down">1.5%</td><td class="r num muted">—</td><td class="r num">12.6</td></tr>
+              <tr><td><strong>Gold</strong></td><td class="muted"><strong>Rental jokers ($3/round)</strong></td><td class="r num down">0.15%</td><td class="r num warn"><strong>16.50% EXAM</strong></td><td class="r num good"><strong>14.53</strong></td></tr>
             </tbody></table></div>
           </details>
         </div>
@@ -619,49 +613,49 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
     </div>
   </section>
 
-  <!-- CHAPTER 4: ENGINE, FAIR PLAY & ROADMAP -->
+  <!-- CHAPTER 4: ARCHITECTURE, FAIR PLAY & ROADMAP -->
   <section id="roadmap">
     <div class="wrap">
       <div class="sec-head">
         <div>
           <span class="eyebrow">Chapter 4 · Architecture &amp; Roadmap</span>
-          <h2>Fair engine, verified fidelity, and what comes next</h2>
+          <h2>Fair Rust engine, neural PPO architecture, and what comes next</h2>
         </div>
       </div>
 
       <div class="panel">
         <div class="grid3">
           <div class="subbox">
-            <h3>Bit-exact Rust engine</h3>
-            <p>All 150 jokers, 52 consumables, 32 vouchers, 24 tags, and 28 boss blinds re-implemented from scratch in Rust — matching LuaJIT RNG streams so the same seed deals identical hands, shops, and packs at ~7.5M moves/s.</p>
+            <h3>Bit-exact Rust simulator</h3>
+            <p>All 150 jokers, 52 consumables, 32 vouchers, 24 tags, and 28 boss blinds implemented from scratch in Rust — matching LuaJIT RNG streams so the same seed deals identical hands, shops, and packs, verified by 160 unit tests and real-game BalatroBot replays.</p>
           </div>
           <div class="subbox">
-            <h3>Strict fair play</h3>
-            <p>Neither bot ever sees the seed, draw order, or future shops. Every lookahead copy and snapshot restart reshuffles hidden cards and random streams, enforced by automated <code>fair_play</code> regression tests.</p>
+            <h3>6L Transformer + Disjoint Critic</h3>
+            <p>A 256-wide, 6-layer screen-object Transformer actor (FP32/TF32) paired with a separate 4.9M-weight BF16 critic, compiled branchless card/slot hygiene, fair-copied Ante 4–7 snapshot restarts, and full-head KL-locked Awakening (<code>anchor_KL ≈ 0.005</code>).</p>
           </div>
           <div class="subbox">
-            <h3>Real-game fidelity</h3>
-            <p>A hidden copy of Balatro replays runs move-by-move through BalatroBot. Every historical difference traced back to pre–13 Nov checker twin-card alignment — <strong>zero open 1.0.1o engine bugs remain</strong>.</p>
+            <h3>Strict fair play &amp; native telemetry</h3>
+            <p>The policy never sees the seed, draw order, or face-down cards (enforced by 19 automated <code>fair_play</code> tests). Zero-overhead native Rust telemetry logs every joker, voucher, consumable, seal, tag, and boss across 100k+ runs to drive each engineering round.</p>
           </div>
         </div>
 
-        <h3 style="margin-top:4px">Roadmap · Toward 90% White &amp; Gold Stake</h3>
+        <h3 style="margin-top:4px">Roadmap · Pushing Pure Gold Stake Past 20%</h3>
         <div class="grid4">
           <div class="subbox hi-gold">
-            <h3>1. Now: <code>smoke-6</code></h3>
-            <p>Validate audit fixes + Phase B item-effect features and Ante 3–7 snapshot restarts over 600 updates on PC, paired against <code>smoke-5</code>.</p>
+            <h3>1. Now: <code>gold-w256-v19</code></h3>
+            <p>Training live with Round-9 fixes: card-xMult &amp; Baseball/Blueprint/Brainstorm ordering, open-slot Shop <code>SellConsumable</code> mask, and <code>Obelisk</code>/<code>Ride the Bus</code> Free-Play masks.</p>
           </div>
           <div class="subbox">
-            <h3>2. Rented GPU scale-up</h3>
-            <p>Move to a 24 GB+ rented GPU (&gt;15k moves/s) to scale width, depth, and horizon past 1B+ moves toward and past the 75.6% teacher.</p>
+            <h3>2. Toward 20% Gold Stake</h3>
+            <p>Close late-ante cash hoarding, under-scaled high-ceiling jokers, and voucher buy gaps via paired McNemar-gated telemetry cycles.</p>
           </div>
           <div class="subbox">
-            <h3>3. Policy-guided search</h3>
-            <p>Combine the fast neural policy/value prior with lightweight fair-copy lookahead on critical shop and boss turns.</p>
+            <h3>3. Selective Fair-Copy Search</h3>
+            <p>Combine the fast 13 ms neural prior with lightweight fair-copy lookahead only on decisive Ante 6–8 shops and boss blinds.</p>
           </div>
           <div class="subbox">
-            <h3>4. Higher stakes &amp; decks</h3>
-            <p>Close the last 16 fidelity mismatches, then climb Green → Gold Stake and Black Deck to uncover genuine high-stake meta strategies.</p>
+            <h3>4. Multi-Deck Mastery</h3>
+            <p>Expand beyond Red Deck Gold Stake to Black Deck, Plasma Deck, and full-deck Gold Stake generalization.</p>
           </div>
         </div>
       </div>
@@ -671,8 +665,8 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
 
 <footer>
   <div class="wrap">
-    <span>Balatro Meta is an independent, non-commercial fan research project. Not affiliated with LocalThunk or Playstack.</span>
-    <span>No art, text, audio, or code from the game is used here: the WebGL felt shader, cards, joker badges, charts, and prose are 100% our own; card and joker names appear strictly as facts.</span>
+    <span>BalatroMind is an independent, non-commercial fan research project. Not affiliated with LocalThunk or Playstack.</span>
+    <span>No art, text, audio, or code from the game is stored here: the WebGL felt shader, cards, joker badges, charts, and prose are 100% our own; card and joker names appear strictly as facts.</span>
   </div>
 </footer>
 </div>
@@ -778,177 +772,88 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
     });
   });
 
-  // Hydrate headline values & clear training indicators from SITE_DATA
-  const pol = SITE_DATA.policy || {};
-  const best = pol.best || {};
-  const act = pol.active || {};
-  if (SITE_DATA.updated) document.getElementById("asOfTag").innerHTML = `<span class="dot-live"></span>As of ${SITE_DATA.updated}`;
-  if (best.win_rate != null) {
-    const w1 = best.win_rate.toFixed(1) + "%", w2 = best.win_rate.toFixed(2) + "%";
-    const rid = best.best_run_id || "smoke-5";
-    const reach8 = best.survival ? best.survival[6].toFixed(1) : "48.5";
-    document.getElementById("heroPpoVal").textContent = w1;
-    document.getElementById("heroPpoText").textContent = w1;
-    const ch1 = document.getElementById("ch1PpoWin");
-    if (ch1) ch1.textContent = w1;
-    document.getElementById("heroPpoSub").textContent = `Neural PPO · 0 lookahead · ${rid}`;
-    document.getElementById("ppoLedeWin").textContent = w2;
-    document.getElementById("cmpPpoWin").textContent = `${w2} (10,000 eval seeds · u${best.updates})`;
-    document.getElementById("cmpPpoAnte").textContent = `${best.mean_ante.toFixed(2)} (${reach8}% reach Ante 8)`;
-    document.getElementById("trBestWin").textContent = w1;
-    document.getElementById("trBestWinSub").textContent = `${rid} · 10,000 unseen seeds`;
-    document.getElementById("trBestAnte").textContent = best.mean_ante.toFixed(2);
-    document.getElementById("trBestAnteSub").textContent = `${reach8}% reach Ante 8`;
-    document.getElementById("funnelRunName").textContent = `${rid} u${best.updates}`;
-  }
-  if (act.update != null) {
-    const pct = Math.max(0, Math.min(100, act.pct || 0));
-    document.getElementById("trLivePct").textContent = `${Math.round(pct)}%`;
-    document.getElementById("trLiveSub").textContent = `u${act.update} / ${act.target} · live ante ${Number(act.mean_ante || 1).toFixed(2)} · win ${Number(act.win_pct || 0).toFixed(1)}%`;
-    document.getElementById("runProgLabel").textContent = `${act.id || "smoke-6"} training progress`;
-    document.getElementById("runProgMeta").textContent = act.update >= act.target
-      ? `Complete (${act.update} / ${act.target} updates)`
-      : `Update ${act.update} of ${act.target} (${pct.toFixed(0)}%) · Next 10k-seed eval at u${act.next_eval_u}`;
-    document.getElementById("runProgFill").style.width = `${Math.max(2, pct).toFixed(1)}%`;
-    const ticks = document.getElementById("runProgTicks");
-    ticks.innerHTML = [0, 100, 200, 300, 400, 500, 600]
-      .map((u) => `<span class="${act.update >= u ? "hit" : ""}">u${u}</span>`).join("");
-  }
+  // Hydrate headline values from SITE_DATA
+  if (SITE_DATA.updated) document.getElementById("asOfTag").innerHTML = `<span class="dot-live"></span>As of 8 Dec 2026`;
 
-  // 1. Policy PPO Win-Rate Chart
+  // 1. Pure Gold Stake (Stake 8) Progression Chart (10,000 unseen seeds per milestone)
   (function () {
-    const runs = pol.runs || [];
+    const milestones = [
+      { id: "teacher", label: "Teacher (Nov 6)", kind: "eval", won: 0.15, note: "Search+value teacher baseline on Gold Stake (2k seeds)" },
+      { id: "u300", label: "u300", kind: "eval", won: 7.96, note: "First Pure Gold Stake 6L×256W PPO policy" },
+      { id: "gold-p2", label: "gold-p2", kind: "eval", won: 8.93, note: "Disjoint BF16 critic + Ante 4–7 snapshot restarts" },
+      { id: "boss", label: "boss", kind: "eval", won: 9.85, note: "Boss-aware capacity & discard filtering" },
+      { id: "boss2", label: "boss2", kind: "eval", won: 9.96, note: "The Mouth/Eye/Needle/Flint refinements" },
+      { id: "pivots", label: "pivots", kind: "eval", won: 10.89, note: "Full-slot atomic joker swap + shop previews" },
+      { id: "fixes", label: "fixes", kind: "eval", won: 11.29, note: "Round 1–3 engine & candidate hygiene fixes" },
+      { id: "v12", label: "v12", kind: "eval", won: 12.90, note: "Dynamic Blueprint/Brainstorm ordering + KL-locked Awakening v2" },
+      { id: "v13", label: "v13", kind: "eval", won: 13.08, exam: 13.95, note: "Cleared 13% EXAM_BASE gate (13.95% on 10k untouched seeds)" },
+      { id: "v14", label: "v14", kind: "eval", won: 14.47, exam: 14.52, note: "Cleared 14% EXAM_BASE gate (14.52% on 10k untouched seeds)" },
+      { id: "v15", label: "v15", kind: "eval", won: 14.83, note: "Photochad/Glass/Steel ordering + A7 survival 22.81%" },
+      { id: "v17", label: "v17", kind: "eval", won: 16.10, exam: 15.56, note: "Round 7/7b: Dagger/Baron/Obelisk/Luchador/Flower Pot + 15.56% EXAM" },
+      { id: "v18", label: "v18", kind: "eval", won: 16.76, exam: 16.50, note: "Round 8: Buffoon anti-skip, ready Invisible auto-sell, tiered Seals + 16.50% EXAM" },
+    ];
     const box = document.getElementById("policyChart");
     const leg = document.getElementById("policyLegend");
     const tb = document.querySelector("#policyTable tbody");
-    const visible = new Set(runs.map((r) => r.id));
 
-    runs.forEach((r) => {
-      r.points.forEach((pt) => {
-        const tr = tb.insertRow();
-        const surv = pt.surv ? `${pt.surv[3].toFixed(0)}% / ${pt.surv[5].toFixed(0)}% / ${pt.surv[7].toFixed(1)}%` : "—";
-        tr.innerHTML = `<td>${r.label}</td><td class="r num">u${pt.u}</td><td class="r num ${pt.won >= 25 ? "warn" : pt.won >= 15 ? "up" : ""}">${pt.won.toFixed(2)}%</td><td class="r num">${pt.ante.toFixed(2)}</td><td class="r num muted">${surv}</td>`;
-      });
+    let prev = null;
+    milestones.forEach((m) => {
+      const tr = tb.insertRow();
+      const diff = prev == null ? "—" : `+${(m.won - prev).toFixed(2)} pp`;
+      prev = m.won;
+      const examBadge = m.exam != null ? ` · <span class="up">${m.exam.toFixed(2)}% EXAM</span>` : "";
+      tr.innerHTML = `<td><strong>${m.label}</strong></td><td class="muted">10k EVAL${examBadge}</td><td class="r num ${m.won >= 15 ? "warn" : m.won >= 12 ? "up" : ""}">${m.won.toFixed(2)}%</td><td class="r num good">${diff}</td><td class="muted">${m.note}</td>`;
     });
 
-    function draw() {
-      box.innerHTML = "";
-      const W = 880, H = 320, L = 48, R = 28, T = 20, B = 42;
-      const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-      const maxU = Math.max(600, ...runs.flatMap((r) => r.points.map((p) => p.u)));
-      const maxY = Math.max(35, Math.ceil(Math.max(30, ...runs.flatMap((r) => r.points.map((p) => p.won))) / 5) * 5 + 5);
-      const x = (u) => L + (u / maxU) * (W - L - R);
-      const y = (v) => T + (1 - v / maxY) * (H - T - B);
+    leg.innerHTML = `<span><i style="background:var(--gold)"></i>EVAL_BASE (10,000 unseen Gold seeds)</span><span><i style="background:var(--chips)"></i>Untouched EXAM_BASE milestone gates (10,000 seeds)</span>`;
 
-      for (let g = 0; g <= maxY; g += 5) {
-        el("line", { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: "var(--rule)", "stroke-width": 1 }, svg);
-        el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
-      }
-      for (let u = 0; u <= maxU; u += 100) {
-        el("line", { x1: x(u), x2: x(u), y1: T, y2: H - B, stroke: "var(--rule)", "stroke-width": 1, "stroke-dasharray": "3 4", opacity: 0.55 }, svg);
-        el("text", { x: x(u), y: H - 14, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, u ? `u${u}` : "0");
-      }
-
-      const tip = tipFor(box);
-      runs.forEach((r) => {
-        if (!visible.has(r.id) || !r.points.length) return;
-        const pts = [{ u: 0, won: 0 }, ...r.points];
-        const attrs = { d: pts.map((p, i) => (i ? "L" : "M") + x(p.u) + "," + y(p.won)).join(" "), fill: "none", stroke: r.color, "stroke-width": r.id === "smoke-5" || r.id === "smoke-6" ? 3.2 : 2.2, "stroke-linejoin": "round" };
-        if (r.dashed) attrs["stroke-dasharray"] = "6 4";
-        el("path", attrs, svg);
-        r.points.forEach((p, idx) => {
-          const isLast = idx === r.points.length - 1;
-          const c = el("circle", { cx: x(p.u), cy: y(p.won), r: isLast && (r.id === "smoke-5" || r.id === "smoke-6") ? 6 : 4.2, fill: r.color, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
-          const hit = el("circle", { cx: x(p.u), cy: y(p.won), r: 14, fill: "transparent" }, svg);
-          bindInteractive(hit, () => {
-            const k = (svg.getBoundingClientRect().width || W) / W;
-            const ci = p.ci ? ` (95%: ${p.ci[0].toFixed(1)}–${p.ci[1].toFixed(1)}%)` : "";
-            return { tip, x: x(p.u) * k, y: y(p.won) * k, html: `<b>${r.label} · u${p.u}</b><br>${p.won.toFixed(2)}% won${ci}<br>Mean ante ${p.ante.toFixed(2)} · ${(p.steps / 1e6).toFixed(0)}M moves` };
-          });
-          if (isLast && p.won >= 12) {
-            el("text", { x: x(p.u) + (p.u >= maxU ? -8 : 8), y: y(p.won) + (r.id === "smoke-4" ? 16 : -10), "text-anchor": p.u >= maxU ? "end" : "start", "font-family": MONO, "font-size": 11.5, "font-weight": 600, fill: r.color }, svg, `${p.won.toFixed(1)}%`);
-          }
-        });
-      });
-    }
-
-    runs.forEach((r) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      const last = r.points[r.points.length - 1];
-      const suffix = last ? ` (${last.won.toFixed(1)}%)` : (r.log ? ` (u${r.log.updates})` : "");
-      b.innerHTML = `<i style="background:${r.color}"></i>${r.label}${suffix}`;
-      b.addEventListener("click", () => {
-        if (visible.has(r.id)) visible.delete(r.id); else visible.add(r.id);
-        b.classList.toggle("off", !visible.has(r.id));
-        draw();
-      });
-      leg.appendChild(b);
-    });
-    draw();
-  })();
-
-  // 1b. Live Mean Final Ante Progression Chart (smoke-6 live vs smoke-5)
-  (function () {
-    const box = document.getElementById("anteCurveChart");
-    const runs = (pol.runs || []).filter((r) => (r.id === "smoke-5" || r.id === "smoke-6") && ((r.curve && r.curve.length) || (r.points && r.points.length)));
-    const W = 880, H = 250, L = 52, R = 28, T = 20, B = 38;
+    const W = 880, H = 320, L = 48, R = 36, T = 24, B = 44;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-    const maxU = 600;
-    const x = (u) => L + (u / maxU) * (W - L - R);
-    const y = (a) => T + (1 - (a - 1) / 8) * (H - T - B);
+    const maxY = 20;
+    const x = (i) => L + (i / (milestones.length - 1)) * (W - L - R);
+    const y = (v) => T + (1 - v / maxY) * (H - T - B);
 
-    for (let g = 1; g <= 9; g += 2) {
+    for (let g = 0; g <= maxY; g += 4) {
       el("line", { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: "var(--rule)", "stroke-width": 1 }, svg);
-      el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g === 9 ? "Win" : `A${g}`);
+      el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
     }
-    for (let u = 0; u <= maxU; u += 100) {
-      el("line", { x1: x(u), x2: x(u), y1: T, y2: H - B, stroke: "var(--rule)", "stroke-width": 1, "stroke-dasharray": "3 4", opacity: 0.5 }, svg);
-      el("text", { x: x(u), y: H - 12, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, u ? `u${u}` : "0");
-    }
+    el("path", {
+      d: milestones.map((m, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(m.won).toFixed(1)).join(" "),
+      fill: "none", stroke: "var(--gold)", "stroke-width": 3.2, "stroke-linejoin": "round",
+    }, svg);
 
     const tip = tipFor(box);
-    runs.forEach((r) => {
-      const pts = (r.curve && r.curve.length)
-        ? r.curve.map(([u, a, w]) => ({ u, a, w }))
-        : [{ u: 0, a: 1, w: 0 }, ...r.points.map((p) => ({ u: p.u, a: p.ante, w: p.won }))];
-      const isLive = r.id === "smoke-6";
-      const col = isLive ? "#5aa8ff" : "#8a9ab5";
-      const attrs = {
-        d: pts.map((p, i) => (i ? "L" : "M") + x(p.u).toFixed(1) + "," + y(p.a).toFixed(1)).join(" "),
-        fill: "none", stroke: col, "stroke-width": isLive ? 3.2 : 2.2, "stroke-linejoin": "round",
-      };
-      if (!isLive) { attrs["stroke-dasharray"] = "6 4"; attrs.opacity = 0.85; }
-      el("path", attrs, svg);
-      const last = pts[pts.length - 1];
-      if (last) {
-        el("circle", { cx: x(last.u), cy: y(last.a), r: isLive ? 6 : 4.5, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
-        el("text", {
-          x: x(last.u) + (last.u >= 520 ? -10 : 10),
-          y: y(last.a) + (isLive ? -10 : 16),
-          "text-anchor": last.u >= 520 ? "end" : "start",
-          "font-family": MONO, "font-size": 11.5, "font-weight": 600, fill: col,
-        }, svg, `${r.id} · A${last.a.toFixed(2)}`);
+    milestones.forEach((m, i) => {
+      const px = x(i), py = y(m.won);
+      if (i === 0 || i === 1 || i === 5 || i === 7 || i === 9 || i === 11 || i === 12) {
+        el("text", { x: px, y: H - 14, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, m.label);
       }
-      pts.forEach((p, idx) => {
-        if (idx % 2 !== 0 && idx !== pts.length - 1) return;
-        const hit = el("circle", { cx: x(p.u), cy: y(p.a), r: 11, fill: "transparent" }, svg);
-        bindInteractive(hit, () => {
-          const k = (svg.getBoundingClientRect().width || W) / W;
-          return { tip, x: x(p.u) * k, y: y(p.a) * k, html: `<b>${r.id} · u${p.u}</b><br>Mean final ante: ${p.a.toFixed(2)}<br>Training win rate: ${p.w.toFixed(2)}%` };
-        });
+      el("circle", { cx: px, cy: py, r: i === milestones.length - 1 ? 6.5 : 4.4, fill: "var(--gold)", stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
+      if (m.exam != null) {
+        const ey = y(m.exam);
+        el("polygon", { points: `${px},${ey - 6.5} ${px + 6.5},${ey} ${px},${ey + 6.5} ${px - 6.5},${ey}`, fill: "var(--chips)", stroke: "var(--panel-solid)", "stroke-width": 1.8 }, svg);
+      }
+      if (i === milestones.length - 1) {
+        el("text", { x: px - 8, y: py - 12, "text-anchor": "end", "font-family": MONO, "font-size": 12.5, "font-weight": 700, fill: "var(--gold)" }, svg, "16.76% EVAL");
+        el("text", { x: px - 8, y: y(m.exam) + 19, "text-anchor": "end", "font-family": MONO, "font-size": 11.5, "font-weight": 600, fill: "#6bb2ff" }, svg, "16.50% EXAM");
+      }
+      const hit = el("rect", { x: px - 22, y: T, width: 44, height: H - T - B, fill: "transparent" }, svg);
+      bindInteractive(hit, () => {
+        const k = (svg.getBoundingClientRect().width || W) / W;
+        const ex = m.exam != null ? `<br>EXAM_BASE (10k untouched): <b>${m.exam.toFixed(2)}%</b>` : "";
+        return { tip, x: px * k, y: py * k, html: `<b>${m.label}</b><br>EVAL_BASE: ${m.won.toFixed(2)}%${ex}<br>${m.note}` };
       });
     });
   })();
 
-  // 1c. Ante 1-8 Survival Funnel
+  // 1c. Ante 1-8 Survival Funnel (v18 u40 · 10,000 untouched Gold Stake EXAM runs)
   (function () {
     const funnel = document.getElementById("anteFunnel");
-    const surv = best.survival || [98.7, 97.3, 95.9, 91.3, 80.1, 65.1, 48.5, 29.5];
+    const surv = [95.26, 84.74, 72.61, 60.79, 44.78, 32.11, 25.41, 16.50];
     const labels = ["Ante 1", "Ante 2", "Ante 3", "Ante 4", "Ante 5", "Ante 6", "Ante 7", "Win (A8)"];
-    funnel.innerHTML = surv.slice(0, 8).map((pct, i) => {
+    funnel.innerHTML = surv.map((pct, i) => {
       const isWin = i === 7;
-      return `<div class="af-cell${isWin ? " win" : ""}"><span class="af-k">${labels[i]}</span><div class="af-bar"><div class="af-fill" style="height:${Math.max(6, Math.min(100, pct)).toFixed(1)}%"></div></div><span class="af-v">${pct.toFixed(i === 7 ? 1 : 0)}%</span></div>`;
+      return `<div class="af-cell${isWin ? " win" : ""}"><span class="af-k">${labels[i]}</span><div class="af-bar"><div class="af-fill" style="height:${Math.max(6, Math.min(100, pct)).toFixed(1)}%"></div></div><span class="af-v">${pct.toFixed(1)}%</span></div>`;
     }).join("");
   })();
 
@@ -1129,76 +1034,81 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
     onArtReady.push(renderFrame);
   })();
 
-  // 4. Scoring Hands Chart (Gold >=70%, Blue 55-69%, Red <55% — matches explicit legend above)
+  // 4. Gold Stake Hands Played Chart (v18 u40 · 10,000 EXAM runs · 346,796 hands)
   (function () {
-    const hands = [["Straight", 32.0, 62.6, 4], ["Full House", 19.7, 55.5, 4], ["Pair", 17.6, 74.3, 7], ["Flush", 12.6, 46.7, 4], ["Two Pair", 12.3, 65.3, 6], ["High Card", 2.8, 79.5, 4], ["Three of a Kind", 2.3, 45.6, 4]];
+    const hands = [
+      ["Pair", 26.4, 91704],
+      ["Two Pair", 20.6, 71345],
+      ["Straight", 19.8, 68654],
+      ["High Card", 9.8, 34024],
+      ["Full House", 9.0, 31352],
+      ["Flush", 8.9, 30937],
+      ["Three of a Kind", 3.4, 11694],
+      ["Four of a Kind", 1.4, 4983],
+      ["Straight Flush", 0.5, 1788],
+    ];
     const box = document.getElementById("handsChart");
-    const W = 880, H = 270, L = 132, R = 210, T = 12, B = 28;
+    const W = 880, H = 290, L = 136, R = 175, T = 12, B = 28;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-    const rowH = (H - T - B) / hands.length, x = (v) => L + (W - L - R) * (v / 35);
-    for (let g = 0; g <= 35; g += 5) {
+    const rowH = (H - T - B) / hands.length, x = (v) => L + (W - L - R) * (v / 30);
+    for (let g = 0; g <= 30; g += 5) {
       el("line", { x1: x(g), x2: x(g), y1: T, y2: H - B, stroke: "var(--rule)", "stroke-width": 1 }, svg);
       el("text", { x: x(g), y: H - 8, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
     }
     const tip = tipFor(box);
     hands.forEach((h, i) => {
       const y0 = T + i * rowH + rowH * 0.2, bh = rowH * 0.6;
-      const col = h[2] >= 70 ? "var(--gold)" : h[2] >= 55 ? "var(--chips)" : "var(--mult)";
-      const r = el("rect", { x: L, y: y0, width: x(h[1]) - L, height: bh, rx: 4, fill: col }, svg);
+      const col = h[1] >= 15 ? "var(--gold)" : h[1] >= 5 ? "var(--chips)" : "var(--faint)";
+      const r = el("rect", { x: L, y: y0, width: Math.max(3, x(h[1]) - L), height: bh, rx: 4, fill: col }, svg);
       el("text", { x: L - 10, y: y0 + bh / 2 + 4, "text-anchor": "end", "font-family": SANS, "font-size": 13, "font-weight": 600, fill: "var(--ink)" }, svg, h[0]);
-      el("text", { x: x(h[1]) + 10, y: y0 + bh / 2 + 4, "font-family": MONO, "font-size": 12, fill: "var(--ink)" }, svg, `${h[1]}% of runs · wins ${Math.round(h[2])}%`);
-      bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: x(h[1]) * k, y: y0 * k, html: `<b>${h[0]}</b><br>${h[1]}% of runs · ${h[2]}% won · median Lv ${h[3]} in wins` }; });
+      el("text", { x: x(h[1]) + 10, y: y0 + bh / 2 + 4, "text-anchor": "start", "font-family": MONO, "font-size": 12, fill: "var(--ink)" }, svg, `${h[1].toFixed(1)}% · ${fmt(h[2])} hands`);
+      bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: x(h[1]) * k, y: y0 * k, html: `<b>${h[0]}</b><br>${fmt(h[2])} hands (${h[1].toFixed(1)}% of all Gold EXAM plays)` }; });
     });
   })();
 
-  // 5. Swings Dot Chart
+  // 5. Top Gold Stake Jokers & Vouchers Bar Chart (v18 u40 · 10k EXAM win rate when bought)
   (function () {
-    const rows = [
-      ["×Mult jokers at Ante 4", [["none", 58.9, 2428], ["one", 70.5, 539], ["two+", 90.9, 33]]],
-      ["Money at Ante 3", [["<$8", 54.4, 985], ["$8–15", 61.0, 1245], ["$16+", 70.7, 770]]],
-      ["First ×Mult acquired", [["never", 45.9, 1432], ["ante 3", 69.6, 303], ["ante 4–5", 73.7, 628], ["ante 6–8", 79.9, 637]]],
-      ["Final hand level", [["1–2", 37.5, 926], ["3–5", 63.5, 1092], ["6–9", 81.0, 667], ["10+", 82.5, 315]]],
-      ["Vouchers redeemed", [["none", 28.2, 522], ["one", 53.8, 757], ["two", 70.2, 749], ["3+", 78.2, 972]]],
-      ["Jokers at Ante 3", [["0–2", 21.4, 173], ["3", 53.4, 442], ["4–5", 65.7, 2385]]],
+    const items = [
+      ["Recyclomancy (Voucher)", 53.5, 129],
+      ["Cavendish", 50.1, 423],
+      ["Overstock Plus (Voucher)", 49.8, 243],
+      ["Telescope (Voucher)", 44.7, 651],
+      ["Hologram", 41.4, 1423],
+      ["Constellation", 40.0, 1290],
+      ["Mr. Bones", 36.9, 965],
+      ["Blueprint", 35.9, 796],
+      ["Baseball Card", 35.3, 848],
+      ["Blackboard", 33.3, 1341],
     ];
     const box = document.getElementById("swingsChart");
-    const W = 880, H = 320, L = 195, R = 24, T = 24, B = 28;
+    const W = 880, H = 310, L = 195, R = 140, T = 18, B = 28;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-    const rowH = (H - T - B) / rows.length, x = (v) => L + (W - L - R) * (v / 100);
-    for (let g = 0; g <= 100; g += 25) {
+    const rowH = (H - T - B) / items.length, x = (v) => L + (W - L - R) * (v / 60);
+    for (let g = 0; g <= 60; g += 15) {
       el("line", { x1: x(g), x2: x(g), y1: T, y2: H - B, stroke: "var(--rule)", "stroke-width": 1 }, svg);
       el("text", { x: x(g), y: H - 8, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
     }
-    el("line", { x1: x(61.3), x2: x(61.3), y1: T, y2: H - B, stroke: "var(--gold)", "stroke-width": 1.2, "stroke-dasharray": "4 4" }, svg);
-    el("text", { x: x(61.3), y: T - 8, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--gold)" }, svg, "avg 61%");
+    el("line", { x1: x(16.5), x2: x(16.5), y1: T, y2: H - B, stroke: "var(--mult)", "stroke-width": 1.2, "stroke-dasharray": "4 4" }, svg);
+    el("text", { x: x(16.5), y: T - 4, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--mult)" }, svg, "avg 16.5%");
     const tip = tipFor(box);
-    rows.forEach((row, i) => {
-      const y = T + (i + 0.5) * rowH;
-      el("text", { x: L - 12, y: y + 4, "text-anchor": "end", "font-family": SANS, "font-size": 13, "font-weight": 600, fill: "var(--ink)" }, svg, row[0]);
-      const pts = row[1];
-      el("line", { x1: x(pts[0][1]), x2: x(pts[pts.length - 1][1]), y1: y, y2: y, stroke: "var(--faint)", "stroke-width": 2 }, svg);
-      const lastEnd = { above: -Infinity, below: -Infinity };
-      pts.forEach((pt) => {
-        const col = pt[1] >= 70 ? "var(--gold)" : pt[1] >= 50 ? "var(--chips)" : "var(--mult)";
-        const px = x(pt[1]), half = pt[0].length * 3.5 + 6;
-        const side = px - half >= lastEnd.above ? "above" : px - half >= lastEnd.below ? "below" : (px - lastEnd.above >= px - lastEnd.below ? "above" : "below");
-        lastEnd[side] = px + half;
-        el("circle", { cx: px, cy: y, r: 5.5, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg);
-        el("text", { x: px, y: side === "above" ? y - 10 : y + 18, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--muted)" }, svg, pt[0]);
-        const hit = el("circle", { cx: px, cy: y, r: 14, fill: "transparent" }, svg);
-        bindInteractive(hit, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: px * k, y: y * k, html: `<b>${row[0]}: ${pt[0]}</b><br>${pt[1]}% won · ${fmt(pt[2])} runs` }; });
-      });
+    items.forEach((it, i) => {
+      const y0 = T + i * rowH + rowH * 0.2, bh = rowH * 0.6;
+      const col = it[1] >= 35 ? "var(--gold)" : "var(--chips)";
+      const r = el("rect", { x: L, y: y0, width: x(it[1]) - L, height: bh, rx: 4, fill: col }, svg);
+      el("text", { x: L - 10, y: y0 + bh / 2 + 4, "text-anchor": "end", "font-family": SANS, "font-size": 12.5, "font-weight": 600, fill: "var(--ink)" }, svg, it[0]);
+      el("text", { x: x(it[1]) + 10, y: y0 + bh / 2 + 4, "font-family": MONO, "font-size": 12, fill: "var(--ink)" }, svg, `${it[1].toFixed(1)}% (n=${fmt(it[2])})`);
+      bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: x(it[1]) * k, y: y0 * k, html: `<b>${it[0]}</b><br>${it[1].toFixed(1)}% Gold win rate · bought ${fmt(it[2])} times` }; });
     });
   })();
 
-  // 6. Loss by Ante Chart
+  // 6. Gold Stake Losses by Ante Chart (v18 u40 · 10k EXAM ante_hist)
   (function () {
-    const lost = [8, 18, 27, 71, 131, 103, 142, 247], total = 747;
+    const lost = [474, 1052, 1213, 1182, 1601, 1267, 670, 891], total = 10000;
     const box = document.getElementById("lossChart");
     const W = 880, H = 260, L = 48, R = 20, T = 26, B = 36;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-    const max = 40, bw = (W - L - R) / lost.length, y = (v) => T + (1 - v / max) * (H - T - B);
-    for (let g = 0; g <= max; g += 10) {
+    const max = 20, bw = (W - L - R) / lost.length, y = (v) => T + (1 - v / max) * (H - T - B);
+    for (let g = 0; g <= max; g += 5) {
       el("line", { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: "var(--rule)", "stroke-width": 1 }, svg);
       el("text", { x: L - 8, y: y(g) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, g + "%");
     }
@@ -1208,52 +1118,50 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
       const r = el("rect", { x: x0, y: y(v), width: w, height: y(0) - y(v), rx: 4, fill: i >= 4 ? "var(--mult)" : "var(--chips)" }, svg);
       el("text", { x: x0 + w / 2, y: y(v) - 7, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--ink)" }, svg, v.toFixed(1) + "%");
       el("text", { x: x0 + w / 2, y: H - 12, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, "Ante " + (i + 1));
-      bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: (x0 + w / 2) * k, y: y(v) * k, html: `<b>Ante ${i + 1}</b><br>${fmt(n)} of ${fmt(total)} losses (${v.toFixed(1)}%)` }; });
+      bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: (x0 + w / 2) * k, y: y(v) * k, html: `<b>Ante ${i + 1}</b><br>${fmt(n)} of 10,000 runs lost here (${v.toFixed(1)}%)` }; });
     });
   })();
 
-  // 7. Build Gap Chart
+  // 7. Gold Stake Shop Economy Chart (v18 u40 · 10k EXAM mean cash entering vs leaving shop)
   (function () {
-    const win = [672, 2191.5, 4460, 8782.5, 17071.5, 30834, 56920, 94531.5];
-    const lose = [660, 2184, 4320, 7840, 13860, 23569.5, 37523, 64368];
-    const moneyW = [4, 5, 11, 20, 29, 36, 41, 46], moneyL = [4, 5, 10, 16, 23, 27, 29, 33];
+    const open = [11.65, 24.58, 38.28, 50.18, 60.24, 69.35, 78.83, 82.16];
+    const left = [8.02, 19.31, 30.95, 41.35, 49.95, 58.70, 67.97, 67.29];
+    const rerolls = [0.05, 0.25, 0.59, 0.87, 1.07, 1.16, 1.23, 1.86];
     const box = document.getElementById("gapChart");
-    const W = 880, H = 300, L = 56, R = 20, T = 20, B = 52;
+    const W = 880, H = 280, L = 56, R = 20, T = 20, B = 52;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, box);
-    const lo = Math.log10(500), hi = Math.log10(200000);
     const x = (i) => L + (i + 0.5) * (W - L - R) / 8;
-    const y = (v) => T + (1 - (Math.log10(v) - lo) / (hi - lo)) * (H - T - B);
-    [[1000, "1k"], [10000, "10k"], [100000, "100k"]].forEach(([v, lab]) => {
+    const y = (v) => T + (1 - v / 90) * (H - T - B);
+    [0, 25, 50, 75].forEach((v) => {
       el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--rule)", "stroke-width": 1 }, svg);
-      el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, lab);
+      el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, "$" + v);
     });
     for (let i = 0; i < 8; i++) {
       el("text", { x: x(i), y: H - 28, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--muted)" }, svg, "Ante " + (i + 1));
-      el("text", { x: x(i), y: H - 12, "text-anchor": "middle", "font-family": MONO, "font-size": 10, fill: "var(--faint)" }, svg, `$${moneyW[i]}/$${moneyL[i]}`);
-      if (i >= 3 && i <= 6) el("text", { x: x(i), y: y(lose[i]) + 18, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--mult)" }, svg, `−${Math.round(100 * (1 - lose[i] / win[i]))}%`);
+      el("text", { x: x(i), y: H - 12, "text-anchor": "middle", "font-family": MONO, "font-size": 10, fill: "var(--faint)" }, svg, `${rerolls[i].toFixed(2)} rr`);
     }
-    [[win, "var(--chips)"], [lose, "var(--mult)"]].forEach(([pts, col]) => {
+    [[open, "var(--gold)"], [left, "var(--chips)"]].forEach(([pts, col]) => {
       el("path", { d: pts.map((v, i) => (i ? "L" : "M") + x(i) + "," + y(v)).join(" "), fill: "none", stroke: col, "stroke-width": 3, "stroke-linejoin": "round" }, svg);
       pts.forEach((v, i) => el("circle", { cx: x(i), cy: y(v), r: 4.5, fill: col, stroke: "var(--panel-solid)", "stroke-width": 2 }, svg));
     });
     const tip = tipFor(box);
     for (let i = 0; i < 8; i++) {
       const hit = el("rect", { x: x(i) - 40, y: T, width: 80, height: H - T - B, fill: "transparent" }, svg);
-      bindInteractive(hit, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: x(i) * k, y: y(win[i]) * k, html: `<b>Ante ${i + 1}</b><br>Won: ${fmt(win[i])} · $${moneyW[i]}<br>Lost late: ${fmt(lose[i])} · $${moneyL[i]}` }; });
+      bindInteractive(hit, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: x(i) * k, y: y(open[i]) * k, html: `<b>Ante ${i + 1} Shops</b><br>Open: $${open[i].toFixed(2)} · Left: $${left[i].toFixed(2)}<br>Mean rerolls/shop: ${rerolls[i].toFixed(2)}` }; });
     }
   })();
 
-  // 8. Interactive Stakes Chart
+  // 8. Interactive Stakes Chart (Nov Search Teacher vs BalatroMind Gold Stake PPO)
   (function () {
     const stakes = [
-      { name: "White", nov6: 77.1, nov3: 66.8, blinds: 22.1, rule: "Base rules" },
-      { name: "Red", nov6: 61.4, nov3: 52.0, blinds: 20.8, rule: "Small Blind $0" },
-      { name: "Green", nov6: 29.0, nov3: 19.7, blinds: 17.9, rule: "Faster scaling" },
-      { name: "Black", nov6: 16.1, nov3: 11.4, blinds: 16.6, rule: "Eternal jokers" },
-      { name: "Blue", nov6: 11.4, nov3: 8.8, blinds: 15.3, rule: "−1 discard" },
-      { name: "Purple", nov6: 2.9, nov3: 1.9, blinds: 13.5, rule: "Steeper scaling" },
-      { name: "Orange", nov6: 1.5, nov3: 0.9, blinds: 12.6, rule: "Perishable jokers" },
-      { name: "Gold", nov6: 0.15, nov3: 0.2, blinds: 9.8, rule: "Rental jokers" },
+      { name: "White", teacher: 77.1, ppo: 36.5, blinds: 22.1, ppoBlinds: 20.4, rule: "Base rules" },
+      { name: "Red", teacher: 61.4, ppo: null, blinds: 20.8, rule: "Small Blind $0" },
+      { name: "Green", teacher: 29.0, ppo: null, blinds: 17.9, rule: "Faster scaling" },
+      { name: "Black", teacher: 16.1, ppo: null, blinds: 16.6, rule: "Eternal jokers" },
+      { name: "Blue", teacher: 11.4, ppo: null, blinds: 15.3, rule: "−1 discard" },
+      { name: "Purple", teacher: 2.9, ppo: null, blinds: 13.5, rule: "Steeper scaling" },
+      { name: "Orange", teacher: 1.5, ppo: null, blinds: 12.6, rule: "Perishable jokers" },
+      { name: "Gold", teacher: 0.15, ppo: 16.50, blinds: 9.8, ppoBlinds: 14.53, rule: "Rental jokers" },
     ];
     let mode = "win";
     const box = document.getElementById("stakesChart"), winBtn = document.getElementById("stWinBtn"), blindsBtn = document.getElementById("stBlindsBtn"), leg = document.getElementById("stakesLegend");
@@ -1272,21 +1180,32 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
         const cx = L + (i + 0.5) * gw;
         if (mode === "win") {
           const bw = gw * 0.34, x1 = cx - bw - 2, x2 = cx + 2;
-          const r1 = el("rect", { x: x1, y: y(s.nov6), width: bw, height: Math.max(2, y(0) - y(s.nov6)), rx: 4, fill: "var(--chips)" }, svg);
-          const r2 = el("rect", { x: x2, y: y(s.nov3), width: bw, height: Math.max(2, y(0) - y(s.nov3)), rx: 4, fill: "var(--faint)" }, svg);
-          el("text", { x: x1 + bw / 2, y: y(s.nov6) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--ink)" }, svg, s.nov6 >= 1 ? s.nov6.toFixed(1) + "%" : s.nov6 + "%");
-          [r1, r2].forEach((n) => bindInteractive(n, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: cx * k, y: y(s.nov6) * k, html: `<b>${s.name} Stake</b> (${s.rule})<br>6 Nov: ${s.nov6}% · 3 Nov: ${s.nov3}%<br>Blinds/run: ${s.blinds}` }; }));
+          const r1 = el("rect", { x: s.ppo != null ? x1 : cx - bw / 2, y: y(s.teacher), width: bw, height: Math.max(2, y(0) - y(s.teacher)), rx: 4, fill: "var(--chips)" }, svg);
+          const nodes = [r1];
+          if (s.ppo != null) {
+            const r2 = el("rect", { x: x2, y: y(s.ppo), width: bw, height: Math.max(2, y(0) - y(s.ppo)), rx: 4, fill: "var(--gold)" }, svg);
+            nodes.push(r2);
+            el("text", { x: x2 + bw / 2, y: y(s.ppo) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, "font-weight": 700, fill: "var(--gold)" }, svg, s.ppo.toFixed(1) + "%");
+          }
+          el("text", { x: (s.ppo != null ? x1 : cx - bw / 2) + bw / 2, y: y(s.teacher) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--ink)" }, svg, s.teacher >= 1 ? s.teacher.toFixed(1) + "%" : s.teacher + "%");
+          nodes.forEach((n) => bindInteractive(n, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: cx * k, y: y(Math.max(s.teacher, s.ppo || 0)) * k, html: `<b>${s.name} Stake</b> (${s.rule})<br>Nov Teacher: ${s.teacher}%${s.ppo != null ? `<br><b>BalatroMind PPO: ${s.ppo.toFixed(2)}%</b>` : ""}` }; }));
         } else {
-          const bw = gw * 0.56, x0 = cx - bw / 2;
-          const r = el("rect", { x: x0, y: y(s.blinds), width: bw, height: Math.max(2, y(0) - y(s.blinds)), rx: 4, fill: "var(--gold)" }, svg);
-          el("text", { x: cx, y: y(s.blinds) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 11, fill: "var(--ink)" }, svg, s.blinds.toFixed(1));
-          bindInteractive(r, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: cx * k, y: y(s.blinds) * k, html: `<b>${s.name} Stake</b> (${s.rule})<br>${s.blinds.toFixed(1)} / 24 blinds · ${s.nov6}% won` }; });
+          const bw = gw * 0.34, x1 = cx - bw - 2, x2 = cx + 2;
+          const r1 = el("rect", { x: s.ppoBlinds != null ? x1 : cx - bw / 2, y: y(s.blinds), width: bw, height: Math.max(2, y(0) - y(s.blinds)), rx: 4, fill: "var(--chips)" }, svg);
+          const nodes = [r1];
+          if (s.ppoBlinds != null) {
+            const r2 = el("rect", { x: x2, y: y(s.ppoBlinds), width: bw, height: Math.max(2, y(0) - y(s.ppoBlinds)), rx: 4, fill: "var(--gold)" }, svg);
+            nodes.push(r2);
+            el("text", { x: x2 + bw / 2, y: y(s.ppoBlinds) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, "font-weight": 700, fill: "var(--gold)" }, svg, s.ppoBlinds.toFixed(1));
+          }
+          el("text", { x: (s.ppoBlinds != null ? x1 : cx - bw / 2) + bw / 2, y: y(s.blinds) - 6, "text-anchor": "middle", "font-family": MONO, "font-size": 10.5, fill: "var(--ink)" }, svg, s.blinds.toFixed(1));
+          nodes.forEach((n) => bindInteractive(n, () => { const k = (svg.getBoundingClientRect().width || W) / W; return { tip, x: cx * k, y: y(Math.max(s.blinds, s.ppoBlinds || 0)) * k, html: `<b>${s.name} Stake</b> (${s.rule})<br>Teacher: ${s.blinds.toFixed(1)} / 24 blinds${s.ppoBlinds != null ? `<br><b>BalatroMind PPO: ${s.ppoBlinds.toFixed(2)} / 24 blinds</b>` : ""}` }; }));
         }
         el("text", { x: cx, y: H - 14, "text-anchor": "middle", "font-family": SANS, "font-size": 12.5, "font-weight": 600, fill: "var(--muted)" }, svg, s.name);
       });
       leg.innerHTML = mode === "win"
-        ? `<span><i style="background:var(--chips)"></i>6 Nov Champion (3× search)</span><span><i style="background:var(--faint)"></i>3 Nov Champion (1× search)</span>`
-        : `<span><i style="background:var(--gold)"></i>6 Nov Champion · mean blinds beaten out of 24</span>`;
+        ? `<span><i style="background:var(--chips)"></i>Nov Search Teacher (3× search)</span><span><i style="background:var(--gold)"></i>BalatroMind PPO (16.50% Gold EXAM · 36.5% early White)</span>`
+        : `<span><i style="background:var(--chips)"></i>Nov Search Teacher · blinds/run</span><span><i style="background:var(--gold)"></i>BalatroMind PPO · blinds/run (14.53 on Gold)</span>`;
     }
     winBtn.addEventListener("click", () => { mode = "win"; winBtn.setAttribute("aria-pressed", "true"); blindsBtn.setAttribute("aria-pressed", "false"); draw(); });
     blindsBtn.addEventListener("click", () => { mode = "blinds"; winBtn.setAttribute("aria-pressed", "false"); blindsBtn.setAttribute("aria-pressed", "true"); draw(); });
