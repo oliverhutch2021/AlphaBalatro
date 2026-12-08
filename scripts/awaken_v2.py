@@ -1,14 +1,16 @@
-"""Full-head KL-locked Awakening v2 targeting all 5 remaining Shop/Blind policy blind spots.
+"""Full-head KL-locked Awakening v4 targeting Macro Gold Stake leaks.
 
-Preserves <0.005 full-head (kind + slot + card) Anchor KL and exact Disjoint Critic weights while
+Preserves low full-head (kind + slot + card) Anchor KL and exact Disjoint Critic weights while
 awakening exploration probability on:
-  1. S-tier Gold Stake Vouchers (Wasteful, Grabber, Telescope, Overstock, Reroll Surplus,
-     Crystal Ball, Director's Cut, Retcon)
-  2. Emergency Cash Burn (Ante 4-8 with >=$20 & boss_clear < 0.50, or Ante 1-3 with >=$15, open
-     joker slot & next_clear < 0.70 -> shift LeaveShop mass to legal spending actions)
-  3. Full-slot Atomic SwapJoker upgrades (Shop/Pack joker with fair-copy delta_ln >= +0.15)
-  4. Ante 1 $0-payout Small Blind S-tier Tag Skips (Investment, Coupon, Charm, Buffoon, Holo, Poly)
-  5. Lethal-boss RerollBoss (when Director's Cut/Retcon owned & boss_clear < 0.35)
+  1. Severely underbought Macro Vouchers (Director's Cut, Retcon, Telescope, Observatory, Reroll Glut,
+     Tarot Merchant/Tycoon, Crystal Ball, Seed Money, Wasteful, Reroll Surplus, Hone) via dedicated bucket
+  2. Emergency Cash Burn / Panic Spend (Ante 4-8 with >=$18 & boss_clear < 0.75, Ante 8 before Boss
+     with >=$10, Ante 1-3 with <=2 jokers or next_clear < 0.85 & >=$12)
+  3. Full-slot Atomic SwapJoker upgrades (Shop/Pack joker with fair-copy delta_ln >= +0.12)
+  4. Ante 1 $0-payout Small Blind EV-verified Tag Skips (Holographic 36%, Economy 38%, Investment 31%,
+     Charm 29%) AND actively de-awakening Ante 1 trap skips (Coupon 13%, Polychrome 15%, Foil 16%)
+  5. Lethal-boss RerollBoss (when Director's Cut/Retcon owned & boss_clear < 0.50)
+  6. Permanent `--no-move-card` flag to eliminate 16-step MoveCard infinite loops
 """
 from __future__ import annotations
 
@@ -29,8 +31,26 @@ import train_policy as tp
 from balatro_meta import policy_schema as SCHEMA
 from balatro_meta.env import VecEnv
 
-# TagKind::ALL indices: 4=Holographic, 5=Polychrome, 6=Investment, 10=Charm, 12=Buffoon, 16=Coupon
-A1_GOOD_TAG_IDS: frozenset[int] = frozenset({4, 5, 6, 10, 12, 16})
+# TagKind::ALL indices:
+# Proven A1 winners: 4=Holographic (36.4%), 6=Investment (31.0%), 10=Charm (29.2%), 23=Economy (37.5%)
+A1_GOOD_TAG_IDS: frozenset[int] = frozenset({4, 6, 10, 23})
+# Proven A1 Gold Stake traps: 3=Foil (16.0%), 5=Polychrome (15.4%), 16=Coupon (13.2%)
+A1_TRAP_TAG_IDS: frozenset[int] = frozenset({3, 5, 16})
+# Severely underbought high-WR macro vouchers get their own dedicated awakening bucket
+COLD_MACRO_VOUCHERS: frozenset[str] = frozenset({
+    "v_directors_cut",
+    "v_retcon",
+    "v_telescope",
+    "v_observatory",
+    "v_reroll_glut",
+    "v_tarot_merchant",
+    "v_tarot_tycoon",
+    "v_crystal_ball",
+    "v_hone",
+    "v_seed_money",
+    "v_wasteful",
+    "v_reroll_surplus",
+})
 S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_wasteful",
     "v_grabber",
@@ -112,6 +132,15 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_scary_face",
     "j_bloodstone",
     "j_rough_gem",
+    "j_steel_joker",
+    "j_trio",
+    "j_family",
+    "j_order",
+    "j_acrobat",
+    "j_card_sharp",
+    "j_blackboard",
+    "j_constellation",
+    "j_hologram",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -135,6 +164,7 @@ def _harvest_states(
     vkeys: list[str],
     seed: int,
     threads: int,
+    no_move_card: bool = False,
 ) -> dict[str, list[tuple[Any, ...]]]:
     e = tp.engine()
     gs = lay["global"][0]
@@ -157,20 +187,22 @@ def _harvest_states(
     j_off, j_slots, _ = lay["jokers"]
     c_off, c_slots, c_w = lay["consumables"]
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
-    boss_vouch_ids = {i for i, k in enumerate(vkeys) if k in ("v_directors_cut", "v_retcon")}
+    cold_vouch_ids = {i for i, k in enumerate(vkeys) if k in COLD_MACRO_VOUCHERS}
 
     n_envs = 128
     env = VecEnv(n_envs, seed=seed, stake=8, threads=threads, auto=True, skips=True, full_actions=True)
     env.discard_candidates(True)
     env.reject_seeds(tp.eval_seeds(e, tp.EVAL_BASE, 10000) + tp.eval_seeds(e, tp.EXAM_BASE, 2000))
-    guard = tp.Guard(n_envs, skips=True, shop_cap=tp.SHOP_CAP, full_actions=True, no_move_card=False)
+    guard = tp.Guard(n_envs, skips=True, shop_cap=tp.SHOP_CAP, full_actions=True, no_move_card=no_move_card)
 
     buckets: dict[str, list[tuple[Any, ...]]] = {
         "anchors": [],
         "skip": [],
+        "no_skip": [],
         "swap_shop": [],
         "swap_pack": [],
         "vouch": [],
+        "vouch_cold": [],
         "cash_burn": [],
         "reroll_boss": [],
         "pack_seal": [],
@@ -200,16 +232,20 @@ def _harvest_states(
             next_clear = float(obs[i, ls + 2])
             boss_clear = float(obs[i, ls + 4])
             if ph == 0:
-                if an == 1 and blinds[i] == 0 and legal[i, tp.SKIP_BLIND] and len(buckets["skip"]) < 400:
+                if an == 1 and blinds[i] == 0 and legal[i, tp.SKIP_BLIND]:
                     tvec = obs[i, tag0_off : tag0_off + 24]
-                    if tvec.max() > 0.5 and int(np.argmax(tvec)) in A1_GOOD_TAG_IDS:
-                        buckets["skip"].append((obs[i].copy(), legal[i].copy()))
-                if legal[i, tp.REROLL_BOSS] and boss_clear < 0.35 and len(buckets["reroll_boss"]) < 200:
+                    if tvec.max() > 0.5:
+                        tid = int(np.argmax(tvec))
+                        if tid in A1_GOOD_TAG_IDS and len(buckets["skip"]) < 400:
+                            buckets["skip"].append((obs[i].copy(), legal[i].copy()))
+                        elif tid in A1_TRAP_TAG_IDS and legal[i, tp.SELECT_BLIND] and len(buckets["no_skip"]) < 400:
+                            buckets["no_skip"].append((obs[i].copy(), legal[i].copy()))
+                if legal[i, tp.REROLL_BOSS] and boss_clear < 0.55 and len(buckets["reroll_boss"]) < 250:
                     buckets["reroll_boss"].append((obs[i].copy(), legal[i].copy()))
             elif ph == 3:
                 money = float(shop_info[i, 1])
-                if j_len[i] == j_cap[i] and legal[i, tp.BUY] and len(buckets["swap_shop"]) < 400:
-                    best_s, best_dln = -1, 0.15
+                if j_len[i] == j_cap[i] and legal[i, tp.BUY] and len(buckets["swap_shop"]) < 450:
+                    best_s, best_dln = -1, 0.12
                     for sl in range(sn):
                         srf = obs[i, ss + sl * sw : ss + (sl + 1) * sw]
                         if srf[SCHEMA.ITEM_IS_JOKER] > 0.5 and srf[SCHEMA.ITEM_JOKER_NEG] <= 0.5:
@@ -218,13 +254,16 @@ def _harvest_states(
                                 best_dln, best_s = dln, sl
                     if best_s >= 0:
                         buckets["swap_shop"].append((obs[i].copy(), legal[i].copy(), best_s))
-                if legal[i, tp.REDEEM_VOUCHER] and money >= 14.0 and len(buckets["vouch"]) < 500:
+                if legal[i, tp.REDEEM_VOUCHER] and money >= 10.0:
                     for vs in range(vn_slots):
                         vf = obs[i, vs_off + vs * vw_feat : vs_off + (vs + 1) * vw_feat]
                         if vf[0] > 0.5:
                             voh = vf[1 : 1 + len(vkeys)]
                             vid = int(np.argmax(voh)) if voh.max() > 0.5 else -1
-                            if vid in s_vouch_ids and (vid not in boss_vouch_ids or money >= 14.0):
+                            if vid in cold_vouch_ids and an >= 2 and len(buckets["vouch_cold"]) < 500:
+                                buckets["vouch_cold"].append((obs[i].copy(), legal[i].copy(), vs))
+                                break
+                            if vid in s_vouch_ids and money >= 14.0 and len(buckets["vouch"]) < 400:
                                 buckets["vouch"].append((obs[i].copy(), legal[i].copy(), vs))
                                 break
                 if j_len[i] < j_cap[i] and legal[i, tp.BUY] and len(buckets["s_joker"]) < 300:
@@ -269,18 +308,18 @@ def _harvest_states(
                             has_bull_bs = True
                         if jtok_h == vagabond_tok:
                             has_vagabond = True
-                late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.55
-                # Above interest cap ($35+ without Bull/Bootstraps) on Antes 4-7 with <85% boss clear:
+                late_burn = an >= 4 and money >= 18.0 and (boss_clear < 0.75 or next_clear < 0.85)
+                # Above interest cap ($35+ without Bull/Bootstraps) on Antes 4-7 with <90% boss clear:
                 # excess dollars earn $0 extra interest and should buy upgrades/rerolls!
-                excess_burn = an >= 4 and an <= 7 and not has_bull_bs and money >= 35.0 and boss_clear < 0.85
-                early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
-                ante8_burn = an == 8 and not has_bull_bs and money >= 10.0 and boss_clear < 0.99
+                excess_burn = an >= 4 and an <= 7 and not has_bull_bs and money >= 35.0 and boss_clear < 0.90
+                early_burn = an <= 3 and money >= 12.0 and j_len[i] < j_cap[i] and (next_clear < 0.85 or j_len[i] <= 2)
+                ante8_burn = an == 8 and not has_bull_bs and money >= 10.0 and boss_clear < 0.995
                 vagabond_burn = has_vagabond and 5.0 <= money <= 14.0
                 if (
                     legal[i, tp.LEAVE_SHOP]
                     and can_spend
                     and (late_burn or excess_burn or early_burn or ante8_burn or vagabond_burn)
-                    and len(buckets["cash_burn"]) < 600
+                    and len(buckets["cash_burn"]) < 750
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
             elif ph == 4:
@@ -388,6 +427,8 @@ def run_awaken(a: argparse.Namespace) -> None:
     e = tp.engine()
 
     model, ck = tp.load_model(torch, Path(a.src), device)
+    if bool(getattr(a, "no_move_card", False)):
+        model.set_no_move_card(True)
     ref_model = copy.deepcopy(model).eval()
     for p in ref_model.parameters():
         p.requires_grad_(False)
@@ -396,8 +437,10 @@ def run_awaken(a: argparse.Namespace) -> None:
 
     lay = tp.layout()
     vkeys = list(getattr(e, "VOUCHER_KEYS", ()))
-    print("Harvesting fresh Stake-8 training states for Awakening v2...", flush=True)
-    buckets = _harvest_states(torch, pp_ref, device, lay, vkeys, int(a.seed), int(a.threads))
+    print("Harvesting fresh Stake-8 training states for Awakening v4...", flush=True)
+    buckets = _harvest_states(
+        torch, pp_ref, device, lay, vkeys, int(a.seed), int(a.threads), no_move_card=bool(getattr(a, "no_move_card", False))
+    )
     print(
         f"Harvested ({time.time() - t0:.1f}s): "
         + ", ".join(f"{k}={len(v)}" for k, v in buckets.items()),
@@ -406,9 +449,11 @@ def run_awaken(a: argparse.Namespace) -> None:
 
     b_anch = _pack(torch, device, buckets["anchors"])
     b_skip = _pack(torch, device, buckets["skip"])
+    b_noskip = _pack(torch, device, buckets["no_skip"])
     b_sw_s = _pack(torch, device, buckets["swap_shop"], has_slot=True)
     b_sw_p = _pack(torch, device, buckets["swap_pack"], has_slot=True)
     b_vouch = _pack(torch, device, buckets["vouch"], has_slot=True)
+    b_vcold = _pack(torch, device, buckets["vouch_cold"], has_slot=True)
     b_burn = _pack(torch, device, buckets["cash_burn"])
     b_rboss = _pack(torch, device, buckets["reroll_boss"])
     b_pseal = _pack(torch, device, buckets["pack_seal"], has_slot=True)
@@ -451,12 +496,14 @@ def run_awaken(a: argparse.Namespace) -> None:
         tgt[:, k_id] += mix
         return tgt
 
-    tgt_skip = ref_mix(b_skip, tp.SKIP_BLIND, 0.20)
-    tgt_sw_s = ref_mix(b_sw_s, tp.BUY, 0.20)
-    tgt_sw_p = ref_mix(b_sw_p, tp.PACK_CHOOSE, 0.20)
+    tgt_skip = ref_mix(b_skip, tp.SKIP_BLIND, 0.25)
+    tgt_noskip = ref_mix(b_noskip, tp.SELECT_BLIND, 0.70)
+    tgt_sw_s = ref_mix(b_sw_s, tp.BUY, 0.22)
+    tgt_sw_p = ref_mix(b_sw_p, tp.PACK_CHOOSE, 0.22)
     tgt_vouch = ref_mix(b_vouch, tp.REDEEM_VOUCHER, 0.25)
-    tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.45)
-    tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
+    tgt_vcold = ref_mix(b_vcold, tp.REDEEM_VOUCHER, 0.50)
+    tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.55)
+    tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.40)
     tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
     tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
     tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.35)
@@ -490,8 +537,10 @@ def run_awaken(a: argparse.Namespace) -> None:
 
             print(
                 f"  [{tag:6s}] anchor_KL={kl_a:.5f} | P(A1_Skip)={kp(b_skip, tp.SKIP_BLIND):.3f} | "
+                f"P(A1_TrapSkip)={kp(b_noskip, tp.SKIP_BLIND):.3f} | "
                 f"P(SwapShop)={ksp(b_sw_s, tp.BUY, 'shop_row'):.3f} | "
                 f"P(SwapPack)={ksp(b_sw_p, tp.PACK_CHOOSE, 'pack'):.3f} | "
+                f"P(ColdVouch)={ksp(b_vcold, tp.REDEEM_VOUCHER, 'shop_vouchers'):.3f} | "
                 f"P(SVouch)={ksp(b_vouch, tp.REDEEM_VOUCHER, 'shop_vouchers'):.3f} | "
                 f"P(Leave@Burn)={kp(b_burn, tp.LEAVE_SHOP):.3f} | "
                 f"P(PackSeal)={ksp(b_pseal, tp.PACK_CHOOSE, 'pack'):.3f} | "
@@ -568,11 +617,13 @@ def run_awaken(a: argparse.Namespace) -> None:
         (float(a.kl_weight) * loss_kl).backward()
 
         step_term(b_skip, tgt_skip, tp.SKIP_BLIND, None, 1.0, 0.0)
-        step_term(b_sw_s, tgt_sw_s, tp.BUY, "shop_row", 0.8, 0.35)
-        step_term(b_sw_p, tgt_sw_p, tp.PACK_CHOOSE, "pack", 0.8, 0.35)
-        step_term(b_vouch, tgt_vouch, tp.REDEEM_VOUCHER, "shop_vouchers", 1.0, 0.45)
-        step_term(b_burn, tgt_burn, None, None, 1.4, 0.0)
-        step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 0.8, 0.0)
+        step_term(b_noskip, tgt_noskip, tp.SELECT_BLIND, None, 1.3, 0.0)
+        step_term(b_sw_s, tgt_sw_s, tp.BUY, "shop_row", 0.9, 0.35)
+        step_term(b_sw_p, tgt_sw_p, tp.PACK_CHOOSE, "pack", 0.9, 0.35)
+        step_term(b_vouch, tgt_vouch, tp.REDEEM_VOUCHER, "shop_vouchers", 0.9, 0.40)
+        step_term(b_vcold, tgt_vcold, tp.REDEEM_VOUCHER, "shop_vouchers", 1.8, 0.70)
+        step_term(b_burn, tgt_burn, None, None, 1.8, 0.0)
+        step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 1.2, 0.0)
         step_term(b_pseal, tgt_pseal, tp.PACK_CHOOSE, "pack", 0.9, 0.45)
         step_term(b_sjok, tgt_sjok, tp.BUY, "shop_row", 1.0, 0.45)
         step_term(b_bau, tgt_bau, tp.BUY_AND_USE, None, 0.7, 0.0)
@@ -584,6 +635,7 @@ def run_awaken(a: argparse.Namespace) -> None:
 
     report("AFTER")
     out_ck = dict(ck)
+    out_ck["cfg"] = dict(model.cfg)
     out_ck["model"] = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     dst = Path(a.dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -601,6 +653,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-5)
     ap.add_argument("--kl-weight", type=float, default=120.0)
     ap.add_argument("--seed", type=int, default=777456)
+    ap.add_argument("--no-move-card", action="store_true", help="Disable MoveCard on the awakened checkpoint.")
     run_awaken(ap.parse_args())
 
 

@@ -730,6 +730,8 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
         | Boss::Pillar
         | Boss::Psychic
         | Boss::Manacle
+        | Boss::Water
+        | Boss::AmberAcorn
         | Boss::CrimsonHeart
         | Boss::CeruleanBell
         | Boss::VerdantLeaf => {
@@ -755,6 +757,22 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
                                 b.deck.push(id);
                             }
                         }
+                    }
+                    Boss::Water => {
+                        b.discards_left = 0;
+                    }
+                    Boss::AmberAcorn if b.jokers.len() > 1 => {
+                        // Fair-copy shuffled joker order: Amber Acorn flips and shuffles all jokers at blind
+                        // start, preventing optimal left-to-right +Mult -> xMult ordering. Deterministically
+                        // reverse/rotate across deals (never touching hidden sort_id) so boss_clear reflects
+                        // realistic shuffled-order scoring before entering Ante 8 Boss.
+                        if deal_idx % 2 == 1 {
+                            b.jokers.reverse();
+                        } else {
+                            let rot = (deal_idx / 2 + 1) % b.jokers.len();
+                            b.jokers.rotate_left(rot);
+                        }
+                        b.refresh_frame_values();
                     }
                     Boss::CrimsonHeart if !b.jokers.is_empty() => {
                         // Deterministic round-robin over visible joker slots (never hidden sort_id).
@@ -2088,6 +2106,172 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 out.insert(pos, cand);
             }
             out.truncate(PLAY_CANDS);
+        }
+    }
+
+    // Gold Stake macro deck-cycling when out of discards (`discards_left == 0`, `hands_left >= 2`, non-clearing):
+    // 1. Safe Trash-Padding: pad a <5-card scoring play (e.g. Pair + 3 plain junk cards) up to 5 cards when it
+    //    preserves exact hand type, score, and all held-value / enhanced / sealed / draw cards (free 3-4 card dig!).
+    // 2. Draw-Preserving Dig-Via-Play: surface a 5-card fake-discard play keeping our best Flush/Straight/House/4oak
+    //    draw intact (without resetting Obelisk/Ride the Bus or violating Boss rules) so the policy doesn't have to
+    //    rely on the noisy 24-card Free Pick head.
+    let clearing_final = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
+    let forbid_pad_boss = matches!(
+        active_boss,
+        Some(crate::blinds::Boss::Tooth | crate::blinds::Boss::Serpent)
+    );
+    let has_half_joker = fair.jokers.iter().any(|j| j.kind == J::HalfJoker && !j.debuffed);
+    let has_reserve_parking = fair
+        .jokers
+        .iter()
+        .any(|j| j.kind == J::ReservedParking && !j.debuffed);
+    let first_hand_1card_joker = fair.hands_played_round == 0
+        && (fair.has_joker(J::DNA)
+            || (fair.has_joker(J::SixthSense) && fair.consumable_room_now()));
+    if fair.discards_left == 0
+        && fair.hands_left >= 2
+        && !clearing_final
+        && !fair.deck.is_empty()
+        && !forbid_pad_boss
+        && !out.is_empty()
+    {
+        let sm = fair.smeared();
+        let par = fair.pareidolia();
+        let mut rank_cnt = [0u8; 15];
+        let mut suit_cnt = [0u8; 4];
+        for i in 0..fair.hand.len() {
+            let c = fair.card(fair.hand[i]);
+            if !c.face_down && c.enhancement != crate::card::Enhancement::Stone {
+                rank_cnt[c.rank.id() as usize] += 1;
+                for s in crate::card::Suit::ALL {
+                    if c.counts_for_flush(s, sm) {
+                        suit_cnt[s as usize] += 1;
+                    }
+                }
+            }
+        }
+        // Part A: Strict-dominance Trash-Pad on Slot 0 when Slot 0 has < 5 cards and no Half/Square/Splash/DNA conflict.
+        if out[0].mask.count_ones() < 5
+            && !has_half_joker
+            && !has_square
+            && !has_splash
+            && !first_hand_1card_joker
+            && !out[0].score.not_allowed
+        {
+            let base = out[0].clone();
+            let mut junk: Vec<usize> = (0..fair.hand.len())
+                .filter(|&i| {
+                    if (base.mask >> i) & 1 == 1 {
+                        return false;
+                    }
+                    let c = fair.card(fair.hand[i]);
+                    if c.face_down
+                        || crate::planner::worth_holding(&fair, i)
+                        || c.seal != crate::card::Seal::None
+                        || c.enhancement != crate::card::Enhancement::None
+                        || c.edition != crate::card::Edition::None
+                        || (has_reserve_parking && c.is_face(par))
+                    {
+                        return false;
+                    }
+                    // Never break an existing pair/trips or 4-card flush draw held in hand.
+                    if rank_cnt[c.rank.id() as usize] >= 2 {
+                        return false;
+                    }
+                    let in_4_flush = crate::card::Suit::ALL
+                        .iter()
+                        .any(|&s| suit_cnt[s as usize] >= 4 && c.counts_for_flush(s, sm));
+                    if in_4_flush {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            junk.sort_by(|&a, &b| {
+                crate::value::card_value(&fair, fair.hand[a])
+                    .total_cmp(&crate::value::card_value(&fair, fair.hand[b]))
+                    .then_with(|| a.cmp(&b))
+            });
+            let mut pad_m = base.mask;
+            for ji in junk {
+                if pad_m.count_ones() >= 5 {
+                    break;
+                }
+                let trial = pad_m | (1u64 << ji);
+                let hs = best_play_score(&fair, trial);
+                if !hs.not_allowed
+                    && hs.hand == base.score.hand
+                    && hs.score >= base.score.score * 0.9999
+                    && !resets_obelisk_hs(&hs)
+                    && !resets_bus_hs(&hs)
+                {
+                    pad_m = trial;
+                }
+            }
+            if pad_m != base.mask {
+                let padded = Candidate {
+                    mask: pad_m,
+                    score: best_play_score(&fair, pad_m),
+                };
+                out.retain(|c| c.mask != padded.mask);
+                out.insert(0, padded);
+                out.truncate(PLAY_CANDS);
+            }
+        }
+        // Part B: Draw-Preserving Fake-Discard Plays (up to 2 distinct draws: e.g. Flush draw & Straight/House/Kind
+        // draw), ranked by fewest cards still needed (`need` ascending), then exact probability/outs proxy (9-out
+        // Flush > 8-out open Straight > 4-out gutshot / 4oak), then more trash cards cycled.
+        if !matches!(active_boss, Some(crate::blinds::Boss::Mouth)) {
+            let hand_view = crate::planner::seen(&fair);
+            let forced = fair.forced_card();
+            let mut dig_cands: Vec<(u32, u32, u32, Candidate)> = Vec::new();
+            for plan in crate::planner::options_for(&fair) {
+                if matches!(plan, crate::planner::Plan::Best) {
+                    continue;
+                }
+                let keep = plan.keep(&hand_view);
+                let throw = crate::planner::throw_smart(&fair, &hand_view, keep);
+                if throw.count_ones() < 3
+                    || throw.count_ones() > 5
+                    || forced.is_some_and(|f| (throw >> f) & 1 == 0)
+                    || out.iter().any(|c| c.mask == throw)
+                    || dig_cands.iter().any(|(_, _, _, c)| c.mask == throw)
+                {
+                    continue;
+                }
+                let hs = best_play_score(&fair, throw);
+                if hs.not_allowed || resets_obelisk_hs(&hs) || resets_bus_hs(&hs) {
+                    continue;
+                }
+                let need = match plan {
+                    crate::planner::Plan::Kind(_) => 4u32.saturating_sub(keep.count_ones()),
+                    _ => 5u32.saturating_sub(keep.count_ones()),
+                };
+                // Priority by natural outs: Flush (~9 outs) > House (~4-6) > Straight (~4-8) > Kind (~1-2)
+                let plan_prio: u32 = match plan {
+                    crate::planner::Plan::Flush(_) => 4,
+                    crate::planner::Plan::House(_, _) => 3,
+                    crate::planner::Plan::Straight(_) => 2,
+                    crate::planner::Plan::Kind(_) => 1,
+                    crate::planner::Plan::Best => 0,
+                };
+                dig_cands.push((
+                    need,
+                    plan_prio,
+                    throw.count_ones(),
+                    Candidate {
+                        mask: throw,
+                        score: hs,
+                    },
+                ));
+            }
+            dig_cands.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
+            let base_pos = if first_hand_1card_joker { 2 } else { 1 };
+            for (k, (_, _, _, dc)) in dig_cands.into_iter().take(2).enumerate() {
+                let insert_at = (base_pos + k).min(out.len());
+                out.insert(insert_at, dc);
+                out.truncate(PLAY_CANDS);
+            }
         }
     }
     out
@@ -4162,6 +4346,142 @@ mod tests {
         assert!(
             !pc5.is_empty() && pc5.iter().all(|c| (c.mask & 1) == 0),
             "When a safe clearing play keeps Blue Seal (bit 0), no candidate should play Blue Seal: {pc5:?}"
+        );
+    }
+
+    #[test]
+    fn round12_amber_acorn_water_boss_and_trash_pad_dig() {
+        use crate::blinds::{BlindKind, Boss};
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+        use crate::env::MoveKind;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let set_hand = |r: &mut Run, specs: &[(Rank, Suit, Seal, Enhancement)]| {
+            r.hand.truncate(specs.len());
+            for (i, &(rank, suit, seal, enh)) in specs.iter().enumerate() {
+                let c = r.card_mut(r.hand[i]);
+                c.rank = rank;
+                c.suit = suit;
+                c.original_suit = suit;
+                c.seal = seal;
+                c.enhancement = enh;
+                c.face_down = false;
+                c.debuffed = false;
+            }
+        };
+
+        // 1. Safe Trash-Padding when discards == 0 & non-clearing: pads Pair of Aces with 3 plain junk cards,
+        //    never touching Steel or Blue Seal cards!
+        let mut r1 = Run::new(crate::RunConfig::new("R12PAD"));
+        r1.ante = 4;
+        crate::env::apply(&mut r1, MoveKind::SelectBlind, 0).unwrap();
+        r1.discards_left = 0;
+        r1.hands_left = 3;
+        set_hand(
+            &mut r1,
+            &[
+                (Rank::Ace, Suit::Spades, Seal::None, Enhancement::None),   // bit 0 (Pair)
+                (Rank::Ace, Suit::Hearts, Seal::None, Enhancement::None),   // bit 1 (Pair)
+                (Rank::Queen, Suit::Clubs, Seal::Blue, Enhancement::None),  // bit 2 (Blue Seal - KEEP!)
+                (Rank::King, Suit::Diamonds, Seal::None, Enhancement::Steel), // bit 3 (Steel - KEEP!)
+                (Rank::Two, Suit::Clubs, Seal::None, Enhancement::None),    // bit 4 (junk)
+                (Rank::Four, Suit::Diamonds, Seal::None, Enhancement::None), // bit 5 (junk)
+                (Rank::Seven, Suit::Hearts, Seal::None, Enhancement::None), // bit 6 (junk)
+                (Rank::Nine, Suit::Spades, Seal::None, Enhancement::None),  // bit 7 (junk)
+            ],
+        );
+        let pc1 = play_candidates(&r1, 11);
+        assert!(!pc1.is_empty());
+        assert_eq!(pc1[0].score.hand, crate::poker::HandType::Pair);
+        assert_eq!(
+            pc1[0].mask.count_ones(),
+            5,
+            "Slot 0 should pad Pair with 3 plain junk cards when discards==0: {:b}",
+            pc1[0].mask
+        );
+        assert_eq!(
+            pc1[0].mask & ((1 << 2) | (1 << 3)),
+            0,
+            "Trash-pad must never burn Blue Seal (bit 2) or Steel (bit 3): {:b}",
+            pc1[0].mask
+        );
+
+        // 2. Half Joker & The Tooth safety: must NOT pad past 2 cards!
+        let mut r2 = r1.clone();
+        r2.jokers = vec![Joker::new(J::HalfJoker, 1)];
+        let pc2 = play_candidates(&r2, 11);
+        assert!(
+            pc2[0].mask.count_ones() <= 3,
+            "Half Joker must never be padded past 3 cards: {:b}",
+            pc2[0].mask
+        );
+        let mut r2b = r1.clone();
+        r2b.force_blind(BlindKind::Boss(Boss::Tooth));
+        let pc2b = play_candidates(&r2b, 11);
+        assert_eq!(
+            pc2b[0].mask.count_ones(),
+            2,
+            "The Tooth (-$1/card) must never trash-pad Pair: {:b}",
+            pc2b[0].mask
+        );
+
+        // 3. Draw-preserving Dig-Via-Play when discards == 0: 4 Spades + 4 non-Spades trash -> Slot 1 digs trash.
+        let mut r3 = Run::new(crate::RunConfig::new("R12DIG"));
+        r3.ante = 4;
+        crate::env::apply(&mut r3, MoveKind::SelectBlind, 0).unwrap();
+        r3.discards_left = 0;
+        r3.hands_left = 3;
+        set_hand(
+            &mut r3,
+            &[
+                (Rank::Ace, Suit::Spades, Seal::None, Enhancement::None),   // bit 0 (Spade)
+                (Rank::King, Suit::Spades, Seal::None, Enhancement::None),  // bit 1 (Spade)
+                (Rank::Nine, Suit::Spades, Seal::None, Enhancement::None),  // bit 2 (Spade)
+                (Rank::Five, Suit::Spades, Seal::None, Enhancement::None),  // bit 3 (Spade)
+                (Rank::Two, Suit::Hearts, Seal::None, Enhancement::None),   // bit 4 (trash)
+                (Rank::Three, Suit::Clubs, Seal::None, Enhancement::None),  // bit 5 (trash)
+                (Rank::Seven, Suit::Diamonds, Seal::None, Enhancement::None), // bit 6 (trash)
+                (Rank::Eight, Suit::Hearts, Seal::None, Enhancement::None), // bit 7 (trash)
+            ],
+        );
+        let pc3 = play_candidates(&r3, 13);
+        let spade_bits = 0b0000_1111u64;
+        assert!(
+            pc3.iter().any(|c| c.mask.count_ones() >= 3 && (c.mask & spade_bits) == 0),
+            "Should surface a draw-preserving fake-discard play keeping all 4 Spades: {pc3:?}"
+        );
+
+        // 4. Amber Acorn boss_deal_ln models shuffled joker order (xMult left of +Mult lowers boss margin).
+        let mut r4 = Run::new(crate::RunConfig::new("R12ACORN"));
+        let mut plus = Joker::new(J::AbstractJoker, 1);
+        plus.mult = 40.0;
+        let mut xm = Joker::new(J::Constellation, 2);
+        xm.x_mult = 4.0;
+        r4.jokers = vec![plus, xm];
+        r4.boss = Boss::Hook;
+        let cap_hook = fast_capacity(&r4, 42, 4).unwrap();
+        r4.boss = Boss::AmberAcorn;
+        let cap_acorn = fast_capacity(&r4, 42, 4).unwrap();
+        assert!(
+            cap_acorn.margin[1] < cap_hook.margin[1] - 0.05,
+            "Amber Acorn should lower boss margin vs Hook: acorn={} hook={}",
+            cap_acorn.margin[1],
+            cap_hook.margin[1]
+        );
+
+        // 5. Water boss_deal_ln sets discards_left = 0 so Banner loses its +Chips in boss preview.
+        let mut r5 = Run::new(crate::RunConfig::new("R12WATER"));
+        r5.jokers = vec![Joker::new(J::Banner, 1)];
+        r5.boss = Boss::Hook;
+        let cap_w_hook = fast_capacity(&r5, 99, 4).unwrap();
+        r5.boss = Boss::Water;
+        let cap_water = fast_capacity(&r5, 99, 4).unwrap();
+        assert!(
+            cap_water.margin[1] < cap_w_hook.margin[1] - 0.05,
+            "The Water should lower Banner boss margin vs Hook: water={} hook={}",
+            cap_water.margin[1],
+            cap_w_hook.margin[1]
         );
     }
 }
