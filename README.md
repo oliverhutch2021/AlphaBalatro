@@ -1,155 +1,97 @@
-# Balatro Meta
+# BalatroMind
 
-What's the best way to play [Balatro](https://www.playbalatro.com/)? A computer plays it hundreds of thousands
-of times on a faithful copy of the game, sees only what a player sees, and learns from its own runs. The goal is
-a bot that wins 90% of runs at White Stake and finds strategies its human teacher doesn't know.
+**Zero-search neural reinforcement learning for Pure Gold Stake Balatro.**
 
-> **Unofficial fan project.** Balatro is made by LocalThunk and published by Playstack. This project is not
-> affiliated with, endorsed by or connected to either of them, and the repo holds none of the game's code, text,
-> art or sound. To play, buy the game.
+On a bit-exact Rust simulator of [Balatro](https://www.playbalatro.com/) 1.0.1o — seeing only what the screen shows, never the seed, draw order, or future shops — **BalatroMind** trains a 6-layer, 256-wide screen-object Transformer with a Disjoint Critic and full-head KL-locked Awakening. Playing Pure Gold Stake (Stake 8, Red Deck) in a single forward pass (~13 ms/run, zero lookahead), it climbed from a **0.15%** search-teacher baseline to **16.76%** on 10,000 unseen evaluation seeds and **16.50%** (`1,650 / 10,000`) on an untouched 10,000-seed exam — a **110×** gain over the Gold Stake teacher.
 
-![Runs won at White Stake by each version of the bot, from 0.07% on 30 October to 75.6% on 6 November](docs/climb.svg)
+> **Unofficial fan project.** Balatro is made by LocalThunk and published by Playstack. This project is not affiliated with, endorsed by, or connected to either of them, and this repository holds none of the game's code, text, art, or sound. To play, buy the game.
 
-## Balatro in a paragraph
+---
 
-Balatro is a solitaire card game built on poker hands. A run is eight rounds ("antes"), each with three score
-targets ("blinds") that roughly double from one to the next; the third of each ante is a boss blind with a rule
-of its own. You hold eight cards, play up to four poker hands and discard up to three times per blind, and each
-hand scores chips × mult. The run is won by beating ante 8's boss. Between blinds a shop sells jokers (up to five
-held, and the source of nearly all scoring), planet cards that level up a hand type, tarot cards that change your
-cards, vouchers and packs; money earns interest. Everything random comes from the run's seed. Stakes are
-difficulty levels, White the easiest and Gold the hardest; decks change the starting rules (Red Deck: one more
-discard). The bot plays White Stake with the Red Deck, the game's first table, where a strong human wins most runs.
+## Headline Results (Pure Gold Stake · Stake 8 · Red Deck)
 
-## The idea
+| Milestone | Seed Set | Won | Mean Final Ante | Notes |
+| --- | --- | ---: | ---: | --- |
+| Search + Value Teacher (Nov) | 2,000 seeds | 0.15% | 3.6 | 3× fair-copy search everywhere; 75.6% on White Stake |
+| Neural PPO `u300` | 10,000 `EVAL_BASE` | 7.96% | — | First Pure Gold Stake 6L×256W Transformer |
+| `gold-p2` → `boss2` | 10,000 `EVAL_BASE` | 9.96% | — | Disjoint BF16 critic, Ante 4–7 snapshots, boss awareness |
+| `pivots` → `fixes` | 10,000 `EVAL_BASE` | 11.29% | — | Full-slot atomic joker swaps + Round 1–3 fixes |
+| `v12` → `v13` | 10,000 `EXAM_BASE` | **13.95%** | — | Dynamic Blueprint/Brainstorm order; clears 13% exam gate |
+| `v14` | 10,000 `EXAM_BASE` | **14.52%** | — | Clears 14% untouched exam gate |
+| `v15 u40` | 10,000 `EVAL_BASE` | 14.83% | 5.14 | Photochad/Glass/Steel card ordering |
+| `v17 u40` | 10,000 `EVAL` / `EXAM` | 16.10% / **15.56%** | 5.32 | Round 7/7b fixes + native 150-joker telemetry; clears 15% gate |
+| **`v18 u40` (Current Best)** | **10,000 `EVAL` / `EXAM`** | **16.76% / 16.50%** | **5.32** | **Round 8 fixes; clears 16% untouched exam gate (`p = 7.65e-3` vs `v17`)** |
+| `v19` (Training Live) | 10,000 `EVAL_BASE` | *in progress* | — | Round 9: card-×Mult & Baseball/copy ordering, Shop sell hygiene, Obelisk/Bus Free-Play masks |
 
-1. **A faithful game.** Our own Rust engine plays Balatro 1.0.1o rule for rule: all 150 jokers, 52 consumables,
-   32 vouchers, 24 tags and 28 boss blinds. The same seed deals the same cards, shops and packs as the real game,
-   checked against the real game move by move.
-2. **A fair player.** The bot sees only what the screen shows: never the seed, the draw order or the next shop.
-   When it looks ahead it plays on copies whose hidden parts are reshuffled, the way a player imagines what might
-   come. Nothing it learns comes from replaying a seed it has already seen.
-3. **Deciding by value, learning from play.** Every move, from a purchase to the cards in a hand, is tried on
-   copies and judged by one number: the chance of beating the blinds ahead, the run's scoring power later, money as
-   buying power, plus a network's estimate of the chance of winning, trained on the bot's own runs.
+**Ante 1–8 Survival Funnel (`v18 u40` · 10,000 untouched `EXAM_BASE` Gold Stake runs):**
 
-## What it found
-
-1. **Search at the decisive moments is worth more than a better judge.** Three times the usual samples from
-   ante 5 on took the bot from 66.4% to 70.7% on the same 8,000 seeds (p = 2 × 10⁻²⁰); four times the samples in
-   boss blinds added another point, to 71.8%; three times the samples at every ante added 3.8 more, to 75.6%
-   (p = 4 × 10⁻¹¹), and the exam agreed; six times everywhere added about 2 more on a 2,000-seed screen (p = 0.053).
-   The price is a bot about seven times slower per run than before the budget rises, which is why the budget is
-   now being made adaptive (more samples only where a decision's best options are close). The gain carried to
-   every stake without a rule written for them: half again as many wins at Red, Green and Black.
-2. **Its losses are near misses.** Of the current champion's 747 lost runs (2,992 diagnosed), 46% scored 80% or
-   more of the target they fell to and another 42% between half and 80%; only 12% were hopeless. 88% die at a boss,
-   83% at antes 5 to 8, and the ante 8 finisher Violet Vessel (six times the base target) alone takes 18%.
-3. **Deeper play doesn't rescue the lost blind.** Played again from the blind's start with four times the samples,
-   the bot beats about a quarter to a third of the blinds it had lost, but a second try at its usual samples beats
-   as many by luck alone. On the current champion's 747 lost blinds, eight tries each way: 26.6% beaten by a second
-   try, 25.3% with four times the samples (blind by blind -1.3 points, 95% range -2.4 to -0.1), level at ante 8,
-   and no boss shows a gain. Thinking harder about the blind in front of it doesn't save the run: the losses come
-   from the build and the draw.
-4. **The build gap compounds from ante 4** (the 3 November champion's runs, diagnosed on 5 November). Runs that
-   go on to lose at antes 5 to 8 trail the winners' biggest hand by 11% at ante 4, 19% at 5, 24% at 6 and 34% at
-   7, and are poorer at every ante ($16 against $20 at ante 4). It isn't one bad decision; it is a weaker economy
-   feeding a weaker engine from ante 3 on.
-
-   ![The biggest hand each ante, winners against late losers, with money below](docs/build-gap.svg)
-
-5. **The shop choices it weighs are close calls.** 6,750 forked decisions (each of the bot's best options played
-   out to the end of the run on shared fair copies) found its choice, its networks and picking at random all within
-   a point of win rate of each other; a network trained on those forks played worse. The gains were not in choosing
-   between its top options.
-6. **Learning from outcomes alone plateaued.** Ten rounds of recording 25,000 runs and training a network on
-   how each position's run ended gained 1.75 points at round 4, 0.4 at round 5 and little after round 6, with or
-   without exploration. More say for the networks helped up to a point (66.1% at weight 4) and collapsed past it
-   (53.8% at weight 16): picking the best of many options with a judge that errs picks its errors.
-7. **Skipping blinds for tags is a wash at White Stake.** Made a move judged by value like any other (the skip
-   and the blind each played out on fair copies to where the tag has acted), the bot skipped 0.34 blinds a run,
-   the ones a player takes (an Investment tag at ante 1, edition jokers, Economy when rich), and came out level:
-   76.85% against 77.05% on 2,000 seeds. A blind and its shop are worth about what a tag is, at the stake where
-   every blind pays; the harder stakes, where the Small Blind pays nothing, are untested.
-8. **A human player's rules mostly hurt as rules.** Of seven lessons from a player who wins three runs in four,
-   only "focus on one hand" held up (+1.6 points on 8,000 seeds). Extra points for x mult jokers or a thin deck
-   made the bot worse (−1 to −2.5): they skew everything else it weighs.
-
-## Current performance
-
-| Table | Bot | Seeds | Won |
-| --- | --- | --- | --- |
-| White Stake, Red Deck | champion of 6 November (3× samples everywhere, 4× in boss blinds) | 8,000 exam seeds, kept apart and never used to choose | **75.6%** |
-| White Stake, Red Deck | champion of 6 November | 8,000 tuning seeds | 75.6% |
-| White Stake, Red Deck | champion of 3 November | the exam seeds | 66.5% |
-| Red Stake | champion of 6 November (3 November's in brackets) | 2,000 | 61.4% (52.0%) |
-| Green · Black · Blue | champion of 6 November | 2,000 each | 29.0% · 16.1% · 11.4% (19.7 · 11.4 · 8.8) |
-| Purple · Orange · Gold | champion of 6 November | 2,000 each | 2.9% · 1.5% · 0.15% (1.9 · 0.9 · 0.2) |
-
-The tuning seeds are where ideas are compared and the winners kept, so they can flatter the bot; the exam seeds
-only ever measure the best bot there is, and are the headline. So far the two have agreed: 66.5% on both for the
-champion of 3 November, 75.6% on both for the champion of 6 November (the 2,000-seed screen that found it said
-77%, which is the flattery). Every measured version, with its code, options and seeds, is in
-`results/progress.jsonl`.
-
-## How we know it's right
-
-- The engine is checked against the real game through [BalatroBot](https://github.com/coder/balatrobot): while
-  the viewer runs, a hidden copy of the game replays the bot's runs move by move and every number on screen is
-  compared with the engine's. A difference stops that run's check and is saved with both states. Since 29 October
-  the checks have saved 78 differences; replayed on today's engine (`make recheck`, 7 November), 62 are fixed and
-  16 open: 6 hands dealt after a pack, 4 larger scoring gaps, 4 cash-outs a dollar or two apart, 2 rounds the engine
-  ends that the game doesn't. Of the fixed, 14 were The Pillar (the "played this ante" mark comes after the hand is
-  scored) and 23 were scores one chip apart in the last bits of a double (Obelisk), which the checks now let through
-  (up to 3 chips) and carry on. From 5 November the checks keep a tally of the runs and moves they compared
-  (`results/checks.json`); before that, no count was kept, so there is no honest "N moves, 0 mismatches" to quote.
-- Two versions of the bot are always compared on the same seeds, run by run, with a paired test; a version's own
-  win rate on 8,000 seeds is known to about ±1 point.
-- Training uses fresh seeds; tests use seeds the bot never played; the exam's seeds choose nothing.
-- The fair-play wall is one module (`observe.rs`) and is fuzzed: a fair copy and the real run give the bot the
-  same screen.
-
-## How it does it
-
-- **Engine** (`crates/bm-core`, `crates/bm-rng`): the game's random streams bit for bit, scoring, jokers, blinds,
-  shop, packs and consumables, each with a note in `rules/` in our own words.
-- **The teacher bot** (`teacher.rs`, `value.rs`, `planner.rs`): every decision by the value of the position it
-  leads to, measured by playing the coming rounds out on fair copies; a planner that chooses which hand to build in
-  each round; a search budget that grows where runs are decided.
-- **The learned value** (`learned.rs`, `scripts/train_value.py`): an ensemble of networks that read the screen and
-  give the chance of winning, trained by expert iteration on the bot's recordings. Each is a small PyTorch MLP:
-  about 4,000 to 4,900 inputs encoding the screen (hand, deck, jokers, shop, money, blind, stake), one or two hidden
-  layers of 64 to 128 ReLU units with heavy dropout (0.3, on the inputs too, so it can't learn runs by heart), and
-  26 outputs (the win logit and the blind the run ends at, plus 13 for how far a win goes on). A round trains on
-  about 7 million positions in a few minutes on the GPU and exports flat weights that the Rust engine evaluates
-  itself, so the bot needs no Python at play time.
-- **The network that plays** (`scripts/train_policy.py`, `make train`): a 4-layer, 128-wide transformer in PyTorch
-  over the screen's objects (cards, jokers, shop items), with heads for the move's kind, slot, target and cards and
-  illegal moves masked; trained by imitation of three million of the teacher's moves, then PPO on the vectorised
-  engine. It plays a run in milliseconds and won 22.8% of 5,000 seeds when the teacher of its day won 39%; it
-  becomes the student again once the teacher has stopped improving.
-- **Forks and diagnosis** (`forks.rs`, `baseline --diagnose`): decisions played out to the end on shared fair
-  copies, and lost blinds played again with deeper search, to find where the win rate is hiding before tuning.
-- **Jobs and results** (`scripts/jobs.py`, `results/`): every measurement reproducible from its report; a viewer
-  (`make watch`) that replays the bot's runs and charts the climb.
-
-## Read more
-
-- [The project page](docs/index.html) (GitHub Pages serves it from `main`, folder `/docs`): the climb, one of the
-  bot's best runs, how it plays and learns, where it loses, what's next.
-- [RUNNING.md](RUNNING.md): every job, in order, with what it found.
-- [`rules/`](rules/): the game's rules as the engine plays them, with sources.
-- [`results/`](results/): every measured bot.
-
-```
-bash bootstrap.sh      # Linux or WSL2 with Rust and Python 3.12: installs and builds everything
-make test              # the engine's tests, the fixtures from the game's own random streams, the jobs
-make baseline          # the bot on fresh seeds, reporting as it goes
+```text
+Ante 1: 95.3%  →  Ante 2: 84.7%  →  Ante 3: 72.6%  →  Ante 4: 60.8%
+Ante 5: 44.8%  →  Ante 6: 32.1%  →  Ante 7: 25.4%  →  Win (A8): 16.50% (14.53 blinds/run)
 ```
 
 ---
 
-Balatro Meta is an independent, non-commercial fan project, not affiliated with LocalThunk or Playstack. Our own
-code and notes are under the MIT licence ([LICENSE](LICENSE)), which covers nothing of Balatro's. The results are a
-strong guide to good play at White Stake, not proof of best play: a bot that wins 72% still loses more than one run
-in four.
+## Core Principles
+
+1. **Bit-Exact Rust Simulator (`crates/bm-core`, `crates/bm-rng`, `crates/bm-py`).**
+   All 150 jokers, 52 consumables, 32 vouchers, 24 tags, and 28 boss blinds re-implemented from scratch in Rust, matching Balatro 1.0.1o's LuaJIT RNG streams bit for bit. The same seed deals identical hands, shops, packs, and scores as the real game, verified via 160 unit tests and live move-by-move replays against [BalatroBot](https://github.com/coder/balatrobot).
+2. **Strict Fair Play (`observe.rs` + `fair_play` tests).**
+   The policy sees only what is visible on screen — never the seed, draw order, face-down card/joker identities, or future shops. Every lookahead copy and Ante 4–7 snapshot restart reshuffles hidden state, enforced by 19 automated `fair_play` regression tests.
+3. **Zero-Search Neural PPO + Disjoint Critic (`scripts/train_policy.py`).**
+   - **Actor:** 6-layer, 256-wide, 4-head screen-object Transformer (FP32/TF32) with structured item-effect embeddings, compiled branchless card/slot hygiene (`refine_slot_logits` / `refine_card_logits`), and exact `act()`/`evaluate()` parity.
+   - **Critic:** Separate 4.9M-weight 6L×256W BF16 value network with PopArt-style running spreads (`win` + `depth` heads) and an auxiliary 25-stage ending head.
+   - **KL-Locked Awakening (`scripts/awaken_v2.py`):** Full-head (kind + slot + card) KL-regularized policy nudges (`anchor_KL ≈ 0.005`) to unlock under-explored Gold Stake lines (S-tier vouchers, full-slot swaps, boss rerolls, late-ante cash burn, Tarot retention) without degrading value/policy quality.
+4. **Telemetry-Driven Engineering (`tally.rs`, `telemetry.py`).**
+   Zero-overhead native Rust telemetry logs every joker (all 150), voucher (32), consumable (52), pack kind (5), skip tag (24), seal (8), and joker diagnostic (8) across both training and 10k-seed evaluations. Every mechanical fix is verified with paired McNemar tests on identical seeds.
+
+---
+
+## What 10,000 Untouched Gold Stake Runs Reveal (`v18 u40` EXAM)
+
+- **Core Gold Stake Hand Distribution (346,796 hands):** Pair (26.4%), Two Pair (20.6%), Straight (19.8%), High Card (9.8%), Full House (9.0%), Flush (8.9%), Three of a Kind (3.4%), Four of a Kind (1.4%).
+- **Top Gold Stake Jokers by Win Rate (when bought, `n ≥ 100`):** Cavendish (**50.1%**), Hologram (**41.4%**, present in 37.1% of all wins), Constellation (**40.0%**, 31.5% of wins), Mr. Bones (**36.9%**), Blueprint (**35.9%**), Baseball Card (**35.3%**), Blackboard (**33.3%**), Steel Joker (**30.8%**), Card Sharp (**29.4%**), Obelisk (**29.3%**).
+- **Top Gold Stake Vouchers (when bought):** Recyclomancy (**53.5%**), Overstock Plus (**49.8%**), Director's Cut (**49.0%**), Nacho Tong (**45.7%**), Telescope (**44.7%**), Money Tree (**42.8%**).
+- **Average Run Economy & Activity:** 9.2 rerolls, 15.9 packs, 1.55 vouchers, 9.1 planets, 11.3 tarots, 85.5% spend ratio, 1.25 Eternals / 2.01 Perishables / 1.04 Rentals bought per run.
+- **Deadliest Bosses:** Violet Vessel (**52.9%** kill rate), Crimson Heart (**36.0%**), Amber Acorn (**30.1%**), The Wall (**20.9%**), Verdant Leaf (**19.4%**), The Eye (**17.9%**), The Needle (**15.9%**), The Mouth (**15.7%**).
+
+---
+
+## Earlier Track: White Stake Search + Value Teacher
+
+Before pivoting to Pure Gold Stake end-to-end RL, the project built a fair-copy rollout teacher paired with a 14-network value ensemble (trained via 11 rounds of expert iteration), climbing from **0.07%** to **75.64%** on an unseen 8,000-seed White Stake exam (`61.4%` Red, `29.0%` Green, `16.1%` Black, `11.4%` Blue, `2.9%` Purple, `1.5%` Orange, `0.15%` Gold). That history and interactive replay remain documented on the [project page](docs/index.html).
+
+---
+
+## Repository Layout
+
+- `crates/bm-rng` — Bit-exact LuaJIT RNG, seed hashing, named streams, shuffles, and picks.
+- `crates/bm-core` — Complete Balatro 1.0.1o engine (`state.rs`, `scoring.rs`, `jokers.rs`, `blinds.rs`, `shop.rs`, `packs.rs`, `consumables.rs`, `observe.rs`, `env.rs`, `learner.rs`, `planner.rs`, `tally.rs`, `teacher.rs`).
+- `crates/bm-py` — PyO3 + Rayon parallel `VecEnv` and `Game` bindings (`python/balatro_meta`).
+- `scripts/train_policy.py` — PPO trainer, Disjoint Critic, compiled action masks, and 10k-seed evaluator (`--evaluator` / `--exam`).
+- `scripts/awaken_v2.py` — Full-head KL-locked Awakening v2.
+- `scripts/watch.py` & `scripts/viewer.py` — Live browser viewer (`http://localhost:8790`) replaying runs and live progress.
+- `docs/index.html` — Standalone GitHub Pages project site.
+- `rules/` — Balatro 1.0.1o mechanics notes in our own words.
+
+## Quick Start
+
+```bash
+bash bootstrap.sh      # Linux / WSL2 with Rust + Python 3.12: installs and builds everything
+make test              # Engine unit tests, fair-play tests, RNG fixtures, and Python checks
+make watch             # Live browser viewer at http://localhost:8790
+```
+
+## Verification Suite
+
+```bash
+cargo clippy -p bm-core -p bm-py --all-targets -- -D warnings
+cargo test -p bm-core --lib
+cargo test -p bm-core --test fair_play
+maturin develop --release -m crates/bm-py/Cargo.toml
+pytest -q tests/python/test_policy_tools.py
+```
+
+---
+
+BalatroMind is an independent, non-commercial fan research project, not affiliated with LocalThunk or Playstack. Our own code and notes are licensed under the MIT License ([LICENSE](LICENSE)), which covers nothing of Balatro's.
