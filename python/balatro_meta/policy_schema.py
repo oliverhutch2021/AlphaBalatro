@@ -40,8 +40,10 @@ CARD_SUIT_START: int = 14  # Spades=0, Hearts=1, Clubs=2, Diamonds=3
 CARD_ENH_START: int = 18  # None=0, Bonus=1, Mult=2, Wild=3, Glass=4, Steel=5, Stone=6, Gold=7, Lucky=8
 CARD_NO_EDITION: int = 27
 CARD_NO_SEAL: int = 32
+CARD_BLUE_SEAL: int = 35
 CARD_FORCED: int = 39
 CAND_PRESENT: int = 0
+CAND_CLEARS: int = 15
 CAND_NOT_ALLOWED: int = 21
 CAND_IS_FREE: int = 23
 

@@ -198,7 +198,12 @@ header .spacer { flex: 1; }
 .ladtbl th:first-child, .ladtbl td:first-child { text-align: left; color: var(--ink); font-weight: 600; }
 .ladtbl td.up { color: var(--good); font-weight: 700; }
 .ladtbl td.dn { color: var(--mult); }
+.ladtbl td.mut { color: var(--muted); }
+.ladtbl td.live { color: #d5beff; font-weight: 700; }
 .ladtbl tr.hi td:first-child { color: var(--money); }
+.ladtbl tr.sum td { border-top: 1px solid rgba(255,255,255,.16); border-bottom: none; font-weight: 700; padding-top: 6px; }
+.ladtbl th small { display: block; font-size: 9.5px; font-weight: 400; color: var(--muted); opacity: .85; }
+.ladnote { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; }
 .kcard .kd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .kcard .kd.up { color: var(--good); font-weight: 600; }
 .kcard .kd.dn { color: #ff7e75; font-weight: 600; }
@@ -1642,38 +1647,129 @@ function renderTraining() {
     h += `<div class="chartcard"><div class="chartcard-h"><b>Build &amp; economy profile</b><small>${pTag}</small></div><div class="kv">${pKv}</div></div>`;
   }
 
-  // 5b. Stake 1 -> 8 Ladder Comparison (exact apples-to-apples per-stake win rates)
+  // 5b. Stake 1 -> 8 Ladder & Mix Spread (apples-to-apples per-stake win rates + live mix spread)
   const ladders = (S.ppo && S.ppo.ladders) || [];
-  if (ladders.length) {
-    const showLads = ladders.slice(-3);
+  const liveByStake = (l && l.stake_win_rate && typeof l.stake_win_rate === 'object') ? l.stake_win_rate : null;
+  if (ladders.length || meta.is_mixed) {
+    const showLads = ladders.slice(meta.is_mixed ? -2 : -3);
     const teachMap = { 1: 0.7705, 2: 0.6135, 3: 0.329, 4: 0.161, 5: 0.1135, 6: 0.0285, 7: 0.015, 8: 0.0067 };
     const stNames = { 1: '1 White', 2: '2 Red', 3: '3 Green', 4: '4 Black', 5: '5 Blue', 6: '6 Purple', 7: '7 Orange', 8: '8 Gold' };
     const maps = showLads.map(ld => Object.fromEntries((ld.rows || []).map(r => [r.stake, r])));
-    const hasDiff = showLads.length >= 2;
+    const mixCounts = {};
+    const mixTotal = (meta.train_stakes || []).length || 1;
+    for (const s of (meta.train_stakes || [])) mixCounts[s] = (mixCounts[s] || 0) + 1;
+    const mixW = st => (mixCounts[st] || 0) / mixTotal;
+    const fmtSeeds = n => !n ? '' : (n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : String(n));
+    const latestEvalWr = evals.length ? evals[evals.length - 1].win_rate : null;
+    const hasLivePerStake = Boolean(liveByStake && Object.keys(liveByStake).length);
+    const hasDiff = hasLivePerStake ? showLads.length >= 1 : showLads.length >= 2;
     let rowsHtml = '';
     for (let st = 1; st <= 8; st++) {
       const cells = maps.map(mp => {
         const r = mp[st];
-        return `<td>${r && r.win_rate != null ? pct(r.win_rate, r.win_rate < 0.1 ? 1 : 1) : '—'}</td>`;
+        return `<td>${r && r.win_rate != null ? pct(r.win_rate, 1) : '—'}</td>`;
       }).join('');
+      let mixCell = '';
+      let liveCell = '';
+      let liveWr = null;
+      if (meta.is_mixed) {
+        const w = mixW(st);
+        mixCell = `<td class="mut">${w > 0 ? `${Math.round(w * 100)}%` : '—'}</td>`;
+        if (hasLivePerStake && liveByStake[String(st)] && liveByStake[String(st)].win_rate != null) {
+          const entry = liveByStake[String(st)];
+          liveWr = entry.win_rate;
+          liveCell = `<td class="live" title="${entry.runs || 0} recent / ${entry.total_runs || 0} total runs">${pct(liveWr, 1)}</td>`;
+        } else if (st === meta.eval_stake && latestEvalWr != null) {
+          liveCell = `<td class="live" title="Latest unseen eval on ${stNames[st]}">${pct(latestEvalWr, 1)}*</td>`;
+        } else {
+          liveCell = `<td class="mut">—</td>`;
+        }
+      }
       let dCell = '';
       if (hasDiff) {
-        const a = maps[0][st], b = maps[maps.length - 1][st];
-        if (a && b && a.win_rate != null && b.win_rate != null) {
-          const d = (b.win_rate - a.win_rate) * 100;
+        const refMap = hasLivePerStake ? maps[maps.length - 1] : maps[0];
+        const a = refMap && refMap[st] ? refMap[st].win_rate : null;
+        const b = hasLivePerStake ? liveWr : (maps[maps.length - 1][st] ? maps[maps.length - 1][st].win_rate : null);
+        if (a != null && b != null) {
+          const d = (b - a) * 100;
           const cls = d >= 0.5 ? 'up' : (d <= -0.5 ? 'dn' : '');
           dCell = `<td class="${cls}">${d >= 0 ? '+' : ''}${d.toFixed(1)}</td>`;
         } else {
           dCell = `<td>—</td>`;
         }
       }
-      rowsHtml += `<tr class="${st === meta.eval_stake ? 'hi' : ''}"><td>${stNames[st]}</td><td>${pct(teachMap[st], 1)}</td>${cells}${dCell}</tr>`;
+      const teachCell = meta.is_mixed ? '' : `<td>${pct(teachMap[st], 1)}</td>`;
+      rowsHtml += `<tr class="${st === meta.eval_stake ? 'hi' : ''}"><td>${stNames[st]}</td>${mixCell}${teachCell}${cells}${liveCell}${dCell}</tr>`;
     }
-    h += `<div class="chartcard"><div class="chartcard-h"><b>Stake 1–8 ladder (500 unseen seeds each)</b><small>apples-to-apples</small></div>` +
-      `<table class="ladtbl"><thead><tr><th>Stake</th><th>Teacher</th>` +
-      showLads.map(ld => `<th>${esc(ld.label)}</th>`).join('') +
+
+    // Summary row 1: Unweighted 1-8 spread average
+    const avgOf = fn => {
+      let sum = 0, cnt = 0;
+      for (let st = 1; st <= 8; st++) { const v = fn(st); if (v != null) { sum += v; cnt++; } }
+      return cnt === 8 ? sum / 8 : null;
+    };
+    const mixOf = fn => {
+      let sum = 0, wsum = 0;
+      for (let st = 1; st <= 8; st++) {
+        const w = mixW(st);
+        if (w <= 0) continue;
+        const v = fn(st);
+        if (v == null) return null;
+        sum += w * v;
+        wsum += w;
+      }
+      return wsum > 0 ? sum / wsum : null;
+    };
+    const ladAvgCells = maps.map(mp => {
+      const v = avgOf(st => mp[st] ? mp[st].win_rate : null);
+      return `<td>${v != null ? pct(v, 1) : '—'}</td>`;
+    }).join('');
+    const teachAvg = avgOf(st => teachMap[st]);
+    const liveAvg = hasLivePerStake ? avgOf(st => liveByStake[String(st)] ? liveByStake[String(st)].win_rate : null) : null;
+    const diffSummary = (fnA, fnB) => {
+      if (!hasDiff) return '';
+      const a = fnA(), b = fnB();
+      if (a == null || b == null) return '<td>—</td>';
+      const d = (b - a) * 100;
+      return `<td class="${d >= 0.5 ? 'up' : (d <= -0.5 ? 'dn' : '')}">${d >= 0 ? '+' : ''}${d.toFixed(1)}</td>`;
+    };
+    const avgDiff = diffSummary(
+      () => avgOf(st => (hasLivePerStake ? maps[maps.length - 1] : maps[0])[st]?.win_rate ?? null),
+      () => hasLivePerStake ? liveAvg : avgOf(st => maps[maps.length - 1][st]?.win_rate ?? null)
+    );
+    rowsHtml += `<tr class="sum"><td>Avg 1–8</td>` +
+      (meta.is_mixed ? `<td class="mut">100%</td>` : `<td>${pct(teachAvg, 1)}</td>`) +
+      ladAvgCells +
+      (meta.is_mixed ? `<td class="live">${liveAvg != null ? pct(liveAvg, 1) : '—'}</td>` : '') +
+      avgDiff + `</tr>`;
+
+    // Summary row 2 (mixed-stake runs): Mix-weighted win rate under this run's exact curriculum
+    if (meta.is_mixed) {
+      const ladMixCells = maps.map(mp => {
+        const v = mixOf(st => mp[st] ? mp[st].win_rate : null);
+        return `<td>${v != null ? pct(v, 1) : '—'}</td>`;
+      }).join('');
+      const liveMix = l.recent_win_rate != null ? l.recent_win_rate : null;
+      const mixDiff = diffSummary(
+        () => mixOf(st => maps[maps.length - 1][st]?.win_rate ?? null),
+        () => liveMix
+      );
+      rowsHtml += `<tr class="sum"><td>Mix WR</td><td class="mut">mix</td>${ladMixCells}` +
+        `<td class="live" title="Active run rolling blended win rate across its stake mix">${liveMix != null ? pct(liveMix, 1) : '—'}</td>` +
+        (hasDiff ? mixDiff : '') + `</tr>`;
+    }
+
+    const headSub = meta.is_mixed ? 'spread & mix win rates' : 'unseen seeds per stake';
+    const noteHtml = (meta.is_mixed && !hasLivePerStake)
+      ? `<div class="ladnote">*Unseen ${stNames[meta.eval_stake]} eval · Mix WR = live blended (${l.recent_win_rate != null ? pct(l.recent_win_rate, 1) : '—'}). Per-stake live WR logs on next run/resume.</div>`
+      : '';
+    h += `<div class="chartcard"><div class="chartcard-h"><b>Stake 1–8 ladder</b><small>${headSub}</small></div>` +
+      `<table class="ladtbl"><thead><tr><th>Stake</th>` +
+      (meta.is_mixed ? `<th>Mix</th>` : `<th>Teacher</th>`) +
+      showLads.map(ld => `<th>${esc(ld.label)}${ld.runs ? `<small>${fmtSeeds(ld.runs)}/st</small>` : ''}</th>`).join('') +
+      (meta.is_mixed ? `<th>Live<small>${hasLivePerStake ? 'recent' : 'mix'}</small></th>` : '') +
       (hasDiff ? `<th>Δ pp</th>` : '') +
-      `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+      `</tr></thead><tbody>${rowsHtml}</tbody></table>${noteHtml}</div>`;
   }
 
   // 6. Collapsible Diagnostics & Live Log (superfluous RL internals hidden unless opened)

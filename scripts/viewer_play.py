@@ -257,6 +257,7 @@ def _extract_latest(rows: list[dict]) -> dict | None:
         "value": row.get("value"),
         "explained_win": row.get("explained_win"),
         "explained_depth": row.get("explained_depth"),
+        "stake_win_rate": row.get("stake_win_rate"),
     }
 
 
@@ -514,14 +515,14 @@ class PolicyRuns:
         return parsed
 
     def _load_ladders(self) -> list[dict]:
-        """Load saved Stake 1..8 ladder evaluations from results/policy/*-stakes-*.json."""
+        """Load saved Stake 1..8 ladder evaluations from results/policy/*-stakes-*.json and ladder-*-stake*.json."""
         if not DEFAULT_RESULTS_DIR.is_dir():
             return []
         ladders: list[tuple[float, dict]] = []
         try:
             files = sorted(DEFAULT_RESULTS_DIR.glob("*-stakes-*.json"))
         except OSError:
-            return []
+            files = []
         for p in files:
             try:
                 st = p.stat()
@@ -549,9 +550,58 @@ class PolicyRuns:
                         "mean_ante": _opt_float(item.get("mean_ante")),
                         "runs": int(item.get("runs") or 0),
                     })
-                parsed = {"id": p.stem, "label": p.stem.replace("-stakes-", " u"), "rows": rows}
+                runs_n = max((r["runs"] for r in rows), default=0)
+                parsed = {"id": p.stem, "label": p.stem.replace("-stakes-", " u"), "runs": runs_n, "rows": rows}
                 self._file_cache[p] = (sig[0], sig[1], parsed)
             ladders.append((st.st_mtime, parsed))
+
+        # Also group per-stake ladder files: results/policy/ladder-<name>-stake<1..8>.json
+        try:
+            per_stake = sorted(DEFAULT_RESULTS_DIR.glob("ladder-*-stake[1-8].json"))
+        except OSError:
+            per_stake = []
+        groups: dict[str, list[tuple[int, Path, float]]] = {}
+        for p in per_stake:
+            m = re.fullmatch(r"ladder-(.+)-stake([1-8])", p.stem)
+            if not m:
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            groups.setdefault(m.group(1), []).append((int(m.group(2)), p, st.st_mtime))
+        for gid, items in groups.items():
+            items.sort(key=lambda x: x[0])
+            rows = []
+            max_mtime = 0.0
+            for stake_num, p, mtime in items:
+                max_mtime = max(max_mtime, mtime)
+                try:
+                    st = p.stat()
+                    sig = (st.st_mtime_ns, st.st_size)
+                    hit = self._file_cache.get(p)
+                    if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+                        row = hit[2]
+                    else:
+                        raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                        if not isinstance(raw, dict) or "win_rate" not in raw:
+                            continue
+                        row = {
+                            "stake": stake_num,
+                            "name": SHORT_STAKE_NAMES.get(stake_num, ""),
+                            "win_rate": _opt_float(raw.get("win_rate")),
+                            "mean_ante": _opt_float(raw.get("mean_ante")),
+                            "runs": int(raw.get("runs") or 0),
+                        }
+                        self._file_cache[p] = (sig[0], sig[1], row)
+                    rows.append(row)
+                except (OSError, ValueError):
+                    continue
+            if rows:
+                runs_n = max((r["runs"] for r in rows), default=0)
+                label = gid.replace("-", " ")
+                ladders.append((max_mtime, {"id": f"ladder-{gid}", "label": label, "runs": runs_n, "rows": rows}))
+
         ladders.sort(key=lambda x: x[0])
         return [item for _, item in ladders]
 

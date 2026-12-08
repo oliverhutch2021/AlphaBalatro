@@ -1933,6 +1933,7 @@ pub fn one_joker_bonus(run: &Run, kind: JokerKind, c: &crate::card::Card) -> f64
             {
                 10.0
             }
+            RideTheBus if face && run.count_jokers(Pareidolia) == 0 => -15.0,
             GreedyJoker | RoughGem if suit(Suit::Diamonds) => 8.0,
             LustyJoker | Bloodstone if suit(Suit::Hearts) => 8.0,
             WrathfulJoker | Arrowhead if suit(Suit::Spades) => 8.0,

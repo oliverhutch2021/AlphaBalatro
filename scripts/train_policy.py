@@ -851,7 +851,13 @@ class Parts:
                     if self._j_ride_the_bus >= 0
                     else torch.zeros(B, dtype=torch.bool, device=x.device)
                 )
-                block_free = eye_or_mouth | ob_scaled | rtb_active
+                hs_h, hn_h, hw_h = self.m.lay["hand"]
+                hand_h = x[:, hs_h:hs_h + hn_h * hw_h].reshape(B, hn_h, hw_h)
+                blue_in_hand = (hand_h[:, :, 0] > 0.5) & (hand_h[:, :, SCHEMA.CARD_BLUE_SEAL] > 0.5)
+                s0_clears = (cd[:, 0, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, 0, SCHEMA.CAND_CLEARS] > 0.5)
+                s0_keeps_blue = ((cd[:, 0, CAND_CARDS:CAND_CARDS + hn_h] > 0.5) & blue_in_hand).any(1).logical_not()
+                blue_clear_safe = blue_in_hand.any(1) & s0_clears & s0_keeps_blue
+                block_free = eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe
                 is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
                 drop = (not_allowed | (is_free & block_free[:, None])) & has_good[:, None]
                 ok[:, a:b] = torch.where((kind == PLAY)[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
@@ -2478,6 +2484,9 @@ def ppo(a) -> dict:
     watch.history = state.get("history", [])
     stats = state["stats"]
     recent: list = state.get("recent", [])
+    recent_by_stake: dict[str, list] = state.get("recent_by_stake", {})
+    stats_by_stake: dict[str, list] = state.get("stats_by_stake", {})
+    env_stakes = [int(stakes[j % len(stakes)]) for j in range(N)]
     book = RunBook(e.HAND_NAMES, state.get("book"), block_runs=a.block_runs)
     stop = {"now": False}
 
@@ -2501,6 +2510,15 @@ def ppo(a) -> dict:
         recent.append((int(won), final))
         if len(recent) > 10000:
             del recent[:-5000]
+        if len(stakes) > 1:
+            sk = str(env_stakes[i])
+            sb = stats_by_stake.setdefault(sk, [0, 0])
+            sb[0] += int(won)
+            sb[1] += 1
+            rb = recent_by_stake.setdefault(sk, [])
+            rb.append((int(won), final))
+            if len(rb) > 800:
+                del rb[:-400]
         if i in rec:
             seed, mv = rec.pop(i)
             watch.sample(seed, mv, won, final, stage)
@@ -2508,6 +2526,9 @@ def ppo(a) -> dict:
     def save_all() -> None:
         state["seconds"] = seconds0 + time.time() - t_start
         state["stats"], state["recent"], state["history"] = stats, recent[-5000:], watch.history
+        if recent_by_stake:
+            state["recent_by_stake"] = {k: v[-400:] for k, v in recent_by_stake.items()}
+            state["stats_by_stake"] = stats_by_stake
         state["book"] = book.state()
         extra = {"opt": opt.state_dict(), "state": state}
         if critic is not None:
@@ -2907,6 +2928,18 @@ def ppo(a) -> dict:
                "spreads": [round(x, 5) for x in spread.sigma()], **last_losses,
                "recent_win_rate": round(sum(w for w, _ in recent[-2000:]) / max(len(recent[-2000:]), 1), 5),
                "recent_mean_ante": round(sum(an for _, an in recent[-2000:]) / max(len(recent[-2000:]), 1), 4)}
+        if len(stakes) > 1 and recent_by_stake:
+            swr = {}
+            for sk in sorted(recent_by_stake, key=int):
+                rb = recent_by_stake[sk][-400:]
+                sb = stats_by_stake.get(sk, [0, 0])
+                swr[sk] = {
+                    "win_rate": round(sum(w for w, _ in rb) / max(len(rb), 1), 5),
+                    "runs": len(rb),
+                    "total_win_rate": round(sb[0] / max(sb[1], 1), 5),
+                    "total_runs": int(sb[1]),
+                }
+            row["stake_win_rate"] = swr
         folder.mkdir(parents=True, exist_ok=True)
         # No NaN in the log (B): JSON has none, so a NaN (an explained variance with no wins yet) is written as null.
         row = {k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in row.items()}

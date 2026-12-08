@@ -50,6 +50,8 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_recyclomancy",
     "v_liquidation",
     "v_overstock_plus",
+    "v_tarot_merchant",
+    "v_tarot_tycoon",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
 STIER_KEEP_TAROTS: frozenset[str] = frozenset({
@@ -99,13 +101,17 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_astronomer",
     "j_four_fingers",
     "j_luchador",
-    "j_ceremonial",
     "j_trading",
     "j_glass",
     "j_lucky_cat",
     "j_obelisk",
-    "j_oops",
-    "j_showman",
+    "j_ancient",
+    "j_arrowhead",
+    "j_onyx_agate",
+    "j_hit_the_road",
+    "j_scary_face",
+    "j_bloodstone",
+    "j_rough_gem",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -147,6 +153,7 @@ def _harvest_states(
     s_joker_toks = {2 + i for i, k in enumerate(jkeys) if k in UNDERBOUGHT_S_JOKERS}
     bull_bs_toks = {2 + i for i, k in enumerate(jkeys) if k in ("j_bull", "j_bootstraps")}
     campfire_tok = next((2 + i for i, k in enumerate(jkeys) if k == "j_campfire"), -1)
+    vagabond_tok = next((2 + i for i, k in enumerate(jkeys) if k == "j_vagabond"), -1)
     j_off, j_slots, _ = lay["jokers"]
     c_off, c_slots, c_w = lay["consumables"]
     s_vouch_ids = {i for i, k in enumerate(vkeys) if k in S_TIER_VOUCHERS}
@@ -228,7 +235,9 @@ def _harvest_states(
                             if jtok in s_joker_toks and srf[3 + SCHEMA.JOKER_RENTAL] <= 0.5:
                                 buckets["s_joker"].append((obs[i].copy(), legal[i].copy(), sl))
                                 break
-                if legal[i, tp.BUY_AND_USE] and money >= 12.0 and len(buckets["buy_and_use"]) < 300:
+                c_held = sum(1 for cs_i in range(c_slots) if obs[i, c_off + cs_i * c_w] > 0.5)
+                c_cap = int(round(float(obs[i, gs + SCHEMA.GLOBAL_CONS_SLOTS_DIV2]) * 2.0))
+                if legal[i, tp.BUY_AND_USE] and (money >= 12.0 or (c_held >= max(c_cap, 1) and money >= 3.0)) and len(buckets["buy_and_use"]) < 500:
                     buckets["buy_and_use"].append((obs[i].copy(), legal[i].copy()))
                 if legal[i, tp.SELL_CONSUMABLE] and money >= 3.0 and len(buckets["keep_tarot"]) < 400:
                     has_camp = False
@@ -251,21 +260,26 @@ def _harvest_states(
                             buckets["keep_tarot"].append((obs[i].copy(), legal[i].copy()))
                 can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
                 has_bull_bs = False
+                has_vagabond = False
                 for js in range(j_slots):
                     jf = obs[i, j_off + js * jw : j_off + (js + 1) * jw]
-                    if jf[0] > 0.5 and round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2)) in bull_bs_toks:
-                        has_bull_bs = True
-                        break
+                    if jf[0] > 0.5:
+                        jtok_h = round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2))
+                        if jtok_h in bull_bs_toks:
+                            has_bull_bs = True
+                        if jtok_h == vagabond_tok:
+                            has_vagabond = True
                 late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.55
                 # Above interest cap ($35+ without Bull/Bootstraps) on Antes 4-7 with <85% boss clear:
                 # excess dollars earn $0 extra interest and should buy upgrades/rerolls!
                 excess_burn = an >= 4 and an <= 7 and not has_bull_bs and money >= 35.0 and boss_clear < 0.85
                 early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
                 ante8_burn = an == 8 and not has_bull_bs and money >= 10.0 and boss_clear < 0.99
+                vagabond_burn = has_vagabond and 5.0 <= money <= 14.0
                 if (
                     legal[i, tp.LEAVE_SHOP]
                     and can_spend
-                    and (late_burn or excess_burn or early_burn or ante8_burn)
+                    and (late_burn or excess_burn or early_burn or ante8_burn or vagabond_burn)
                     and len(buckets["cash_burn"]) < 600
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
@@ -445,9 +459,9 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
     tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
     tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
-    tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.20)
+    tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.35)
     tgt_upk = ref_mix(b_upk, tp.USE_CONSUMABLE, 0.25)
-    tgt_ktarot = _build_keep_tarot_target(torch, ref_model, b_ktarot, 0.70)
+    tgt_ktarot = _build_keep_tarot_target(torch, ref_model, b_ktarot, 0.75)
 
     def report(tag: str) -> None:
         model.eval()

@@ -167,15 +167,67 @@ impl Plan {
 /// Bloodstone's suit, Kings with Baron, copies of The Idol's card...). For the value's quick players, so they
 /// chase what the run's jokers pay for as a player would.
 pub(crate) fn options_for(run: &Run) -> Vec<Plan> {
+    use crate::joker_data::JokerKind as J;
     let hand = seen(run);
     let mut plans = Plan::options(&hand);
+    // Suit-joker digging: if holding Ancient Joker / Arrowhead / Onyx Agate / Bloodstone / Rough Gem
+    // (or sin suit jokers), allow Flush(target_suit) from >=2 matching cards in hand so discard
+    // candidates actively dig for the joker's suit instead of abandoning it for a random pair.
+    let sm = run.smeared();
+    let mut bonus_suits: Vec<Suit> = Vec::new();
+    for j in run.jokers.iter().filter(|j| !j.debuffed) {
+        let s = match j.kind {
+            J::AncientJoker => run.ancient_suit,
+            J::Arrowhead | J::WrathfulJoker => Some(Suit::Spades),
+            J::OnyxAgate | J::GluttonousJoker => Some(Suit::Clubs),
+            J::Bloodstone | J::LustyJoker => Some(Suit::Hearts),
+            J::RoughGem | J::GreedyJoker => Some(Suit::Diamonds),
+            _ => None,
+        };
+        if let Some(su) = s {
+            if !bonus_suits.contains(&su) {
+                bonus_suits.push(su);
+            }
+        }
+    }
+    for s in bonus_suits {
+        if plans.contains(&Plan::Flush(s)) {
+            continue;
+        }
+        let cnt = (0..run.hand.len())
+            .filter(|&i| {
+                let c = run.card(run.hand[i]);
+                !c.face_down
+                    && c.enhancement != Enhancement::Stone
+                    && c.counts_for_flush(s, sm)
+            })
+            .count();
+        if cnt >= 2 {
+            plans.push(Plan::Flush(s));
+        }
+    }
+    let ride_bus_no_par = !run.pareidolia()
+        && run
+            .jokers
+            .iter()
+            .any(|j| j.kind == J::RideTheBus && !j.debuffed);
     let built = |p: Plan| -> f64 {
         let n = p.keep(&hand).count_ones() as f64;
-        match p {
+        let base = match p {
             Plan::Best => 0.0,
             Plan::Flush(_) | Plan::Straight(_) => 2.0 * n,
             Plan::Kind(_) => 2.0 * n + 1.0,
             Plan::House(..) => 9.0,
+        };
+        if ride_bus_no_par {
+            match p {
+                Plan::Kind(r) if r.is_face() => base - 12.0,
+                Plan::House(a, b) if a.is_face() || b.is_face() => base - 10.0,
+                Plan::Straight(low) if low >= 7 => base - 6.0,
+                _ => base,
+            }
+        } else {
+            base
         }
     };
     let pays = |p: Plan| -> f64 {
@@ -559,13 +611,21 @@ fn throw_with_protection(run: &Run, hand: &[Seen], keep: u64, protect_cards: boo
         if held.len() < out.len() {
             out.retain(|i| !held.contains(i));
         }
+        let has_hit_road = run
+            .jokers
+            .iter()
+            .any(|j| j.kind == crate::joker_data::JokerKind::HitTheRoad && !j.debuffed);
         out.sort_by_key(|&i| {
             let c = run.card(run.hand[i]);
-            let worth = if c.face_down {
+            let mut worth = if c.face_down {
                 hand[i].rank as i64 * 10
             } else {
                 (crate::value::card_value(run, run.hand[i]) * 10.0) as i64
             };
+            // Hit the Road (+0.5x per discarded Jack): throw Jacks eagerly instead of hoarding them.
+            if has_hit_road && !c.face_down && !c.debuffed && c.rank == Rank::Jack {
+                worth -= 250;
+            }
             (!pays_thrown(run, i), !hand[i].stone, worth)
         });
     } else {

@@ -108,6 +108,67 @@ pub fn play_order_matters(run: &Run, mask: u64) -> bool {
     false
 }
 
+/// Non-deterministic / economy / permanent-scaling retrigger value of the first scoring card under
+/// `HangingChad` (2 extra retriggers on `hs.scoring[0]`). Purely screen-visible card/joker facts.
+fn chad_first_card_bonus(run: &Run, hs: &crate::scoring::HandScore) -> i32 {
+    use crate::card::{Enhancement, Rank, Seal, Suit};
+    use crate::joker_data::JokerKind as J;
+    if !run
+        .jokers
+        .iter()
+        .any(|j| j.kind == J::HangingChad && !j.debuffed)
+    {
+        return 0;
+    }
+    let Some(&cid) = hs.scoring.first() else {
+        return 0;
+    };
+    let c = run.card(cid);
+    if c.face_down || c.debuffed {
+        return 0;
+    }
+    let has = |k: J| run.jokers.iter().any(|j| j.kind == k && !j.debuffed);
+    let mut b = 0i32;
+    if c.seal == Seal::Gold {
+        b += 30;
+    }
+    if c.seal == Seal::Red {
+        b += 6;
+    }
+    if c.enhancement == Enhancement::Gold && has(J::GoldenTicket) {
+        b += 35;
+    }
+    if c.enhancement == Enhancement::Lucky {
+        b += if has(J::LuckyCat) || has(J::OopsAllSixes) {
+            36
+        } else {
+            24
+        };
+    }
+    if c.rank == Rank::Two && c.enhancement != Enhancement::Stone && has(J::WeeJoker) {
+        b += 22;
+    }
+    if has(J::Hiker) {
+        b += 16;
+    }
+    if c.is_face(run.pareidolia()) && has(J::BusinessCard) {
+        b += 15;
+    }
+    if c.enhancement != Enhancement::Stone
+        && c.counts_for_flush(Suit::Diamonds, run.smeared())
+        && has(J::RoughGem)
+    {
+        b += 12;
+    }
+    if c.rank == Rank::Eight && c.enhancement != Enhancement::Stone && has(J::EightBall) {
+        b += 10;
+    }
+    if c.is_face(run.pareidolia()) && c.enhancement != Enhancement::Gold && has(J::MidasMask) {
+        b += 8;
+    }
+    b
+}
+
 /// Optimal left-to-right ordering for playing `mask` on an already-fair-copied `Run`: tries moving each played card
 /// to the leftmost or rightmost played position (up to 2 moves), returning `(best_score, moves, updated_mask)`.
 /// Zero-allocation fast path when `!play_order_matters(fair, mask)`, and reuses a thread-local scratch `Run`
@@ -120,6 +181,10 @@ pub fn best_play_order(
     if !play_order_matters(fair, mask) {
         return (base, Vec::new(), mask);
     }
+    let needed = fair
+        .blind
+        .as_ref()
+        .map_or(f64::INFINITY, |b| (b.chips - fair.round_chips).max(0.0));
     thread_local! {
         static ORDER_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
     }
@@ -134,6 +199,7 @@ pub fn best_play_order(
         };
         let mut cur_mask = mask;
         let mut best_score = base;
+        let mut best_chad = chad_first_card_bonus(cur, &best_score);
         let mut moves = Vec::new();
         let mut saved_hand = [0u32; crate::observe::MAX_HAND];
         let mut played = [0usize; 5];
@@ -157,8 +223,10 @@ pub fn best_play_order(
             saved_hand[..hlen].copy_from_slice(&cur.hand);
             let first = played[0];
             let last = played[n_played - 1];
-            let mut step_best: Option<(usize, usize, u64, crate::scoring::HandScore)> = None;
+            let mut step_best: Option<(usize, usize, u64, crate::scoring::HandScore, i32)> = None;
             let mut threshold = best_score.score * 1.001 + 1.0;
+            let mut cur_best_chad = best_chad;
+            let mut cur_best_score = best_score.score;
             for &p in &played[..n_played] {
                 for to in [first, last] {
                     if p == to {
@@ -174,14 +242,23 @@ pub fn best_play_order(
                         }
                     }
                     let hs = crate::bots::preview(cur, m);
+                    let cb = chad_first_card_bonus(cur, &hs);
                     cur.hand.copy_from_slice(&saved_hand[..hlen]);
-                    if hs.score > threshold {
-                        threshold = hs.score;
-                        step_best = Some((p, to, m, hs));
+                    let both_clear = needed > 0.0 && hs.score >= needed && cur_best_score >= needed;
+                    let tied_score = hs.score >= cur_best_score * 0.999 - 1.0;
+                    let better_chad = cb > cur_best_chad && (tied_score || both_clear);
+                    let better_score = hs.score > threshold && (!both_clear || cb >= cur_best_chad);
+                    if better_score || better_chad {
+                        if hs.score > threshold {
+                            threshold = hs.score;
+                        }
+                        cur_best_score = hs.score;
+                        cur_best_chad = cb;
+                        step_best = Some((p, to, m, hs, cb));
                     }
                 }
             }
-            let Some((p, to, next_mask, next_score)) = step_best else {
+            let Some((p, to, next_mask, next_score, next_chad)) = step_best else {
                 break;
             };
             if cur.move_hand_card(p, to).is_err() {
@@ -190,6 +267,7 @@ pub fn best_play_order(
             moves.push((p, to));
             cur_mask = next_mask;
             best_score = next_score;
+            best_chad = next_chad;
         }
         // Held-in-hand Steel / Baron King interaction: move lowest-rank unplayed card (Raised Fist) or unplayed
         // Queens (Shoot the Moon) to index 0 (left of all held Steel cards and held Baron Kings) if that strictly
@@ -1012,8 +1090,7 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
         | J::RoughGem
         | J::MidasMask
         | J::Matador
-        | J::Luchador
-        | J::DietCola => 0.10,
+        | J::Luchador => 0.10,
         _ => 0.0,
     };
     b
@@ -1186,6 +1263,23 @@ pub fn smart_luchador_sale(run: &Run) -> Option<usize> {
     let big_ratio_gain = ratio_after >= ratio_now * 1.25 + 0.05;
     let final_hand_help = fair.hands_left == 1 && ratio_after > ratio_now + 0.02;
     (clears || huge_target_cut || big_ratio_gain || final_hand_help).then_some(idx)
+}
+
+/// Auto-sell a non-Eternal, non-debuffed Diet Cola immediately for its free Double Tag + $3 + open joker slot
+/// (kept only if it is the sole sellable sacrifice heading into Ante 8 Verdant Leaf or if jokers are face-down).
+pub fn smart_diet_cola_sale(run: &Run) -> Option<usize> {
+    if run.phase == Phase::GameOver || run.won || run.jokers.iter().any(|j| j.face_down) {
+        return None;
+    }
+    if run.ante == 8
+        && run.boss == Boss::VerdantLeaf
+        && run.jokers.iter().filter(|j| !j.eternal).count() <= 1
+    {
+        return None;
+    }
+    run.jokers.iter().position(|j| {
+        j.kind == crate::joker_data::JokerKind::DietCola && !j.eternal && !j.debuffed
+    })
 }
 
 /// Strictly dominant Shop auto-sale: a completely dead Perishable (`perishable == Some(0) && debuffed`) that is ALSO
@@ -1781,7 +1875,19 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             })
             .fold(0u64, |acc, i| acc | (1u64 << i));
         let mut best_keep: Option<Candidate> = None;
-        for protect in [tier_all, tier_core, tier_seals] {
+        let tiers = [
+            (tier_all, min_score),
+            (tier_core, min_score),
+            (
+                tier_seals,
+                if clearing_now {
+                    needed
+                } else {
+                    out[0].score.score * 0.45
+                },
+            ),
+        ];
+        for (protect, tier_min) in tiers {
             if protect == 0 || (out[0].mask & protect) == 0 {
                 continue;
             }
@@ -1797,7 +1903,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 let hs = best_play_score(&fair, m);
                 // Never let held-card protection clobber a safe play into a scaled Obelisk or Ride the Bus reset!
                 if !hs.not_allowed
-                    && hs.score >= min_score
+                    && hs.score >= tier_min
                     && !resets_obelisk_hs(&hs)
                     && !resets_bus_hs(&hs)
                     && best_keep.as_ref().is_none_or(|b| hs.score > b.score.score)
@@ -1833,6 +1939,17 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             out.retain(|c| c.mask != wk.mask);
             out.insert(0, wk);
             out.truncate(PLAY_CANDS);
+        }
+        // On a clearing hand whenever a Blue/Purple Seal can be kept safely (either via Slot 0 already or via
+        // `best_keep`), drop all seal-burning candidates so Slots 1..7 never tempt the policy into wasting a
+        // guaranteed Planet or Tarot.
+        if clearing_now
+            && tier_seals != 0
+            && out
+                .iter()
+                .any(|c| (c.mask & tier_seals) == 0 && c.score.score >= needed)
+        {
+            out.retain(|c| (c.mask & tier_seals) == 0);
         }
     }
     // The Mouth Hand-1 anti-trap: on Hand 1 of The Mouth (only one hand type allowed all blind), avoid locking
@@ -3917,6 +4034,134 @@ mod tests {
             opt3.score > base3 && !moves3.is_empty(),
             "Blueprint + Bootstraps must move left of Bull under Baseball Card: base={base3}, opt={}",
             opt3.score
+        );
+    }
+
+    #[test]
+    fn round11_chad_gold_seal_and_suit_dig_and_bus_and_cola_and_blue_seal() {
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+        use crate::env::MoveKind;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let set_hand = |r: &mut Run, specs: &[(Rank, Suit, Seal, Enhancement)]| {
+            r.hand.truncate(specs.len());
+            for (i, &(rank, suit, seal, enh)) in specs.iter().enumerate() {
+                let c = r.card_mut(r.hand[i]);
+                c.rank = rank;
+                c.suit = suit;
+                c.original_suit = suit;
+                c.seal = seal;
+                c.enhancement = enh;
+                c.face_down = false;
+                c.debuffed = false;
+            }
+        };
+
+        // 1. Hanging Chad moves a Gold Seal 10 to slot 0 of a Straight (A, K, Q, J, 10) for $9 instead of $3!
+        let mut r1 = Run::new(crate::RunConfig::new("R11CHAD"));
+        r1.jokers = vec![Joker::new(J::HangingChad, 1)];
+        crate::env::apply(&mut r1, MoveKind::SelectBlind, 0).unwrap();
+        set_hand(
+            &mut r1,
+            &[
+                (Rank::Ace, Suit::Spades, Seal::None, Enhancement::None),
+                (Rank::King, Suit::Hearts, Seal::None, Enhancement::None),
+                (Rank::Queen, Suit::Clubs, Seal::None, Enhancement::None),
+                (Rank::Jack, Suit::Diamonds, Seal::None, Enhancement::None),
+                (Rank::Ten, Suit::Spades, Seal::Gold, Enhancement::None),
+            ],
+        );
+        let gold_id = r1.hand[4];
+        let mask5 = 0b11111u64;
+        let (hs, moves, _) = best_play_order(&r1, mask5);
+        assert!(
+            !moves.is_empty() && hs.scoring.first() == Some(&gold_id),
+            "Hanging Chad must move Gold Seal 10 to scoring[0]: moves={moves:?}, scoring={:?}",
+            hs.scoring
+        );
+
+        // 2. Suit-joker 2-card flush digging (Ancient Joker / Arrowhead): even with only 2 Spades in hand,
+        //    discard_candidates must include a Flush(Spades) digging candidate.
+        let mut r2 = Run::new(crate::RunConfig::new("R11SUIT"));
+        r2.jokers = vec![Joker::new(J::Arrowhead, 1)];
+        crate::env::apply(&mut r2, MoveKind::SelectBlind, 0).unwrap();
+        set_hand(
+            &mut r2,
+            &[
+                (Rank::Ace, Suit::Spades, Seal::None, Enhancement::None),
+                (Rank::Nine, Suit::Spades, Seal::None, Enhancement::None),
+                (Rank::King, Suit::Hearts, Seal::None, Enhancement::None),
+                (Rank::Queen, Suit::Hearts, Seal::None, Enhancement::None),
+                (Rank::Seven, Suit::Clubs, Seal::None, Enhancement::None),
+                (Rank::Five, Suit::Clubs, Seal::None, Enhancement::None),
+                (Rank::Four, Suit::Diamonds, Seal::None, Enhancement::None),
+                (Rank::Two, Suit::Diamonds, Seal::None, Enhancement::None),
+            ],
+        );
+        let dc = discard_candidates(&r2, 42);
+        assert!(
+            dc.iter().any(|d| d.plan == 1 && (d.mask & 0b11) == 0),
+            "Arrowhead must generate a Spades flush dig from 2 Spades in hand: {dc:?}"
+        );
+
+        // 3. Ride the Bus penalizes face cards so throw_smart throws J/Q/K ahead of 2..9.
+        let mut r3 = Run::new(crate::RunConfig::new("R11BUS"));
+        r3.jokers = vec![Joker::new(J::RideTheBus, 1)];
+        crate::env::apply(&mut r3, MoveKind::SelectBlind, 0).unwrap();
+        set_hand(
+            &mut r3,
+            &[
+                (Rank::King, Suit::Spades, Seal::None, Enhancement::None),
+                (Rank::Queen, Suit::Hearts, Seal::None, Enhancement::None),
+                (Rank::Eight, Suit::Clubs, Seal::None, Enhancement::None),
+                (Rank::Five, Suit::Diamonds, Seal::None, Enhancement::None),
+                (Rank::Three, Suit::Spades, Seal::None, Enhancement::None),
+            ],
+        );
+        let hand3 = crate::planner::seen(&r3);
+        let t3 = crate::planner::throw_smart(&r3, &hand3, 0b11100);
+        assert_eq!(t3 & 0b11, 0b11, "Ride the Bus throw must discard King & Queen");
+        assert!(
+            crate::value::card_value(&r3, r3.hand[0]) < crate::value::card_value(&r3, r3.hand[4]),
+            "Under Ride the Bus, King value must be below 3 value"
+        );
+
+        // 4. Diet Cola auto-sells cleanly via Env::auto_steps for a Double Tag!
+        let mut e4 = crate::env::Env::new(1, 8);
+        e4.auto = true;
+        e4.run.jokers.push(Joker::new(J::DietCola, 99));
+        let tags_before = e4.run.tags.len();
+        e4.auto_steps();
+        assert!(
+            !e4.run.jokers.iter().any(|j| j.kind == J::DietCola),
+            "Diet Cola must be auto-sold by Env::auto_steps"
+        );
+        assert!(
+            e4.run.tags.len() > tags_before,
+            "Selling Diet Cola must grant a Double Tag"
+        );
+
+        // 5. Blue Seal on a clearing hand: drop Blue-Seal-burning candidates when a safe clear exists.
+        let mut r5 = Run::new(crate::RunConfig::new("R11BLUE"));
+        let mut jm = Joker::new(J::Joker, 1);
+        jm.mult = 40.0;
+        r5.jokers = vec![jm];
+        crate::env::apply(&mut r5, MoveKind::SelectBlind, 0).unwrap();
+        set_hand(
+            &mut r5,
+            &[
+                (Rank::Ace, Suit::Spades, Seal::Blue, Enhancement::None),
+                (Rank::King, Suit::Hearts, Seal::None, Enhancement::None),
+                (Rank::King, Suit::Clubs, Seal::None, Enhancement::None),
+                (Rank::Queen, Suit::Diamonds, Seal::None, Enhancement::None),
+                (Rank::Nine, Suit::Spades, Seal::None, Enhancement::None),
+            ],
+        );
+        let pc5 = play_candidates(&r5, 7);
+        assert!(
+            !pc5.is_empty() && pc5.iter().all(|c| (c.mask & 1) == 0),
+            "When a safe clearing play keeps Blue Seal (bit 0), no candidate should play Blue Seal: {pc5:?}"
         );
     }
 }

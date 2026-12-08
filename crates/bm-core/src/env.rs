@@ -1049,6 +1049,8 @@ impl Env {
                 Some((MoveKind::SellJoker, idx as u64))
             } else if let Some(idx) = crate::learner::smart_verdant_sale(&self.run) {
                 Some((MoveKind::SellJoker, idx as u64))
+            } else if let Some(idx) = crate::learner::smart_diet_cola_sale(&self.run) {
+                Some((MoveKind::SellJoker, idx as u64))
             } else if let Some(idx) = crate::learner::dead_rental_perishable_sale(&self.run) {
                 Some((MoveKind::SellJoker, idx as u64))
             } else {
@@ -1392,6 +1394,9 @@ pub fn next_auto_move_full(run: &Run, skips: bool, full_actions: bool) -> Option
         .filter(|m| m.0 == MoveKind::MoveJoker)
     {
         return Some(m);
+    }
+    if let Some(idx) = crate::learner::smart_diet_cola_sale(run) {
+        return Some((MoveKind::SellJoker, idx as u64));
     }
     let k = learner_kinds_full(run, true, skips, full_actions);
     let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();

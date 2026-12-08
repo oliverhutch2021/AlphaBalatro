@@ -48,7 +48,9 @@ One neural network (trained **purely on Gold Stake**) evaluated zero-shot on **1
 
 ## Full Visual Tier Lists (80,000 Games)
 
-Every card below is ranked **S → F** by Empirical-Bayes smoothed win-rate lift + pick rate across all 80,000 untouched games. Hover over any card for its stats & effect — or open the **interactive GitHub Pages site** for instant Balatro hover cards, Stake filtering, and Win-Rate / Pick-Rate re-ranking!
+Every card below is ranked **S → F** by Empirical-Bayes smoothed win-rate lift + pick rate across all 80,000 untouched games.
+
+> **Want instant 0 ms Balatro hover cards?** GitHub strips custom CSS/JS from READMEs (so hovering here uses your browser's ~1 s native tooltip). Open the **[Interactive Tier Lists & Hover Inspector](https://oliverhutch2021.github.io/AlphaBalatro/#tiers)** for instant local-sprite hover cards, Stake filtering, and live Win-Rate / Pick-Rate re-ranking.
 
 ### Jokers (All 145)
 <table>
