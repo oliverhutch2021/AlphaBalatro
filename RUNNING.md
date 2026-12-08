@@ -1,23 +1,23 @@
 # Running the jobs on your PC
 
-Heavy jobs run on your PC (WSL2 Ubuntu), one command each. Claude writes and tests the code, then
+Heavy jobs run on your PC (WSL2 Ubuntu), one command each. The training pipeline writes and tests the code, then
 says **Your turn** in the chat when a run is ready. This file holds the exact steps.
 
 ## How it works
 
 - The repo lives in `H:\balatro-meta`; in Ubuntu that's `/mnt/h/balatro-meta`.
-- New code from Claude arrives as `.sync/claude.bundle`. `make sync` applies it, and every job runs it first.
+- New code arrives as `.sync/update.bundle`. `make sync` applies it, and every job runs it first.
 - The engine is Rust. Its build and the Python environment live on the WSL disk
   (`~/.cache/balatro-meta`, `~/.venvs/balatro-meta`), so the Windows drive only holds the code and results.
 - Every job can be stopped with Ctrl+C and resumed by running the same command again: the steps already done
   are kept and the stopped step starts again, except the network's training (`make train`), which carries on
   from its last save (every 10 minutes, and when you stop it). For a short pause, Ctrl+Z pauses the job where
   it is and frees the PC; `fg` in the same window carries on (closing that window ends the job). Finish or
-  resume a stopped job before starting a different one: starting a job applies Claude's newest code, and a
+  resume a stopped job before starting a different one: starting a job applies the newest code, and a
   job stopped on older code then has to start over (`make <job> FORCE=1`). Jobs run at low priority, so the
   PC stays usable, just slower.
 - When a job finishes it commits its results, then writes `.sync/DONE-<job>.txt` and
-  `.sync/from-pc.bundle`. Tell Claude in the chat; it reads both straight from the folder.
+  `.sync/from-pc.bundle`. Both are saved straight in the `.sync/` folder.
 - For long runs, stop the PC from sleeping: Settings > System > Power > Screen and sleep > "Never" while
   plugged in.
 
@@ -30,7 +30,7 @@ In Ubuntu:
 ```
 cd /mnt/h/balatro-meta
 git init -q -b main
-git pull -q --ff-only .sync/claude.bundle main
+git pull -q --ff-only .sync/update.bundle main
 bash bootstrap.sh
 ```
 
@@ -59,7 +59,7 @@ make smoke
 ```
 
 Builds the engine, runs every Rust and Python test, and checks the machine. When it prints "All done",
-tell Claude in the chat.
+inspect the logs.
 
 ## Step 3: the RNG gate (a few minutes)
 
@@ -233,7 +233,7 @@ or `make learned` for all three in a row.
   teacher plays without the network, then with it at three weights (how much its chance counts against the
   formula), into `results/value/`. Each report lists how every run ended, so they compare run by run.
 
-`make watch` shows the first and third like `make teacher`. Then tell Claude. Each round of this learns from
+`make watch` shows the first and third like `make teacher`. Then inspect the results. Each round of this learns from
 a better player: the next recording is made by the teacher with the network.
 
 ## Step 7: the network that learns to play
@@ -412,7 +412,7 @@ make compare-me
 Each of your decisions is set against the best teacher's: what it would have done, and what it thinks each choice
 is worth (in a round, the chance of beating the blind after it; in a shop or pack, the value of the position once
 it has played on to the end of the shop). `.sync/me/report.txt` lists how often you agree by kind of decision, the
-swaps you make most, and the decisions with the largest gaps either way. Claude reads it from there, and turns the
+swaps you make most, and the decisions with the largest gaps either way. It is read from there to turn the
 patterns that recur into changes to try on thousands of seeds.
 
 The first two games (two wins) showed the bot selling Dusk where you played rounds down to it, and undervaluing
@@ -515,7 +515,7 @@ seeds, where a 1-point gain shows (about 1.5 hours).
 `make teacher-big` found the first clear gain since the formula was tuned: `focus` and `fair-skip` together won
 64.24% of 8,000 seeds against 62.60% (+1.64 points, p = 0.001). They are now how the bot plays (`no-focus` and
 `no-fair-skip` switch them off), and trials from here are set against controls that play that way (`f3-` in their
-reports). Its comparison step failed on that many seeds (a number too large for the test); Claude ran the fixed
+reports). Its comparison step failed on that many seeds (a number too large for the test); we ran the fixed
 test, so `make teacher-big` only has to commit the results. With no job running:
 
 ```
@@ -677,7 +677,7 @@ its last step prints the turn's table (`scripts/quick_table.py`). 500 seeds tell
 cd /mnt/h/balatro-meta && make sync && make test && make boost-quick
 ```
 
-Each new turn Claude sends is `make sync && make boost-quick FORCE=1`. When a turn wins, `make boost-night` confirms it
+Each new turn is `make sync && make boost-quick FORCE=1`. When a turn wins, `make boost-night` confirms it
 on the full sizes and goes on with the ratchet.
 
 ## Step 27: the networks' doubt, then round 11 plays its wins on into Endless (about 12 hours)
@@ -762,7 +762,7 @@ trial from here is set against it played again. `make teacher-budget` screens fo
 (a 3-point gain shows there; the comparison pairs the first 2,000 seeds of the 8,000-seed control): twice the samples
 from ante 5, three times from ante 3, six times from ante 5, and three times everywhere. The winner is then confirmed
 on 8,000 seeds, which is what makes it the champion (`make teacher-budget-big` plays all four there, a night's work;
-or Claude queues the winner alone).
+or we queue the winner alone).
 
 ```
 cd /mnt/h/balatro-meta && make teacher-budget
@@ -974,7 +974,7 @@ head, which beats knowing only how often each depth comes by 3% (cross-entropy 1
 `results/value/value-11.json`), against 13% for the win head: a low-prior screen, to be weighed against the others.
 
 The fresh control against the champion's stored runs on the same seeds is information only (one draw carries about a
-point of noise of its own, so it shows the selection's direction at best); Claude runs it from the committed reports,
+point of noise of its own, so it shows the selection's direction at best); it runs from the committed reports,
 `scripts/compare_runs.py <stored report> <salt-1 control>`, with no PC step.
 
 The job was first started on 9 November on the code before this step and stopped within minutes, so this first run
@@ -2085,7 +2085,7 @@ Smoke-5 picks both up by a stop and resume: Ctrl-C, `make sync`, `make smoke-lea
 
 ## Later steps
 
-Claude adds each one here when it's ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001
+New steps are added here when ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001
 to 4,000 add to a screen that came out in between instead of replaying the first 2,000), ready for round 11's
 screens. Next: more rounds of the learned value and of the network, and a
 search guided by the network at card-play time.
@@ -2097,7 +2097,7 @@ search guided by the network at card-play time.
   their hashes, so GitHub has to be moved to your branch: `git push --force-with-lease origin main` (it refuses if
   GitHub has anything you haven't seen).
 - A step failed: paste the last 20 lines of its log into the chat.
-- "uncommitted changes": a tracked file was edited. `git stash` puts the edit aside, or ask Claude.
+- "uncommitted changes": a tracked file was edited. `git stash` puts the edit aside.
 - "detected dubious ownership": run `git config --global --add safe.directory /mnt/h/balatro-meta`.
 - "cargo: command not found" in an old terminal: run `source ~/.cargo/env`, or open a new terminal.
-- Ubuntu can't see `H:`: check `ls /mnt/h`. If H: is a network drive, tell Claude.
+- Ubuntu can't see `H:`: check `ls /mnt/h`. If H: is a network drive, check your WSL mount.

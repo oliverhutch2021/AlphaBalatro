@@ -538,8 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         rec.close()
         n = len(list(RUNS.glob("*.jsonl.gz"))) if RUNS.exists() else 0
-        print(f"Closed the game. {rec.finished} run(s) recorded this time, {n} in all (in .sync/me/runs). "
-              "Thanks! Tell Claude when you've played some.")
+        print(f"Closed the game. {rec.finished} run(s) recorded this time, {n} in all (in .sync/me/runs).")
 
 
 if __name__ == "__main__":

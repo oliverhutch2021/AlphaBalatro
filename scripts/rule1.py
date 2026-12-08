@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     (ROOT / OUT / "summary.json").write_text(json.dumps({"same": ok, "checks": rows}, indent=1) + "\n")
     for r in rows:
         print(f"  {r['style']}: {'same' if r['same'] else 'DIFFERENT'} {r.get('why') or r.get('differ_at') or ''}")
-    print("Rule 1: " + ("play unchanged" if ok else "PLAY CHANGED: stop and tell Claude"))
+    print("Rule 1: " + ("play unchanged" if ok else "PLAY CHANGED: stop and inspect"))
     return 0 if ok else 1
 
 

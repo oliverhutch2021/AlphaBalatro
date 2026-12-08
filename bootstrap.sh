@@ -11,11 +11,10 @@ say "Git settings for a Windows-drive checkout used from Linux"
 git config core.autocrlf false
 git config core.fileMode false
 if [ -z "$(git config user.email || true)" ]; then
-  # results are committed as the repo's owner: the global identity if set, else the latest non-Claude
-  # author of this repo, else of the sibling monopoly-strategy repo
-  who=$(git log --format='%an|%ae' | awk -F'|' '$2 != "noreply@anthropic.com" {print; exit}' || true)
+  # results are committed as the repo's owner: the global identity if set, else the latest author of this repo
+  who=$(git log --format='%an|%ae' | head -n 1 || true)
   if [ -z "$who" ] && [ -d ../monopoly-strategy/.git ]; then
-    who=$(git -C ../monopoly-strategy log --format='%an|%ae' | awk -F'|' '$2 != "noreply@anthropic.com" {print; exit}' || true)
+    who=$(git -C ../monopoly-strategy log --format='%an|%ae' | head -n 1 || true)
   fi
   if [ -n "$who" ]; then
     name=${who%|*}; email=${who##*|}

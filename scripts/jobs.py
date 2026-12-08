@@ -1,6 +1,6 @@
 """Run the heavy jobs on the PC: resumable, low priority, and self-reporting.
 
-    python scripts/jobs.py sync          # fast-forward main to the code Claude left in .sync/claude.bundle
+    python scripts/jobs.py sync          # fast-forward main to the latest bundle in .sync/update.bundle
     python scripts/jobs.py run smoke     # run (or resume) a job; `make smoke` calls this
     python scripts/jobs.py status        # which steps of which jobs are done
 
@@ -14,7 +14,7 @@ code it ran and its options. make watch charts these as the bot's progress.
 When every step has finished, the job
   1. writes a stamp to results/runs/<job>.json (commit, machine, Python, Rust, GPU, timings),
   2. commits everything under results/ on main,
-  3. writes .sync/from-pc.bundle (your new commits) and .sync/DONE-<job>.txt for Claude to read.
+  3. writes .sync/from-pc.bundle (your new commits) and .sync/DONE-<job>.txt.
 
 Same mechanics as monopoly-strategy's runner; steps can also be plain commands (cargo, make).
 """
@@ -821,21 +821,21 @@ def is_ancestor(a: str, b: str) -> bool:
 
 
 def fetch_bundle() -> bool:
-    """Fetch Claude's bundle into refs/remotes/claude/main. True if it holds code main doesn't have yet."""
-    bundle = SYNC / "claude.bundle"
+    """Fetch the update bundle into refs/remotes/update/main. True if it holds code main doesn't have yet."""
+    bundle = SYNC / "update.bundle"
     if not bundle.exists():
         return False
     git("bundle", "verify", "--quiet", str(bundle))
-    git("fetch", "--quiet", str(bundle), "+main:refs/remotes/claude/main")
-    return not is_ancestor("refs/remotes/claude/main", "HEAD")
+    git("fetch", "--quiet", str(bundle), "+main:refs/remotes/update/main")
+    return not is_ancestor("refs/remotes/update/main", "HEAD")
 
 
 def sync() -> None:
-    if not (SYNC / "claude.bundle").exists():
-        raise SystemExit("No .sync/claude.bundle yet: nothing to sync.")
+    if not (SYNC / "update.bundle").exists():
+        raise SystemExit("No .sync/update.bundle yet: nothing to sync.")
     require_main()
     if not fetch_bundle():
-        print("Already up to date with Claude's latest code.")
+        print("Already up to date with the latest code bundle.")
         return
     changed = dirty_tracked(exclude_results=False)
     if changed:
@@ -843,25 +843,25 @@ def sync() -> None:
                          + "\n  ".join(changed[:20])
                          + "\nIf a job was interrupted, finish it first (rerun its make command). "
                            "Otherwise commit or stash the changes and run `make sync` again.")
-    base = "refs/remotes/claude/main"
+    base = "refs/remotes/update/main"
     if is_ancestor("HEAD", base):
         git("merge", "--ff-only", "--quiet", base)
         print(f"Updated to {git('log', '-1', '--format=%h %s')}")
         return
-    # main has commits Claude hasn't seen yet. If they only add results, replay them on top of the new code.
+    # main has local commits. If they only add results, replay them on top of the new code.
     local = [f for f in git("diff", "--name-only", f"{base}...HEAD").splitlines() if f]
     if local and all(f.startswith("results/") for f in local):
         r = subprocess.run(["git", "rebase", "--quiet", base], cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
             subprocess.run(["git", "rebase", "--abort"], cwd=ROOT, capture_output=True)
-            raise SystemExit("Your results commits clash with Claude's newer code, so nothing was changed. "
-                             "Tell Claude; .sync/from-pc.bundle carries your results.")
+            raise SystemExit("Your results commits clash with the newer code bundle, so nothing was changed. "
+                             ".sync/from-pc.bundle carries your results.")
         git("bundle", "create", "--quiet", str(SYNC / "from-pc.bundle"), f"{base}..main")
-        print(f"Updated to Claude's latest code and replayed your results on top: "
+        print(f"Updated to the latest code bundle and replayed your results on top: "
               f"{git('log', '-1', '--format=%h %s')}")
         return
-    raise SystemExit("Your main has commits Claude hasn't seen that change more than results/, so it can't "
-                     "update automatically. Tell Claude; .sync/from-pc.bundle carries them.")
+    raise SystemExit("Your main has local commits that change more than results/, so it can't "
+                     "update automatically. .sync/from-pc.bundle carries them.")
 
 
 def load_state(job: str) -> dict | None:
@@ -1013,9 +1013,9 @@ def run(job: str, force: bool, watch: bool = True) -> None:
     require_main()
     if load_state(job):  # resuming: finish on the job's own code, even if newer code is waiting
         if fetch_bundle():
-            print("Note: newer code from Claude is waiting. Finishing this job on its original code first; "
+            print("Note: a newer code bundle is waiting. Finishing this job on its original code first; "
                   "run `make sync` afterwards.")
-    elif (SYNC / "claude.bundle").exists():
+    elif (SYNC / "update.bundle").exists():
         before = git("rev-parse", "HEAD")
         sync()
         if git("rev-parse", "HEAD") != before and not os.environ.get("BM_JOBS_REEXEC"):
@@ -1140,7 +1140,7 @@ def finish(job: str, st: dict) -> None:
     if git("diff", "--cached", "--name-only"):
         git("commit", "--quiet", "-m", f"results({job}): {stamp['machine']['cpu_threads']} threads, "
                                        f"code {st['commit'][:9]}")
-    base = "refs/remotes/claude/main"
+    base = "refs/remotes/update/main"
     has_base = subprocess.run(["git", "rev-parse", "--verify", "--quiet", base], cwd=ROOT,
                               stdout=subprocess.DEVNULL).returncode == 0
     rng = f"{base}..main" if has_base and git("rev-list", "--count", f"{base}..main") != "0" else "main"
@@ -1155,7 +1155,7 @@ def finish(job: str, st: dict) -> None:
     lines += [f"  {k}: {v}" for k, v in stamp["steps"].items()]
     (SYNC / f"DONE-{job}.txt").write_text("\n".join(lines) + "\n")
     (STATE / f"{job}.json").unlink(missing_ok=True)
-    print("\n".join(["", *lines, "", "All done. Tell Claude in the chat; the results are in .sync/ for it to read."]))
+    print("\n".join(["", *lines, "", "All done. Results are saved in .sync/."]))
 
 
 def status() -> None:

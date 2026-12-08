@@ -43,7 +43,7 @@ test: build  ## Run all tests, Rust and Python (the engine module rebuilt first,
 doctor:  ## Check this machine and print a pass/warn/fail table
 	$(PY) scripts/doctor.py
 
-sync:  ## Fast-forward to the code Claude left in .sync/claude.bundle
+sync:  ## Fast-forward to the latest code bundle in .sync/update.bundle
 	$(PY) scripts/jobs.py sync
 
 status:  ## Show which job steps are done
