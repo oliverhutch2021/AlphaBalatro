@@ -41,7 +41,7 @@ One neural network (trained **purely on Gold Stake**) evaluated zero-shot on **1
 ## From Day 1 to Today: Full Bot Evolution
 
 <p align="center">
-  <img src="docs/assets/evolution-chart.png" alt="AlphaBalatro Evolution from Day 1 to Today" width="100%">
+  <img src="docs/assets/evolution-chart.png?v=2" alt="AlphaBalatro Evolution from Day 1 to Today" width="100%">
 </p>
 
 ---
