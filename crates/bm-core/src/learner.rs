@@ -764,13 +764,16 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
                     Boss::AmberAcorn if b.jokers.len() > 1 => {
                         // Fair-copy shuffled joker order: Amber Acorn flips and shuffles all jokers at blind
                         // start, preventing optimal left-to-right +Mult -> xMult ordering. Deterministically
-                        // reverse/rotate across deals (never touching hidden sort_id) so boss_clear reflects
-                        // realistic shuffled-order scoring before entering Ante 8 Boss.
+                        // reverse/rotate across deals (never touching hidden sort_id) and mark face_down so
+                        // `learner_quick_best` scores the shuffled order without re-optimizing it.
                         if deal_idx % 2 == 1 {
                             b.jokers.reverse();
                         } else {
                             let rot = (deal_idx / 2 + 1) % b.jokers.len();
                             b.jokers.rotate_left(rot);
+                        }
+                        for j in &mut b.jokers {
+                            j.face_down = true;
                         }
                         b.refresh_frame_values();
                     }
@@ -788,8 +791,8 @@ fn boss_deal_ln(c: &Run, run_in_round: bool, boss: Boss, deal_idx: usize, plain_
                         b.card_mut(id).forced = true;
                     }
                     Boss::VerdantLeaf => {
-                        if let Some(m) = crate::teacher::verdant_sale(b) {
-                            let _ = crate::env::apply(b, m.0, m.1);
+                        if let Some(idx) = smart_verdant_sale(b) {
+                            let _ = crate::env::apply(b, crate::env::MoveKind::SellJoker, idx as u64);
                         }
                     }
                     _ => {}
@@ -871,15 +874,10 @@ pub fn fast_capacity_with_previews(
     let mut boss_lns = Vec::with_capacity(deals as usize);
     let mut saved_deals: Vec<(Run, f64, f64)> = Vec::new();
     for k in 0..deals {
-        let Some(mut c) = next_round_fair(run, salt.wrapping_add(k.wrapping_mul(0x9E37_79B9)))
+        let Some(c) = next_round_fair(run, salt.wrapping_add(k.wrapping_mul(0x9E37_79B9)))
         else {
             return (None, previews);
         };
-        while let Some(m) = crate::teacher::reorder(&c) {
-            if crate::env::apply(&mut c, m.0, m.1).is_err() {
-                break;
-            }
-        }
         let best = learner_quick_best(&c);
         let hands = c.hands_left.max(1) as f64;
         let ln_k = (best.max(1.0) * hands).ln();
@@ -965,11 +963,6 @@ pub fn fast_capacity_with_previews(
                         t.jokers.push(joker.clone());
                     }
                     t.refresh_frame_values();
-                    while let Some(mv) = crate::teacher::reorder(t) {
-                        if crate::env::apply(t, mv.0, mv.1).is_err() {
-                            break;
-                        }
-                    }
                     let best = learner_quick_best(t);
                     let hands = t.hands_left.max(1) as f64;
                     let new_ln = (best.max(1.0) * hands).ln();
@@ -1041,6 +1034,10 @@ pub fn can_swap_pack_joker(run: &Run, card: &crate::packs::PackCard) -> bool {
 /// Small tie-breaker bonus (in ln-score units) so atomic swap replaces dead Perishables/Rentals before
 /// non-scoring utility/econ jokers when deal-0 scoring loss is equal. Uses only visible screen facts.
 fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
+    swap_keep_bonus_ctx(j, 0, 4)
+}
+
+fn swap_keep_bonus_ctx(j: &crate::jokers::Joker, n_copy: usize, ante: i32) -> f64 {
     use crate::joker_data::JokerKind as J;
     if j.debuffed && j.perishable && j.perish_tally <= 0 {
         return -10.0;
@@ -1055,44 +1052,69 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
     if j.perishable && j.perish_tally <= 1 {
         b -= 0.10;
     }
+    let copy_scale = 1.0 + 0.75 * (n_copy.min(2) as f64);
     b += match j.kind {
+        // Premier copy/legendary engines: never sacrifice to flat +Mult fillers.
         J::Perkeo
         | J::Chicot
         | J::Blueprint
         | J::Brainstorm
         | J::Triboulet
         | J::Yorick
-        | J::Caino
-        | J::BurntJoker
-        | J::DNA
-        | J::TradingCard
-        | J::Certificate
-        | J::Astronomer
-        | J::Vagabond
-        | J::FourFingers
-        | J::Shortcut
-        | J::SmearedJoker
-        | J::Splash
-        | J::Pareidolia
-        | J::OopsAllSixes
-        | J::Showman => 0.25,
+        | J::Caino => 1.60,
+        // Multi-hand / conditional xMult jokers that a 1-hand deal preview underestimates
+        // (e.g. Card Sharp = x3 -> ln(3)=1.10, and with Blueprint copying it on Hand 2+ = x9 -> ln(9)=2.20!).
+        J::CardSharp
+        | J::Acrobat
+        | J::Blackboard
+        | J::Cavendish
+        | J::Burglar
+        | J::Dusk
+        | J::SteelJoker
+        | J::TheDuo
+        | J::TheTrio
+        | J::TheFamily
+        | J::TheOrder
+        | J::TheTribe => 1.05 * copy_scale,
+        J::MrBones => if ante >= 5 { 1.65 } else { 0.85 },
+        J::BaseballCard => 1.05 * copy_scale,
+        // Core scaling & deck-engine jokers
         J::Hologram
         | J::Constellation
-        | J::Campfire
         | J::Vampire
-        | J::RideTheBus
-        | J::SquareJoker
-        | J::WeeJoker
-        | J::Madness
-        | J::DriversLicense
+        | J::Campfire
         | J::Obelisk
         | J::LuckyCat
         | J::GlassJoker
-        | J::Throwback
-        | J::Cartomancer
+        | J::Madness
+        | J::DriversLicense
+        | J::BurntJoker
+        | J::DNA
+        | J::Certificate
+        | J::TradingCard
+        | J::Vagabond
         | J::HangingChad
+        | J::Photograph
         | J::Mime
-        | J::Baron => 0.20,
+        | J::Baron
+        | J::RedCard
+        | J::GreenJoker
+        | J::SpareTrousers
+        | J::FlashCard
+        | J::Runner
+        | J::Bull
+        | J::Bootstraps
+        | J::Throwback
+        | J::RideTheBus
+        | J::SquareJoker
+        | J::WeeJoker
+        | J::Astronomer
+        | J::Cartomancer
+        | J::FourFingers
+        | J::Shortcut
+        | J::SmearedJoker
+        | J::Pareidolia => 0.65,
+        // Econ / support jokers
         J::Rocket
         | J::ToTheMoon
         | J::Cloud9
@@ -1108,7 +1130,12 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
         | J::RoughGem
         | J::MidasMask
         | J::Matador
-        | J::Luchador => 0.10,
+        | J::Luchador
+        | J::Castle
+        | J::Supernova
+        | J::Splash
+        | J::OopsAllSixes
+        | J::Showman => 0.35,
         _ => 0.0,
     };
     b
@@ -1117,6 +1144,7 @@ fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
 /// Choose the single weakest swappable held joker on a pre-dealt fair round `deal` (for both shop previews
 /// and atomic full-slot `Buy`/`PackChoose` execution). Deterministic by slot index; never reads `sort_id`.
 pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option<usize> {
+    use crate::joker_data::JokerKind as J;
     thread_local! {
         static SWAP_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
     }
@@ -1124,6 +1152,11 @@ pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option
         let mut slot = cell.borrow_mut();
         let mut best_idx: Option<usize> = None;
         let mut best_val = f64::NEG_INFINITY;
+        let n_copy = run
+            .jokers
+            .iter()
+            .filter(|j| !j.debuffed && matches!(j.kind, J::Blueprint | J::Brainstorm))
+            .count();
         for (idx, held) in run.jokers.iter().enumerate() {
             if !is_swappable_joker(held) {
                 continue;
@@ -1145,12 +1178,8 @@ pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option
                 t.jokers.remove(idx);
             }
             t.refresh_frame_values();
-            while let Some(m) = crate::teacher::reorder(t) {
-                if crate::env::apply(t, m.0, m.1).is_err() {
-                    break;
-                }
-            }
-            let sc = learner_quick_best(t).max(1.0).ln() - swap_keep_bonus(held);
+            let hands = (t.hands_per_round.max(1) + 3 * t.count_jokers(J::Burglar) as i32).max(1) as f64;
+            let sc = (learner_quick_best(t).max(1.0) * hands).ln() - swap_keep_bonus_ctx(held, n_copy, run.ante);
             if sc > best_val + 1e-12 {
                 best_val = sc;
                 best_idx = Some(idx);
@@ -2819,6 +2848,37 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
             out.truncate(DISCARD_CANDS);
         }
     }
+    // Deep Deck-Power Dig (Steel / Blue Seal / Glass / Gold cards still sitting in draw pile):
+    // When >= 2 high-value cards remain unseen in the pile, surface a pure max-5 trash discard keeping only
+    // `worth_holding` cards so Pair/High Card builds can dig directly for Blue Seals, Steel, and Glass!
+    let power_in_pile = pile_cards
+        .iter()
+        .filter(|c| {
+            c.seal == crate::card::Seal::Blue
+                || matches!(
+                    c.enhancement,
+                    crate::card::Enhancement::Steel | crate::card::Enhancement::Glass | crate::card::Enhancement::Gold
+                )
+        })
+        .count();
+    if power_in_pile >= 2 {
+        let mask = crate::planner::throw_smart(&fair, &hand, 0);
+        if mask.count_ones() >= 4 && !out.iter().any(|d| d.mask == mask) {
+            let cand = DiscardCand {
+                mask,
+                plan: 0,
+                kept: (fair.hand.len() as u32).saturating_sub(mask.count_ones()),
+                need: 1,
+                outs: in_pile(power_in_pile),
+                pile,
+            };
+            if out.len() < DISCARD_CANDS {
+                out.push(cand);
+            } else {
+                out[DISCARD_CANDS - 1] = cand;
+            }
+        }
+    }
     out
 }
 
@@ -4482,6 +4542,67 @@ mod tests {
             "The Water should lower Banner boss margin vs Hook: water={} hook={}",
             cap_water.margin[1],
             cap_w_hook.margin[1]
+        );
+    }
+
+    #[test]
+    fn round13_swap_burglar_cardsharp_and_deck_power_dig() {
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+        use crate::env::MoveKind;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Atomic swap in Ante 6 must keep Burglar (+3 hands) & CardSharp (x3) & MrBones & Blueprint over plain Joker.
+        let mut r1 = Run::new(crate::RunConfig::new("R13SWAP"));
+        r1.ante = 6;
+        r1.jokers = vec![
+            Joker::new(J::Burglar, 1),
+            Joker::new(J::CardSharp, 2),
+            Joker::new(J::MrBones, 3),
+            Joker::new(J::Blueprint, 4),
+            Joker::new(J::Joker, 5), // slot 4: plain +4 Mult filler
+        ];
+        let drop1 = best_swap_out_joker(&r1, 77, None);
+        assert_eq!(
+            drop1,
+            Some(4),
+            "Atomic swap must sacrifice plain Joker (slot 4), never Burglar/CardSharp/MrBones/Blueprint: {drop1:?}"
+        );
+
+        // 2. Deep Deck-Power Dig: when >= 2 Steel/Blue Seal cards remain in deck, discard_candidates surfaces
+        //    a max-5 trash discard keeping held Steel/Blue Seal intact.
+        let mut r2 = Run::new(crate::RunConfig::new("R13DIG2"));
+        crate::env::apply(&mut r2, MoveKind::SelectBlind, 0).unwrap();
+        // Put 3 Steel cards in the draw pile
+        for &cid in r2.deck.clone().iter().take(3) {
+            r2.card_mut(cid).enhancement = Enhancement::Steel;
+        }
+        // Hand: 1 Blue Seal Ace (keep!) + 1 Steel King (keep!) + 6 plain cards (including a Pair of 4s)
+        let specs = [
+            (Rank::Ace, Suit::Spades, Seal::Blue, Enhancement::None),
+            (Rank::King, Suit::Hearts, Seal::None, Enhancement::Steel),
+            (Rank::Four, Suit::Clubs, Seal::None, Enhancement::None),
+            (Rank::Four, Suit::Diamonds, Seal::None, Enhancement::None),
+            (Rank::Two, Suit::Spades, Seal::None, Enhancement::None),
+            (Rank::Seven, Suit::Hearts, Seal::None, Enhancement::None),
+            (Rank::Nine, Suit::Clubs, Seal::None, Enhancement::None),
+            (Rank::Ten, Suit::Diamonds, Seal::None, Enhancement::None),
+        ];
+        r2.hand.truncate(specs.len());
+        for (i, &(rank, suit, seal, enh)) in specs.iter().enumerate() {
+            let c = r2.card_mut(r2.hand[i]);
+            c.rank = rank;
+            c.suit = suit;
+            c.original_suit = suit;
+            c.seal = seal;
+            c.enhancement = enh;
+            c.face_down = false;
+            c.debuffed = false;
+        }
+        let dc2 = discard_candidates(&r2, 55);
+        assert!(
+            dc2.iter().any(|d| d.mask.count_ones() == 5 && (d.mask & 0b11) == 0),
+            "Should surface a 5-card deck-power dig keeping Blue Seal (bit 0) & Steel (bit 1): {dc2:?}"
         );
     }
 }
