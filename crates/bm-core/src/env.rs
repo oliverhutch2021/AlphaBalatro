@@ -1339,6 +1339,33 @@ pub fn learner_kinds_full(
                 }
             }
         }
+        // In Shop without Campfire, selling a consumable while a consumable slot is already open and no shop
+        // purchase (row item, booster, voucher, or reroll) lies within selling reach is strictly wasteful: keep
+        // the Tarot/Planet/Spectral for the next round (or buy/use) instead of dumping it for $1.
+        if run.phase == Phase::Shop
+            && k[MoveKind::SellConsumable as usize]
+            && run.consumables.len() < run.consumable_slots.max(0) as usize
+            && !run
+                .jokers
+                .iter()
+                .any(|j| j.kind == crate::joker_data::JokerKind::Campfire && !j.debuffed)
+        {
+            let spend = run.spendable();
+            let sell_sum: i64 = run.consumables.iter().map(|c| c.sell_cost.max(0)).sum();
+            let within_reach = |cost: i64| cost > spend && cost <= spend + sell_sum;
+            let helps_buy = within_reach(run.reroll_cost)
+                || run.shop.as_ref().is_some_and(|sh| {
+                    sh.row.iter().any(|r| within_reach(r.cost))
+                        || sh.vouchers.iter().any(|v| within_reach(v.cost))
+                        || sh
+                            .boosters
+                            .iter()
+                            .any(|b| b.as_ref().is_some_and(|b| within_reach(b.cost)))
+                });
+            if !helps_buy {
+                k[MoveKind::SellConsumable as usize] = false;
+            }
+        }
     }
     if !skips {
         k[MoveKind::SkipBlind as usize] = false;
@@ -2316,5 +2343,66 @@ mod learner_tests {
             apply(&mut replay2, MoveKind::from_index(mk).unwrap(), marg).unwrap();
         }
         assert_eq!(replay2.money, e2.run.money);
+    }
+
+    #[test]
+    fn shop_sell_consumable_masked_when_open_slot_and_no_reach() {
+        use crate::card::Edition;
+        use crate::content::ConsumableKind as C;
+        use crate::create::Consumable;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        let mk = |kind: C, sort_id: u64| Consumable {
+            kind,
+            sort_id,
+            edition: Edition::None,
+            extra_value: 0,
+            cost: 3,
+            sell_cost: 1,
+        };
+        let mut e = Env::new(103, 1);
+        e.auto = true;
+        apply(&mut e.run, MoveKind::SelectBlind, 0).unwrap();
+        e.run.round_chips = e.run.blind.as_ref().unwrap().chips + 100.0;
+        apply(&mut e.run, MoveKind::Play, 0b1u64).unwrap();
+        apply(&mut e.run, MoveKind::CashOut, 0).unwrap();
+        assert_eq!(e.run.phase, Phase::Shop);
+        e.run.money = 30;
+        e.run.consumable_slots = 2;
+        e.run.consumables = vec![mk(C::Death, 1)];
+
+        // 1. Open slot + rich (no shop item within $1 sell reach) + no Campfire => SellConsumable masked!
+        let k1 = learner_kinds_full(&e.run, true, true, true);
+        assert!(
+            !k1[MoveKind::SellConsumable as usize],
+            "Open-slot rich Shop without Campfire must mask SellConsumable"
+        );
+
+        // 2. Full consumable slots => SellConsumable allowed!
+        e.run.consumables.push(mk(C::Tower, 2));
+        let k2 = learner_kinds_full(&e.run, true, true, true);
+        assert!(
+            k2[MoveKind::SellConsumable as usize],
+            "Full-slot Shop must allow SellConsumable"
+        );
+        e.run.consumables.pop();
+
+        // 3. Active Campfire => SellConsumable allowed!
+        e.run.jokers.push(Joker::new(J::Campfire, 9));
+        let k3 = learner_kinds_full(&e.run, true, true, true);
+        assert!(
+            k3[MoveKind::SellConsumable as usize],
+            "Shop with Campfire must allow SellConsumable"
+        );
+        e.run.jokers.pop();
+
+        // 4. Selling reaches reroll cost ($4 money + $1 sell == $5 reroll) => SellConsumable allowed!
+        e.run.money = e.run.reroll_cost - 1;
+        let k4 = learner_kinds_full(&e.run, true, true, true);
+        assert!(
+            k4[MoveKind::SellConsumable as usize],
+            "Shop where selling reaches reroll/item cost must allow SellConsumable"
+        );
     }
 }

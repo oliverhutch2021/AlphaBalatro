@@ -46,7 +46,29 @@ S_TIER_VOUCHERS: frozenset[str] = frozenset({
     "v_money_tree",
 })
 SEAL_SPECTRALS: frozenset[str] = frozenset({"c_trance", "c_medium", "c_deja_vu", "c_talisman"})
-STIER_KEEP_TAROTS: frozenset[str] = frozenset({"c_death", "c_hanged_man", "c_chariot", "c_justice", "c_strength"})
+STIER_KEEP_TAROTS: frozenset[str] = frozenset({
+    "c_death",
+    "c_hanged_man",
+    "c_chariot",
+    "c_justice",
+    "c_strength",
+    "c_empress",
+    "c_heirophant",
+    "c_magician",
+    "c_devil",
+    "c_lovers",
+    "c_sun",
+    "c_moon",
+    "c_star",
+    "c_world",
+    "c_tower",
+    "c_cryptid",
+    "c_deja_vu",
+    "c_trance",
+    "c_medium",
+    "c_talisman",
+    "c_aura",
+})
 UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_blueprint",
     "j_brainstorm",
@@ -72,6 +94,8 @@ UNDERBOUGHT_S_JOKERS: frozenset[str] = frozenset({
     "j_four_fingers",
     "j_luchador",
     "j_ceremonial",
+    "j_trading",
+    "j_glass",
 })
 SPEND_KINDS: tuple[int, ...] = (tp.BUY, tp.OPEN_BOOSTER, tp.REDEEM_VOUCHER, tp.REROLL)
 
@@ -196,7 +220,7 @@ def _harvest_states(
                                 break
                 if legal[i, tp.BUY_AND_USE] and money >= 12.0 and len(buckets["buy_and_use"]) < 300:
                     buckets["buy_and_use"].append((obs[i].copy(), legal[i].copy()))
-                if legal[i, tp.SELL_CONSUMABLE] and money >= 6.0 and len(buckets["keep_tarot"]) < 300:
+                if legal[i, tp.SELL_CONSUMABLE] and money >= 3.0 and len(buckets["keep_tarot"]) < 400:
                     has_camp = False
                     if campfire_tok >= 0:
                         for js in range(j_slots):
@@ -216,21 +240,23 @@ def _harvest_states(
                         if has_stier:
                             buckets["keep_tarot"].append((obs[i].copy(), legal[i].copy()))
                 can_spend = any(bool(legal[i, k]) for k in SPEND_KINDS)
-                late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.50
-                early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
                 has_bull_bs = False
-                if an == 8 and money >= 12.0 and boss_clear < 0.90:
-                    for js in range(j_slots):
-                        jf = obs[i, j_off + js * jw : j_off + (js + 1) * jw]
-                        if jf[0] > 0.5 and round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2)) in bull_bs_toks:
-                            has_bull_bs = True
-                            break
-                ante8_burn = an == 8 and not has_bull_bs and money >= 12.0 and boss_clear < 0.90
+                for js in range(j_slots):
+                    jf = obs[i, j_off + js * jw : j_off + (js + 1) * jw]
+                    if jf[0] > 0.5 and round(float(jf[SCHEMA.JOKER_ID_SCALAR]) * (len(jkeys) + 2)) in bull_bs_toks:
+                        has_bull_bs = True
+                        break
+                late_burn = an >= 4 and money >= 20.0 and boss_clear < 0.55
+                # Above interest cap ($35+ without Bull/Bootstraps) on Antes 4-7 with <85% boss clear:
+                # excess dollars earn $0 extra interest and should buy upgrades/rerolls!
+                excess_burn = an >= 4 and an <= 7 and not has_bull_bs and money >= 35.0 and boss_clear < 0.85
+                early_burn = an <= 3 and money >= 15.0 and j_len[i] < j_cap[i] and next_clear < 0.70
+                ante8_burn = an == 8 and not has_bull_bs and money >= 10.0 and boss_clear < 0.99
                 if (
                     legal[i, tp.LEAVE_SHOP]
                     and can_spend
-                    and (late_burn or early_burn or ante8_burn)
-                    and len(buckets["cash_burn"]) < 500
+                    and (late_burn or excess_burn or early_burn or ante8_burn)
+                    and len(buckets["cash_burn"]) < 600
                 ):
                     buckets["cash_burn"].append((obs[i].copy(), legal[i].copy()))
             elif ph == 4:
@@ -405,13 +431,13 @@ def run_awaken(a: argparse.Namespace) -> None:
     tgt_sw_s = ref_mix(b_sw_s, tp.BUY, 0.20)
     tgt_sw_p = ref_mix(b_sw_p, tp.PACK_CHOOSE, 0.20)
     tgt_vouch = ref_mix(b_vouch, tp.REDEEM_VOUCHER, 0.25)
-    tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.30)
+    tgt_burn = _build_cash_burn_target(torch, ref_model, b_burn, 0.45)
     tgt_rboss = ref_mix(b_rboss, tp.REROLL_BOSS, 0.25)
     tgt_pseal = ref_mix(b_pseal, tp.PACK_CHOOSE, 0.25)
     tgt_sjok = ref_mix(b_sjok, tp.BUY, 0.30)
     tgt_bau = ref_mix(b_bau, tp.BUY_AND_USE, 0.20)
     tgt_upk = ref_mix(b_upk, tp.USE_CONSUMABLE, 0.25)
-    tgt_ktarot = _build_keep_tarot_target(torch, ref_model, b_ktarot, 0.50)
+    tgt_ktarot = _build_keep_tarot_target(torch, ref_model, b_ktarot, 0.70)
 
     def report(tag: str) -> None:
         model.eval()
@@ -521,13 +547,13 @@ def run_awaken(a: argparse.Namespace) -> None:
         step_term(b_sw_s, tgt_sw_s, tp.BUY, "shop_row", 0.8, 0.35)
         step_term(b_sw_p, tgt_sw_p, tp.PACK_CHOOSE, "pack", 0.8, 0.35)
         step_term(b_vouch, tgt_vouch, tp.REDEEM_VOUCHER, "shop_vouchers", 1.0, 0.45)
-        step_term(b_burn, tgt_burn, None, None, 1.0, 0.0)
+        step_term(b_burn, tgt_burn, None, None, 1.4, 0.0)
         step_term(b_rboss, tgt_rboss, tp.REROLL_BOSS, None, 0.8, 0.0)
         step_term(b_pseal, tgt_pseal, tp.PACK_CHOOSE, "pack", 0.9, 0.45)
         step_term(b_sjok, tgt_sjok, tp.BUY, "shop_row", 1.0, 0.45)
         step_term(b_bau, tgt_bau, tp.BUY_AND_USE, None, 0.7, 0.0)
         step_term(b_upk, tgt_upk, tp.USE_CONSUMABLE, None, 0.7, 0.0)
-        step_term(b_ktarot, tgt_ktarot, None, None, 0.9, 0.0)
+        step_term(b_ktarot, tgt_ktarot, None, None, 1.1, 0.0)
 
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()

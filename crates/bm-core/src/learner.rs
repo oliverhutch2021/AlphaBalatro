@@ -273,9 +273,38 @@ pub fn best_play_order(
     })
 }
 
+/// Card-scoring or held-in-hand xMult jokers whose relative position against card/held +Mult jokers matters.
+fn is_card_xmult_joker(k: crate::joker_data::JokerKind) -> bool {
+    use crate::joker_data::JokerKind as J;
+    matches!(
+        k,
+        J::Photograph | J::Triboulet | J::Bloodstone | J::AncientJoker | J::TheIdol | J::Baron
+    )
+}
+
+/// Card-scoring or held-in-hand +Mult jokers that should trigger left of card/held xMult jokers.
+fn is_card_plus_mult_joker(k: crate::joker_data::JokerKind) -> bool {
+    use crate::joker_data::JokerKind as J;
+    matches!(
+        k,
+        J::SmileyFace
+            | J::EvenSteven
+            | J::Fibonacci
+            | J::Scholar
+            | J::GreedyJoker
+            | J::LustyJoker
+            | J::WrathfulJoker
+            | J::GluttonousJoker
+            | J::WalkieTalkie
+            | J::OnyxAgate
+            | J::ShootTheMoon
+            | J::RaisedFist
+    )
+}
+
 /// Whether per-hand joker ordering can improve score on `run` (active Blueprint/Brainstorm, Baseball Card,
-/// Polychrome/Holographic editions, or Ceremonial Dagger +Mult alongside an xMult/Polychrome joker, with all
-/// jokers face-up).
+/// Polychrome/Holographic editions, Ceremonial Dagger +Mult alongside xMult, or card/held +Mult alongside
+/// card/held xMult, with all jokers face-up).
 pub fn joker_order_matters(run: &Run) -> bool {
     use crate::card::Edition;
     use crate::joker_data::JokerKind as J;
@@ -287,6 +316,16 @@ pub fn joker_order_matters(run: &Run) -> bool {
             && (matches!(j.kind, J::Blueprint | J::Brainstorm | J::BaseballCard)
                 || matches!(j.edition, Edition::Polychrome | Edition::Holographic))
     }) {
+        return true;
+    }
+    // Card-scoring / held-in-hand +Mult (Smiley Face, Even Steven, Shoot the Moon, etc.) must sit left of
+    // card-scoring / held-in-hand xMult (Photograph, Triboulet, Bloodstone, Ancient, Idol, Baron).
+    if run.jokers.iter().any(|j| !j.debuffed && is_card_xmult_joker(j.kind))
+        && run
+            .jokers
+            .iter()
+            .any(|j| !j.debuffed && is_card_plus_mult_joker(j.kind))
+    {
         return true;
     }
     // Ceremonial Dagger is pinned far-right between rounds to avoid destroying jokers on SelectBlind,
@@ -303,8 +342,8 @@ pub fn joker_order_matters(run: &Run) -> bool {
 }
 
 /// Optimal per-hand joker ordering when active Blueprint/Brainstorm, Baseball Card, Polychrome/Holographic
-/// editions, or Ceremonial Dagger + xMult are held. Deterministic purely over visible joker slot indices (never
-/// hidden `sort_id`), and skipped if any joker is face-down (Amber Acorn). Reuses a thread-local scratch `Run`.
+/// editions, Ceremonial Dagger + xMult, or card/held +Mult + xMult are held. Deterministic purely over visible
+/// joker slot indices (never hidden `sort_id`), and skipped if any joker is face-down (Amber Acorn).
 pub fn best_joker_order_for_play(
     fair: &Run,
     mask: u64,
@@ -320,6 +359,11 @@ pub fn best_joker_order_for_play(
         .jokers
         .iter()
         .any(|j| !j.debuffed && j.kind == J::BaseballCard);
+    let is_mult_step = |j: &crate::jokers::Joker| -> bool {
+        crate::teacher::multiplies(j.kind)
+            || j.edition == Edition::Polychrome
+            || (has_baseball && j.kind.info().rarity == 2)
+    };
     let mut prints: Vec<usize> = Vec::new();
     let mut storms: Vec<usize> = Vec::new();
     let mut rest: Vec<usize> = Vec::new();
@@ -332,36 +376,46 @@ pub fn best_joker_order_for_play(
             _ => rest.push(i),
         }
     }
-    // Tier 0: plain non-mult (non-Baseball-Uncommon) -> Tier 1/2: Poly/Baseball-Uncommon non-mult (Holo first)
-    // -> Tier 3: Holographic xMult (so +10 Mult is multiplied by plain xMults to its right) -> Tier 4: plain xMult.
+    // Tier 0: plain non-mult, non-card-xMult (includes Smiley Face / Even Steven / etc.)
+    // -> Tier 1: plain card-xMult (Photograph / Triboulet / Bloodstone / Ancient / Idol / Baron)
+    // -> Tier 2/3: Poly/Baseball-Uncommon non-joker-xMult (Holo first)
+    // -> Tier 4: Holographic joker-phase xMult -> Tier 5: plain/Poly/Baseball joker-phase xMult.
     rest.sort_by_key(|&i| {
         let j = &fair.jokers[i];
         let mult = crate::teacher::multiplies(j.kind);
         let poly_or_unc = j.edition == Edition::Polychrome || (has_baseball && j.kind.info().rarity == 2);
         let holo = j.edition == Edition::Holographic;
-        let tier = match (mult, poly_or_unc, holo) {
-            (false, false, _) => 0u8,
-            (false, true, true) => 1u8,
-            (false, true, false) => 2u8,
-            (true, _, true) => 3u8,
-            (true, _, false) => 4u8,
+        let cxm = is_card_xmult_joker(j.kind);
+        let tier = match (mult, poly_or_unc, holo, cxm) {
+            (false, false, _, false) => 0u8,
+            (false, false, _, true) => 1u8,
+            (false, true, true, _) => 2u8,
+            (false, true, false, _) => 3u8,
+            (true, _, true, _) => 4u8,
+            (true, _, false, _) => 5u8,
         };
         (tier, i)
     });
 
-    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(12);
+    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(16);
+    let mut push_order = |cand: Vec<usize>| {
+        if !orders.contains(&cand) {
+            orders.push(cand);
+        }
+    };
     if prints.is_empty() && storms.is_empty() {
         let mut canon = Vec::with_capacity(n);
         canon.extend_from_slice(&rest);
-        orders.push(canon.clone());
-        // Also test moving each Polychrome / Holographic / Baseball-Uncommon joker to the front or back of `rest`
-        // (e.g., Polychrome +Mult left of Polychrome Chips, or Baseball-Uncommon +Mult left of Uncommon Chips).
+        push_order(canon.clone());
+        // Also test moving each Polychrome / Holographic / Baseball-Uncommon / card-xMult joker to the front or
+        // back of `rest` (e.g., Polychrome +Mult left of Polychrome Chips, or Smiley Face(Poly) left of Photograph).
         let nr = rest.len();
         if nr >= 2 {
             for (pos, &j_idx) in rest.iter().enumerate() {
                 let j = &fair.jokers[j_idx];
                 let special = matches!(j.edition, Edition::Polychrome | Edition::Holographic)
-                    || (has_baseball && j.kind.info().rarity == 2);
+                    || (has_baseball && j.kind.info().rarity == 2)
+                    || is_card_xmult_joker(j.kind);
                 if !special {
                     continue;
                 }
@@ -372,9 +426,7 @@ pub fn best_joker_order_for_play(
                     let mut cand = canon.clone();
                     let moved = cand.remove(pos);
                     cand.insert(dest, moved);
-                    if !orders.contains(&cand) {
-                        orders.push(cand);
-                    }
+                    push_order(cand);
                 }
             }
         }
@@ -387,8 +439,11 @@ pub fn best_joker_order_for_play(
         if targets.is_empty() {
             return (base, Vec::new());
         }
+        let split_mult_step = rest
+            .iter()
+            .position(|&i| is_mult_step(&fair.jokers[i]))
+            .unwrap_or(rest.len());
         for &t in &targets {
-            let mut want = Vec::with_capacity(n);
             if !storms.is_empty() {
                 let others: Vec<usize> = rest.iter().copied().filter(|&i| i != t).collect();
                 let split = if crate::teacher::multiplies(fair.jokers[t].kind) {
@@ -396,15 +451,28 @@ pub fn best_joker_order_for_play(
                 } else {
                     others
                         .iter()
-                        .position(|&i| crate::teacher::multiplies(fair.jokers[i].kind))
+                        .position(|&i| is_mult_step(&fair.jokers[i]))
                         .unwrap_or(others.len())
                 };
+                let mut want = Vec::with_capacity(n);
                 want.push(t);
                 want.extend_from_slice(&others[..split]);
                 want.extend_from_slice(&prints);
                 want.extend_from_slice(&storms);
                 want.extend_from_slice(&others[split..]);
-                orders.push(want);
+                push_order(want);
+
+                // Also test placing Brainstorm immediately after `t` (left of all `others`), which is optimal
+                // for Holographic Brainstorm copying Baseball Card or +Mult when Uncommon/Polychrome jokers sit
+                // in `others`.
+                if split > 0 {
+                    let mut w_early = Vec::with_capacity(n);
+                    w_early.push(t);
+                    w_early.extend_from_slice(&prints);
+                    w_early.extend_from_slice(&storms);
+                    w_early.extend_from_slice(&others);
+                    push_order(w_early);
+                }
 
                 // When both Blueprint and Brainstorm are held, also test Blueprint copying a second target `t2`
                 // in its natural adder/multiplier slot while Brainstorm copies `t` at Slot 0.
@@ -420,15 +488,32 @@ pub fn best_joker_order_for_play(
                         w2.extend_from_slice(&prints);
                         w2.extend_from_slice(&others[at2..]);
                         w2.extend_from_slice(&storms);
-                        orders.push(w2);
+                        push_order(w2);
                     }
                 }
             } else {
                 let at = rest.iter().position(|&i| i == t).unwrap_or(rest.len());
+                let mut want = Vec::with_capacity(n);
                 want.extend_from_slice(&rest[..at]);
                 want.extend_from_slice(&prints);
                 want.extend_from_slice(&rest[at..]);
-                orders.push(want);
+                push_order(want);
+
+                // When Blueprint copies a Baseball-Uncommon/Polychrome +Mult joker (e.g. Bootstraps alongside
+                // Uncommon Bull), moving `[Blueprint..., t]` together ahead of the first multiplier step ensures
+                // Blueprint's copied +Mult triggers before other Uncommon/Polychrome x1.5 multipliers.
+                if at > split_mult_step {
+                    let mut w_front = Vec::with_capacity(n);
+                    w_front.extend_from_slice(&rest[..split_mult_step]);
+                    w_front.extend_from_slice(&prints);
+                    w_front.push(t);
+                    for &r_idx in &rest[split_mult_step..] {
+                        if r_idx != t {
+                            w_front.push(r_idx);
+                        }
+                    }
+                    push_order(w_front);
+                }
             }
         }
     }
@@ -447,7 +532,7 @@ pub fn best_joker_order_for_play(
         };
         let mut best_score = base;
         let mut best_want: Option<Vec<usize>> = None;
-        let mut threshold = best_score.score * 1.001 + 1.0;
+        let mut threshold = best_score.score * 1.0001 + 0.5;
         for want in orders {
             if want.len() != n {
                 continue;
@@ -3760,6 +3845,79 @@ mod tests {
         assert!(
             pc_ob.iter().all(|c| c.score.hand != HandType::Pair),
             "Obelisk clearing filter must drop resetting Pair plays from all PLAY_CANDS slots"
+        );
+    }
+
+    #[test]
+    fn round9_card_xmult_and_baseball_copy_ordering() {
+        use crate::card::{Edition, Enhancement, Rank, Suit};
+        use crate::env::MoveKind;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Smiley Face (+5 Mult on face card) must move left of Photograph (x2 on first face card).
+        let mut r1 = Run::new(crate::RunConfig::new("ORD9A1"));
+        r1.jokers = vec![
+            Joker::new(J::RiffRaff, 1),
+            Joker::new(J::Photograph, 2),
+            Joker::new(J::SmileyFace, 3),
+            Joker::new(J::CrazyJoker, 4),
+        ];
+        crate::env::apply(&mut r1, MoveKind::SelectBlind, 0).unwrap();
+        {
+            let c = r1.card_mut(r1.hand[0]);
+            c.rank = Rank::King;
+            c.suit = Suit::Hearts;
+            c.enhancement = Enhancement::None;
+        }
+        assert!(joker_order_matters(&r1));
+        let base1 = crate::bots::preview(&r1, 1u64).score;
+        let (opt1, moves1) = best_joker_order_for_play(&r1, 1u64);
+        assert!(
+            opt1.score > base1 && !moves1.is_empty(),
+            "Smiley Face must move left of Photograph: base={base1}, opt={}",
+            opt1.score
+        );
+
+        // 2. Holographic Brainstorm copying Baseball Card must move left of Uncommon Spare Trousers!
+        let mut r2 = Run::new(crate::RunConfig::new("ORD9B1"));
+        let mut st = Joker::new(J::SpareTrousers, 2);
+        st.mult = 20.0;
+        let mut bs = Joker::new(J::Brainstorm, 3);
+        bs.edition = Edition::Holographic;
+        r2.jokers = vec![
+            Joker::new(J::BaseballCard, 1),
+            st,
+            bs,
+            Joker::new(J::JokerStencil, 4),
+        ];
+        crate::env::apply(&mut r2, MoveKind::SelectBlind, 0).unwrap();
+        let base2 = crate::bots::preview(&r2, 1u64).score;
+        let (opt2, moves2) = best_joker_order_for_play(&r2, 1u64);
+        assert!(
+            opt2.score > base2 && !moves2.is_empty(),
+            "Holo Brainstorm + Baseball Card must move left of Spare Trousers: base={base2}, opt={}",
+            opt2.score
+        );
+
+        // 3. Blueprint copying Uncommon Bootstraps alongside Uncommon Bull + Baseball Card:
+        //    [Blueprint, Bootstraps] must sit left of Bull so Blueprint's copied +Mult gets Bull's x1.5!
+        let mut r3 = Run::new(crate::RunConfig::new("ORD9C1"));
+        r3.money = 50;
+        r3.jokers = vec![
+            Joker::new(J::EvenSteven, 1),
+            Joker::new(J::Bull, 2),
+            Joker::new(J::Blueprint, 3),
+            Joker::new(J::Bootstraps, 4),
+            Joker::new(J::BaseballCard, 5),
+        ];
+        crate::env::apply(&mut r3, MoveKind::SelectBlind, 0).unwrap();
+        let base3 = crate::bots::preview(&r3, 1u64).score;
+        let (opt3, moves3) = best_joker_order_for_play(&r3, 1u64);
+        assert!(
+            opt3.score > base3 && !moves3.is_empty(),
+            "Blueprint + Bootstraps must move left of Bull under Baseball Card: base={base3}, opt={}",
+            opt3.score
         );
     }
 }

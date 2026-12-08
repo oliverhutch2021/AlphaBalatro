@@ -562,3 +562,64 @@ def test_expanded_telemetry_and_card_hygiene_masks():
         assert bool(cards[0, 1].item()) and not bool(cards[0, 0].item()), f"{c_key} must target card 1"
         lp_ev, _, _ = pp.evaluate(x, legal, k, sl, to, cards)
         assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+
+def test_obelisk_and_ride_the_bus_mask_free_play_with_parity():
+    import math
+    torch = pytest.importorskip("torch")
+    from balatro_meta import policy_schema as SCHEMA
+
+    e = tp.engine()
+    jkeys = list(e.JOKER_KEYS)
+    torch.manual_seed(17)
+    model = tp.build_model(torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True, full_actions=True)
+    model.eval()
+    pp = tp.Parts(torch, model)
+    lay = dict(model.lay)
+    gs = lay["global"][0]
+    js, _, jw = lay["jokers"]
+    cs, _, cw = lay["cands"]
+    a, _ = model.spans["cands"]
+
+    def make_state(j_key: str, xmult: float = 1.0, extra_joker: str | None = None):
+        x = torch.zeros((1, model.n_in), dtype=torch.float32)
+        x[0, gs + 1] = 1.0  # Phase::Round
+        # Joker 0
+        x[0, js + SCHEMA.JOKER_PRESENT] = 1.0
+        x[0, js + SCHEMA.JOKER_ID_SCALAR] = (2 + jkeys.index(j_key)) / float(len(jkeys) + 2)
+        x[0, js + SCHEMA.JOKER_XMULT_SLOG] = math.log1p(xmult)
+        if extra_joker is not None:
+            x[0, js + jw + SCHEMA.JOKER_PRESENT] = 1.0
+            x[0, js + jw + SCHEMA.JOKER_ID_SCALAR] = (2 + jkeys.index(extra_joker)) / float(len(jkeys) + 2)
+        # Candidate 0 (allowed scoring play) + Free Play at slot 8
+        x[0, cs + SCHEMA.CAND_PRESENT] = 1.0
+        x[0, cs + 8 * cw + SCHEMA.CAND_PRESENT] = 1.0
+        x[0, cs + 8 * cw + SCHEMA.CAND_IS_FREE] = 1.0
+        return x
+
+    kd = torch.tensor([tp.PLAY], dtype=torch.long)
+    sl_in = torch.zeros((1, model.n_tokens), dtype=torch.float32)
+    sok_in = torch.zeros((1, model.n_tokens), dtype=torch.bool)
+    sok_in[0, a] = True
+    sok_in[0, a + 8] = True
+
+    # 1. Scaled Obelisk (x1.4) masks Free Play; unscaled Obelisk (x1.0) keeps Free Play open.
+    _, ok_ob_scaled = pp.refine_slot_logits(make_state("j_obelisk", 1.4), kd, sl_in, sok_in)
+    assert bool(ok_ob_scaled[0, a].item()) and not bool(ok_ob_scaled[0, a + 8].item())
+    _, ok_ob_base = pp.refine_slot_logits(make_state("j_obelisk", 1.0), kd, sl_in, sok_in)
+    assert bool(ok_ob_base[0, a + 8].item())
+
+    # 2. Active Ride the Bus masks Free Play; Pareidolia alongside Ride the Bus keeps Free Play open.
+    _, ok_rtb = pp.refine_slot_logits(make_state("j_ride_the_bus"), kd, sl_in, sok_in)
+    assert bool(ok_rtb[0, a].item()) and not bool(ok_rtb[0, a + 8].item())
+    _, ok_rtb_par = pp.refine_slot_logits(make_state("j_ride_the_bus", extra_joker="j_pareidolia"), kd, sl_in, sok_in)
+    assert bool(ok_rtb_par[0, a + 8].item())
+
+    # 3. Exact act() / evaluate() parity under scaled Obelisk.
+    x_ob = make_state("j_obelisk", 1.6)
+    legal = torch.zeros((1, tp.N_KINDS), dtype=torch.bool)
+    legal[0, tp.PLAY] = True
+    k, sl, to, cards, lp_act, _ = pp.act(x_ob, legal, greedy=True)
+    assert int(sl.item()) == 0
+    lp_ev, _, _ = pp.evaluate(x_ob, legal, k, sl, to, cards)
+    assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5

@@ -560,6 +560,9 @@ class Parts:
         self._c_fool = ckeys.index("c_fool") if "c_fool" in ckeys else -1
         self._j_credit_card = (2 + jkeys.index("j_credit_card")) if "j_credit_card" in jkeys else -1
         self._j_invisible = (2 + jkeys.index("j_invisible")) if "j_invisible" in jkeys else -1
+        self._j_obelisk = (2 + jkeys.index("j_obelisk")) if "j_obelisk" in jkeys else -1
+        self._j_ride_the_bus = (2 + jkeys.index("j_ride_the_bus")) if "j_ride_the_bus" in jkeys else -1
+        self._j_pareidolia = (2 + jkeys.index("j_pareidolia")) if "j_pareidolia" in jkeys else -1
         # Precomputed per-kind lookup tables (replaces 40+ per-step CUDA kernel loops with O(1) indexing).
         span_start = [0] * N_KINDS
         has_slot_kind = [False] * N_KINDS
@@ -816,7 +819,8 @@ class Parts:
         afford_vo = (vo[:, :, 0] > 0.5) & (cost_vo <= spendable[:, None])
         ok[:, a:b] = torch.where((kind == REDEEM_VOUCHER)[:, None], ok[:, a:b] & afford_vo, ok[:, a:b])
 
-        # 8. Play: mask boss-disallowed 0-chip candidates and Eye/Mouth Free Pick when legal scoring candidates exist.
+        # 8. Play: mask boss-disallowed 0-chip candidates, plus Free Play on Eye/Mouth or active scaled Obelisk
+        #    / Ride the Bus (so Free Play cannot bypass play_candidates anti-reset guards) when legal candidates exist.
         if "cands" in self.m.spans:
             a, b = self.m.spans["cands"]
             cs, cn, cw = self.m.lay["cands"]
@@ -829,8 +833,27 @@ class Parts:
                 eye_or_mouth = boss_active & (
                     (x[:, gs + SCHEMA.GLOBAL_BOSS_EYE] > 0.5) | (x[:, gs + SCHEMA.GLOBAL_BOSS_MOUTH] > 0.5)
                 )
+                j_pres = jokers[:, :, SCHEMA.JOKER_PRESENT] > 0.5
+                j_active = j_pres & (jokers[:, :, SCHEMA.JOKER_DEBUFFED] <= 0.5)
+                j_ids = self.m._joker_ids(jokers[:, :, SCHEMA.JOKER_ID_SCALAR], j_pres)
+                ob_scaled = (
+                    (j_active & (j_ids == self._j_obelisk) & (jokers[:, :, SCHEMA.JOKER_XMULT_SLOG] > 0.78)).any(1)
+                    if self._j_obelisk >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                has_par = (
+                    (j_active & (j_ids == self._j_pareidolia)).any(1)
+                    if self._j_pareidolia >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                rtb_active = (
+                    (j_active & (j_ids == self._j_ride_the_bus)).any(1) & (~has_par)
+                    if self._j_ride_the_bus >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                block_free = eye_or_mouth | ob_scaled | rtb_active
                 is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
-                drop = (not_allowed | (is_free & eye_or_mouth[:, None])) & has_good[:, None]
+                drop = (not_allowed | (is_free & block_free[:, None])) & has_good[:, None]
                 ok[:, a:b] = torch.where((kind == PLAY)[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
 
         # Safety fallback: never produce an all-masked row if an edge case or synthetic input has no match.
