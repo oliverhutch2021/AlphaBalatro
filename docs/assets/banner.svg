@@ -1,107 +1,78 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="BalatroMind — Zero-Search Neural AI for Balatro">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="BalatroMind — Zero-Search Neural AI for Balatro">
   <defs>
-    <radialGradient id="felt" cx="30%" cy="28%" r="85%">
-      <stop offset="0%" stop-color="#1d5b52"/>
-      <stop offset="52%" stop-color="#103635"/>
-      <stop offset="100%" stop-color="#081a1c"/>
+    <radialGradient id="felt" cx="28%" cy="30%" r="88%">
+      <stop offset="0%" stop-color="#1e6156"/>
+      <stop offset="50%" stop-color="#103635"/>
+      <stop offset="100%" stop-color="#07181a"/>
     </radialGradient>
     <linearGradient id="goldGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffd977"/>
-      <stop offset="100%" stop-color="#e5a324"/>
+      <stop offset="0%" stop-color="#ffe082"/>
+      <stop offset="100%" stop-color="#e5a220"/>
     </linearGradient>
     <linearGradient id="chipsGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#58a6ff"/>
-      <stop offset="100%" stop-color="#2876d9"/>
+      <stop offset="0%" stop-color="#5ca9ff"/>
+      <stop offset="100%" stop-color="#2570d4"/>
     </linearGradient>
     <linearGradient id="multGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ff7a75"/>
-      <stop offset="100%" stop-color="#d6423d"/>
+      <stop offset="0%" stop-color="#ff7d78"/>
+      <stop offset="100%" stop-color="#d43f3a"/>
     </linearGradient>
     <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
-      <rect width="4" height="1" fill="#000" fill-opacity="0.14"/>
+      <rect width="4" height="1" fill="#000" fill-opacity="0.16"/>
     </pattern>
-    <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000" flood-opacity="0.45"/>
+    <filter id="drop" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#000" flood-opacity="0.48"/>
     </filter>
   </defs>
 
-  <!-- Felt background + frame -->
-  <rect width="1200" height="360" rx="22" fill="url(#felt)"/>
-  <rect width="1200" height="360" rx="22" fill="url(#scan)"/>
-  <rect x="6" y="6" width="1188" height="348" rx="18" fill="none" stroke="#3c5266" stroke-width="2" stroke-opacity="0.65"/>
+  <rect width="1200" height="310" rx="20" fill="url(#felt)"/>
+  <rect width="1200" height="310" rx="20" fill="url(#scan)"/>
+  <rect x="6" y="6" width="1188" height="298" rx="16" fill="none" stroke="#3f596e" stroke-width="2" stroke-opacity="0.7"/>
 
-  <!-- Decorative subtle swirl arcs -->
-  <circle cx="960" cy="180" r="220" fill="none" stroke="#f0b53e" stroke-opacity="0.08" stroke-width="40"/>
-  <circle cx="960" cy="180" r="150" fill="none" stroke="#3b8ef0" stroke-opacity="0.10" stroke-width="22"/>
+  <!-- Subtle poker chip rings on right -->
+  <circle cx="1010" cy="155" r="190" fill="none" stroke="#f0b53e" stroke-opacity="0.09" stroke-width="34"/>
+  <circle cx="1010" cy="155" r="126" fill="none" stroke="#3b8ef0" stroke-opacity="0.12" stroke-width="18"/>
 
-  <!-- Left Title Block -->
-  <g transform="translate(56, 62)">
-    <rect x="0" y="0" width="320" height="28" rx="14" fill="#131924" stroke="#3c4c69" stroke-width="1.5"/>
+  <!-- Badge -->
+  <g transform="translate(52, 40)">
+    <rect x="0" y="0" width="372" height="28" rx="14" fill="#0e1520" stroke="#3c4f6b" stroke-width="1.5"/>
     <circle cx="16" cy="14" r="5" fill="#f0b53e"/>
-    <text x="30" y="19" fill="#cfd7e6" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.8">FAIR-PLAY NEURAL RL · BALATRO 1.0.1o</text>
-
-    <text x="0" y="96" fill="#f5f3ec" font-family="system-ui, -apple-system, sans-serif" font-size="64" font-weight="800" letter-spacing="-1.5">Balatro<tspan fill="#f0b53e">Mind</tspan></text>
-    <text x="2" y="132" fill="#b7c2d6" font-family="system-ui, -apple-system, sans-serif" font-size="19" font-weight="500">Zero-search neural AI tested across 80,000 untouched games (White → Gold)</text>
-
-    <!-- 3 Balatro-styled Stat Pills -->
-    <g transform="translate(0, 166)" filter="url(#shadow)">
-      <!-- Chips Pill -->
-      <rect x="0" y="0" width="205" height="74" rx="13" fill="url(#chipsGrad)"/>
-      <text x="18" y="38" fill="#ffffff" font-family="ui-monospace, monospace" font-size="30" font-weight="800">94.4%</text>
-      <text x="18" y="59" fill="#e1efff" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">White Stake · 10k games</text>
-
-      <!-- Gold Pill -->
-      <rect x="221" y="0" width="205" height="74" rx="13" fill="url(#goldGrad)"/>
-      <text x="239" y="38" fill="#1a1408" font-family="ui-monospace, monospace" font-size="30" font-weight="800">16.45%</text>
-      <text x="239" y="59" fill="#36280d" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700">Gold Stake · 10k games</text>
-
-      <!-- Mult Pill -->
-      <rect x="442" y="0" width="205" height="74" rx="13" fill="url(#multGrad)"/>
-      <text x="460" y="38" fill="#ffffff" font-family="ui-monospace, monospace" font-size="30" font-weight="800">13 ms</text>
-      <text x="460" y="59" fill="#ffe1df" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">Per game · 0 lookahead</text>
-    </g>
+    <text x="30" y="19" fill="#d3dceb" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="12" font-weight="700" letter-spacing="0.6">FAIR-PLAY NEURAL AI · BALATRO 1.0.1o</text>
   </g>
 
-  <!-- Right Original Vector Card Fan + Gold Chip -->
-  <g transform="translate(835, 58)" filter="url(#shadow)">
-    <!-- Back Card: Ace of Hearts -->
-    <g transform="rotate(-14 70 110)">
-      <rect x="0" y="18" width="124" height="176" rx="14" fill="#f5f0e4" stroke="#cfc6b2" stroke-width="2.5"/>
-      <text x="14" y="46" fill="#c93636" font-family="ui-monospace, monospace" font-size="24" font-weight="800">A</text>
-      <text x="62" y="122" text-anchor="middle" fill="#c93636" font-size="56">♥</text>
-      <rect x="14" y="158" width="96" height="22" rx="6" fill="#f8d4d4"/>
-      <text x="62" y="173" text-anchor="middle" fill="#8c2323" font-family="ui-monospace, monospace" font-size="11" font-weight="700">MULT CARD</text>
-    </g>
+  <!-- Chunky Retro Title with Hard Shadow -->
+  <text x="54" y="142" fill="#061114" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="72" font-weight="900" letter-spacing="-2">BALATROMIND</text>
+  <text x="50" y="138" fill="#f7f5ee" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="72" font-weight="900" letter-spacing="-2">BALATRO<tspan fill="#f0b53e">MIND</tspan></text>
 
-    <!-- Middle Card: Stylized Neural Joker -->
-    <g transform="translate(76, 4) rotate(2 70 110)">
-      <rect x="0" y="0" width="136" height="194" rx="15" fill="#182030" stroke="#f0b53e" stroke-width="3"/>
-      <rect x="10" y="10" width="116" height="10" rx="5" fill="#f0b53e"/>
-      <circle cx="68" cy="84" r="36" fill="#232f47" stroke="#3b8ef0" stroke-width="2.5"/>
-      <!-- Neural nodes inside joker emblem -->
-      <line x1="48" y1="74" x2="68" y2="62" stroke="#f0b53e" stroke-width="2"/>
-      <line x1="48" y1="94" x2="68" y2="62" stroke="#3b8ef0" stroke-width="2"/>
-      <line x1="48" y1="74" x2="68" y2="104" stroke="#3b8ef0" stroke-width="2"/>
-      <line x1="68" y1="62" x2="88" y2="84" stroke="#eb5e58" stroke-width="2"/>
-      <line x1="68" y1="104" x2="88" y2="84" stroke="#f0b53e" stroke-width="2"/>
-      <circle cx="48" cy="74" r="4.5" fill="#58a6ff"/>
-      <circle cx="48" cy="94" r="4.5" fill="#58a6ff"/>
-      <circle cx="68" cy="62" r="5" fill="#f0b53e"/>
-      <circle cx="68" cy="104" r="5" fill="#f0b53e"/>
-      <circle cx="88" cy="84" r="5.5" fill="#eb5e58"/>
-      <text x="68" y="146" text-anchor="middle" fill="#f5f3ec" font-family="system-ui, sans-serif" font-size="16" font-weight="800">NEURAL AI</text>
-      <rect x="18" y="158" width="100" height="24" rx="7" fill="#271b33" stroke="#f0b53e" stroke-width="1"/>
-      <text x="68" y="174" text-anchor="middle" fill="#ffd26a" font-family="ui-monospace, monospace" font-size="12" font-weight="700">×110 GOLD</text>
-    </g>
+  <text x="52" y="176" fill="#c7d3e6" font-family='"Trebuchet MS", "Segoe UI", Impact, sans-serif' font-size="19" font-weight="600">One zero-search neural brain tested across 80,000 untouched games (White → Gold)</text>
 
-    <!-- Front Card: Glass Ace of Spades -->
-    <g transform="translate(166, 26) rotate(13 62 90)">
-      <rect x="0" y="0" width="124" height="176" rx="14" fill="#d9f0ff" stroke="#6ec2f5" stroke-width="2.5"/>
-      <text x="14" y="28" fill="#182233" font-family="ui-monospace, monospace" font-size="24" font-weight="800">A</text>
-      <circle cx="104" cy="20" r="8" fill="#e64c4c" stroke="#182233" stroke-width="1.5"/>
-      <text x="62" y="106" text-anchor="middle" fill="#182233" font-size="56">♠</text>
-      <rect x="14" y="140" width="96" height="22" rx="6" fill="#b4e0fb"/>
-      <text x="62" y="155" text-anchor="middle" fill="#154470" font-family="ui-monospace, monospace" font-size="11" font-weight="700">×2 GLASS</text>
-    </g>
+  <!-- 3 Chunky Balatro Stat Pills -->
+  <g transform="translate(52, 204)" filter="url(#drop)">
+    <rect x="0" y="0" width="230" height="72" rx="12" fill="url(#chipsGrad)"/>
+    <rect x="0" y="65" width="230" height="7" rx="4" fill="#184b91"/>
+    <text x="18" y="37" fill="#ffffff" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="30" font-weight="900">94.4%</text>
+    <text x="18" y="57" fill="#e3f0ff" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="12" font-weight="700">WHITE STAKE · 10K SEEDS</text>
+
+    <rect x="248" y="0" width="230" height="72" rx="12" fill="url(#goldGrad)"/>
+    <rect x="248" y="65" width="230" height="7" rx="4" fill="#9c6a0d"/>
+    <text x="266" y="37" fill="#1a1407" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="30" font-weight="900">16.45%</text>
+    <text x="266" y="57" fill="#3a2909" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="12" font-weight="700">GOLD STAKE · 10K SEEDS</text>
+
+    <rect x="496" y="0" width="230" height="72" rx="12" fill="url(#multGrad)"/>
+    <rect x="496" y="65" width="230" height="7" rx="4" fill="#8f2521"/>
+    <text x="514" y="37" fill="#ffffff" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="30" font-weight="900">13 ms</text>
+    <text x="514" y="57" fill="#ffe2e0" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="12" font-weight="700">PER GAME · 0 LOOKAHEAD</text>
+  </g>
+
+  <!-- Right Chips x Mult Score Emblem -->
+  <g transform="translate(860, 74)" filter="url(#drop)">
+    <rect x="0" y="0" width="286" height="162" rx="16" fill="#121926" stroke="#445674" stroke-width="2"/>
+    <text x="143" y="34" text-anchor="middle" fill="#95a4bf" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="12" font-weight="700" letter-spacing="1.5">80,000 UNTOUCHED GAMES</text>
+    <rect x="18" y="50" width="112" height="58" rx="10" fill="#2c7ce6"/>
+    <text x="74" y="88" text-anchor="middle" fill="#fff" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="24" font-weight="900">80K</text>
+    <text x="143" y="87" text-anchor="middle" fill="#eb5e58" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="26" font-weight="900">×</text>
+    <rect x="156" y="50" width="112" height="58" rx="10" fill="#e04f4a"/>
+    <text x="212" y="88" text-anchor="middle" fill="#fff" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="24" font-weight="900">8 STK</text>
+    <text x="143" y="138" text-anchor="middle" fill="#f0b53e" font-family='"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace' font-size="13" font-weight="700">NO SEED · NO PEEKING · NO SEARCH</text>
   </g>
 </svg>
