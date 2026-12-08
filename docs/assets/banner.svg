@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="BalatroMind — Zero-Search Neural AI for Balatro">
+  <defs>
+    <radialGradient id="felt" cx="30%" cy="28%" r="85%">
+      <stop offset="0%" stop-color="#1d5b52"/>
+      <stop offset="52%" stop-color="#103635"/>
+      <stop offset="100%" stop-color="#081a1c"/>
+    </radialGradient>
+    <linearGradient id="goldGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffd977"/>
+      <stop offset="100%" stop-color="#e5a324"/>
+    </linearGradient>
+    <linearGradient id="chipsGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#2876d9"/>
+    </linearGradient>
+    <linearGradient id="multGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff7a75"/>
+      <stop offset="100%" stop-color="#d6423d"/>
+    </linearGradient>
+    <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#000" fill-opacity="0.14"/>
+    </pattern>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Felt background + frame -->
+  <rect width="1200" height="360" rx="22" fill="url(#felt)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#scan)"/>
+  <rect x="6" y="6" width="1188" height="348" rx="18" fill="none" stroke="#3c5266" stroke-width="2" stroke-opacity="0.65"/>
+
+  <!-- Decorative subtle swirl arcs -->
+  <circle cx="960" cy="180" r="220" fill="none" stroke="#f0b53e" stroke-opacity="0.08" stroke-width="40"/>
+  <circle cx="960" cy="180" r="150" fill="none" stroke="#3b8ef0" stroke-opacity="0.10" stroke-width="22"/>
+
+  <!-- Left Title Block -->
+  <g transform="translate(56, 62)">
+    <rect x="0" y="0" width="320" height="28" rx="14" fill="#131924" stroke="#3c4c69" stroke-width="1.5"/>
+    <circle cx="16" cy="14" r="5" fill="#f0b53e"/>
+    <text x="30" y="19" fill="#cfd7e6" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.8">FAIR-PLAY NEURAL RL · BALATRO 1.0.1o</text>
+
+    <text x="0" y="96" fill="#f5f3ec" font-family="system-ui, -apple-system, sans-serif" font-size="64" font-weight="800" letter-spacing="-1.5">Balatro<tspan fill="#f0b53e">Mind</tspan></text>
+    <text x="2" y="132" fill="#b7c2d6" font-family="system-ui, -apple-system, sans-serif" font-size="19" font-weight="500">Zero-search neural AI tested across 80,000 untouched games (White → Gold)</text>
+
+    <!-- 3 Balatro-styled Stat Pills -->
+    <g transform="translate(0, 166)" filter="url(#shadow)">
+      <!-- Chips Pill -->
+      <rect x="0" y="0" width="205" height="74" rx="13" fill="url(#chipsGrad)"/>
+      <text x="18" y="38" fill="#ffffff" font-family="ui-monospace, monospace" font-size="30" font-weight="800">94.4%</text>
+      <text x="18" y="59" fill="#e1efff" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">White Stake · 10k games</text>
+
+      <!-- Gold Pill -->
+      <rect x="221" y="0" width="205" height="74" rx="13" fill="url(#goldGrad)"/>
+      <text x="239" y="38" fill="#1a1408" font-family="ui-monospace, monospace" font-size="30" font-weight="800">16.45%</text>
+      <text x="239" y="59" fill="#36280d" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700">Gold Stake · 10k games</text>
+
+      <!-- Mult Pill -->
+      <rect x="442" y="0" width="205" height="74" rx="13" fill="url(#multGrad)"/>
+      <text x="460" y="38" fill="#ffffff" font-family="ui-monospace, monospace" font-size="30" font-weight="800">13 ms</text>
+      <text x="460" y="59" fill="#ffe1df" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">Per game · 0 lookahead</text>
+    </g>
+  </g>
+
+  <!-- Right Original Vector Card Fan + Gold Chip -->
+  <g transform="translate(835, 58)" filter="url(#shadow)">
+    <!-- Back Card: Ace of Hearts -->
+    <g transform="rotate(-14 70 110)">
+      <rect x="0" y="18" width="124" height="176" rx="14" fill="#f5f0e4" stroke="#cfc6b2" stroke-width="2.5"/>
+      <text x="14" y="46" fill="#c93636" font-family="ui-monospace, monospace" font-size="24" font-weight="800">A</text>
+      <text x="62" y="122" text-anchor="middle" fill="#c93636" font-size="56">♥</text>
+      <rect x="14" y="158" width="96" height="22" rx="6" fill="#f8d4d4"/>
+      <text x="62" y="173" text-anchor="middle" fill="#8c2323" font-family="ui-monospace, monospace" font-size="11" font-weight="700">MULT CARD</text>
+    </g>
+
+    <!-- Middle Card: Stylized Neural Joker -->
+    <g transform="translate(76, 4) rotate(2 70 110)">
+      <rect x="0" y="0" width="136" height="194" rx="15" fill="#182030" stroke="#f0b53e" stroke-width="3"/>
+      <rect x="10" y="10" width="116" height="10" rx="5" fill="#f0b53e"/>
+      <circle cx="68" cy="84" r="36" fill="#232f47" stroke="#3b8ef0" stroke-width="2.5"/>
+      <!-- Neural nodes inside joker emblem -->
+      <line x1="48" y1="74" x2="68" y2="62" stroke="#f0b53e" stroke-width="2"/>
+      <line x1="48" y1="94" x2="68" y2="62" stroke="#3b8ef0" stroke-width="2"/>
+      <line x1="48" y1="74" x2="68" y2="104" stroke="#3b8ef0" stroke-width="2"/>
+      <line x1="68" y1="62" x2="88" y2="84" stroke="#eb5e58" stroke-width="2"/>
+      <line x1="68" y1="104" x2="88" y2="84" stroke="#f0b53e" stroke-width="2"/>
+      <circle cx="48" cy="74" r="4.5" fill="#58a6ff"/>
+      <circle cx="48" cy="94" r="4.5" fill="#58a6ff"/>
+      <circle cx="68" cy="62" r="5" fill="#f0b53e"/>
+      <circle cx="68" cy="104" r="5" fill="#f0b53e"/>
+      <circle cx="88" cy="84" r="5.5" fill="#eb5e58"/>
+      <text x="68" y="146" text-anchor="middle" fill="#f5f3ec" font-family="system-ui, sans-serif" font-size="16" font-weight="800">NEURAL AI</text>
+      <rect x="18" y="158" width="100" height="24" rx="7" fill="#271b33" stroke="#f0b53e" stroke-width="1"/>
+      <text x="68" y="174" text-anchor="middle" fill="#ffd26a" font-family="ui-monospace, monospace" font-size="12" font-weight="700">×110 GOLD</text>
+    </g>
+
+    <!-- Front Card: Glass Ace of Spades -->
+    <g transform="translate(166, 26) rotate(13 62 90)">
+      <rect x="0" y="0" width="124" height="176" rx="14" fill="#d9f0ff" stroke="#6ec2f5" stroke-width="2.5"/>
+      <text x="14" y="28" fill="#182233" font-family="ui-monospace, monospace" font-size="24" font-weight="800">A</text>
+      <circle cx="104" cy="20" r="8" fill="#e64c4c" stroke="#182233" stroke-width="1.5"/>
+      <text x="62" y="106" text-anchor="middle" fill="#182233" font-size="56">♠</text>
+      <rect x="14" y="140" width="96" height="22" rx="6" fill="#b4e0fb"/>
+      <text x="62" y="155" text-anchor="middle" fill="#154470" font-family="ui-monospace, monospace" font-size="11" font-weight="700">×2 GLASS</text>
+    </g>
+  </g>
+</svg>

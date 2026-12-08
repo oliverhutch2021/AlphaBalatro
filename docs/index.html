@@ -83,6 +83,30 @@ section .wrap { display: grid; gap: 14px; }
 .sec-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 10px 18px; }
 .sec-head > div { display: grid; gap: 4px; }
 
+/* Hero Visual Layout */
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.85fr); gap: 22px; align-items: center; }
+@media (max-width: 820px) { .hero-grid { grid-template-columns: 1fr; } }
+.hero-art { display: flex; justify-content: center; align-items: center; min-height: 210px; perspective: 900px; }
+.card-fan { position: relative; width: 280px; height: 210px; cursor: pointer; }
+.fan-card { position: absolute; width: 118px; height: 168px; border-radius: 13px; padding: 10px; display: grid; grid-template-rows: auto 1fr auto; box-shadow: 0 12px 26px rgba(0,0,0,0.48); transition: transform 240ms cubic-bezier(.2,1.4,.4,1), box-shadow 240ms ease; user-select: none; }
+.fan-card.c1 { left: 6px; top: 22px; transform: rotate(-14deg); background: var(--card); color: #c43131; border: 2px solid #cfc6b2; z-index: 1; }
+.fan-card.c2 { left: 80px; top: 8px; transform: rotate(1deg); background: linear-gradient(160deg, #1b2436, #111826); color: var(--ink); border: 2.5px solid var(--gold); z-index: 3; }
+.fan-card.c3 { left: 154px; top: 26px; transform: rotate(14deg); background: linear-gradient(145deg, #dff4ff, #b8e3fc); color: #162233; border: 2px solid #6ec2f5; z-index: 2; }
+.card-fan:hover .fan-card.c1 { transform: translate(-12px, -6px) rotate(-20deg); }
+.card-fan:hover .fan-card.c2 { transform: translateY(-12px) scale(1.05); box-shadow: 0 18px 34px rgba(240,181,62,0.28); }
+.card-fan:hover .fan-card.c3 { transform: translate(12px, -6px) rotate(20deg); }
+.card-fan.fanned .fan-card.c1 { transform: translate(-18px, -10px) rotate(-24deg) scale(1.03); }
+.card-fan.fanned .fan-card.c2 { transform: translateY(-16px) scale(1.08); box-shadow: 0 20px 38px rgba(240,181,62,0.36); }
+.card-fan.fanned .fan-card.c3 { transform: translate(18px, -10px) rotate(24deg) scale(1.03); }
+.fc-top { font-family: var(--mono); font-weight: 800; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+.fc-mid { display: grid; place-items: center; font-size: 46px; line-height: 1; }
+.fc-tag { font-family: var(--mono); font-size: 10px; font-weight: 700; text-align: center; padding: 3px 5px; border-radius: 5px; background: rgba(0,0,0,0.12); }
+.fan-card.c2 .fc-tag { background: #271b33; color: #ffd26a; border: 1px solid rgba(240,181,62,0.5); }
+.compare-box { background: var(--panel-solid); border: 1.5px solid var(--chips); border-radius: 13px; padding: 16px 18px; display: grid; gap: 12px; }
+.cmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 680px) { .cmp-grid { grid-template-columns: 1fr; } }
+.cmp-card { background: rgba(255,255,255,0.03); border: 1px solid var(--rule); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+
 /* Hero */
 .topmeta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; }
 .chipbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -323,8 +347,19 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
       </span>
     </div>
     <div class="panel hero">
-      <h1>We taught an AI to beat Balatro — without cheating or looking ahead.</h1>
-      <p class="lede"><strong>BalatroMind</strong> plays the real Balatro rules on a bit-exact simulator, seeing only what a human sees on screen — never the seed, the deck order, or upcoming shops. Trained purely on the hardest difficulty (<strong>Gold Stake</strong>), we tested one neural brain across <strong>80,000 brand-new games</strong> — 10,000 on every stake from White to Gold — and turned everything it learned into interactive tier lists.</p>
+      <div class="hero-grid">
+        <div style="display:grid;gap:14px">
+          <h1>We taught an AI to beat Balatro — without cheating or looking ahead.</h1>
+          <p class="lede"><strong>BalatroMind</strong> plays the real Balatro rules on a bit-exact simulator, seeing only what a human sees on screen — never the seed, the deck order, or upcoming shops. Trained purely on the hardest difficulty (<strong>Gold Stake</strong>), we tested one neural brain across <strong>80,000 brand-new games</strong> — 10,000 on every stake from White to Gold — and turned everything it learned into interactive tier lists.</p>
+        </div>
+        <div class="hero-art">
+          <div class="card-fan" id="heroCardFan" role="button" tabindex="0" aria-label="Interactive BalatroMind card fan — click to fan cards">
+            <div class="fan-card c1"><div class="fc-top"><span>A</span><span>♥</span></div><div class="fc-mid">♥</div><div class="fc-tag">MULT CARD</div></div>
+            <div class="fan-card c2"><div class="fc-top" style="color:var(--gold);font-size:11px"><span>JOKER</span><span>★</span></div><div class="fc-mid" style="font-size:34px;color:var(--gold)">⚡<span style="font-size:11px;font-family:var(--mono);color:var(--ink);display:block;margin-top:4px">BalatroMind</span></div><div class="fc-tag">×110 GOLD</div></div>
+            <div class="fan-card c3"><div class="fc-top"><span>A</span><span style="width:10px;height:10px;border-radius:50%;background:#e64c4c;border:1.5px solid #162233;display:inline-block"></span></div><div class="fc-mid">♠</div><div class="fc-tag">×2 GLASS</div></div>
+          </div>
+        </div>
+      </div>
       <div class="kpis" aria-label="Headline results">
         <div class="kpi chips" tabindex="0"><span class="v">94.4%</span><span class="k">White Stake · 10k unseen games</span></div>
         <div class="kpi gold" tabindex="0"><span class="v">16.45%</span><span class="k">Gold Stake · 10k unseen games</span></div>
@@ -432,11 +467,19 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
               <option value="orange">Orange Stake (10k)</option>
               <option value="gold">Gold Stake (10k)</option>
             </select>
+            <select id="tierSortSel" class="tier-select" aria-label="Sort items within each tier">
+              <option value="score">Sort: Tier Score</option>
+              <option value="wr">Sort: Win Rate %</option>
+              <option value="lift">Sort: Win Lift</option>
+              <option value="n">Sort: Most Picked</option>
+            </select>
             <input type="search" id="tierSearch" class="tier-search" placeholder="Search cards, jokers..." aria-label="Search tier list items">
+            <button type="button" class="ctrl-btn" id="cmpModeBtn" aria-pressed="false">⚖ Compare 2</button>
           </div>
           <span class="hint" id="tierSummaryHint">Showing all items · click any tile for stake-by-stake stats</span>
         </div>
 
+        <div class="compare-box" id="compareBox" hidden></div>
         <div class="item-detail" id="itemDetail" hidden></div>
 
         <div class="tier-board" id="tierBoard" aria-live="polite"></div>
@@ -723,12 +766,18 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
   (function () {
     let activeCat = "jokers";
     let activeStake = "all";
+    let activeSort = "score";
     let query = "";
     let selectedName = null;
+    let compareMode = false;
+    let compareList = [];
 
     const board = document.getElementById("tierBoard");
     const detail = document.getElementById("itemDetail");
+    const cmpBox = document.getElementById("compareBox");
+    const cmpBtn = document.getElementById("cmpModeBtn");
     const stakeSel = document.getElementById("tierStakeSel");
+    const sortSel = document.getElementById("tierSortSel");
     const searchEl = document.getElementById("tierSearch");
     const hintEl = document.getElementById("tierSummaryHint");
     const TIERS = ["S", "A", "B", "C", "D", "F"];
@@ -737,6 +786,36 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
       if (skey === "all") return SITE_DATA.overall_won;
       const st = SITE_DATA.stakes.find((s) => s.key === skey);
       return st ? st.won : SITE_DATA.overall_won;
+    }
+
+    function renderCompare(rows) {
+      if (!compareMode) { cmpBox.hidden = true; return; }
+      cmpBox.hidden = false;
+      const items = compareList.map((nm) => rows.find((r) => r.name === nm)).filter(Boolean);
+      if (items.length === 0) {
+        cmpBox.innerHTML = `<div class="id-top"><strong>⚖ Compare Mode Active</strong><span class="hint">Click any 2 tiles below to compare them head-to-head across all 8 stakes.</span></div>`;
+        return;
+      }
+      const cardsHtml = items.map((it) => {
+        const spark = SITE_DATA.stakes.map((st) => {
+          const m = ((SITE_DATA.tiers[st.key] && SITE_DATA.tiers[st.key][activeCat]) || []).find((x) => x.name === it.name);
+          const v = m ? (activeCat === "hands" ? m.share : m.wr) : 0;
+          return `<div class="sp-cell"><span class="sp-k">${st.name[0]}·${m ? m.tier : "-"}</span><span class="sp-v">${m ? v.toFixed(0) + "%" : "—"}</span></div>`;
+        }).join("");
+        return `<div class="cmp-card">
+          <div class="id-top"><span class="id-name" style="font-size:18px"><span class="id-tier-pill">Tier ${it.tier}</span>${it.name}</span></div>
+          <div class="num muted" style="font-size:13px">${activeCat === "hands" ? `Play Share: <b>${it.share.toFixed(1)}%</b> · ${it.planet} WR: <b>${it.wr.toFixed(1)}%</b>` : `Win Rate: <b>${it.wr.toFixed(1)}%</b> · Lift: <b>${it.lift >= 0 ? "+" : ""}${it.lift.toFixed(1)} pp</b> · N=${fmt(it.n)}`}</div>
+          <div class="spark-strip">${spark}</div>
+        </div>`;
+      }).join("");
+      cmpBox.innerHTML = `
+        <div class="id-top">
+          <strong>⚖ Side-by-Side Comparison (${items.length} / 2 selected)</strong>
+          <button type="button" class="ctrl-btn" id="clearCmpBtn">Clear</button>
+        </div>
+        <div class="cmp-grid">${cardsHtml}${items.length === 1 ? '<div class="cmp-card" style="place-items:center;color:var(--muted)">Click a second tile to compare…</div>' : ''}</div>
+      `;
+      document.getElementById("clearCmpBtn").addEventListener("click", () => { compareList = []; renderBoard(); });
     }
 
     function renderDetail(item) {
@@ -806,6 +885,9 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
 
       const byTier = { S: [], A: [], B: [], C: [], D: [], F: [] };
       filtered.forEach((r) => { if (byTier[r.tier]) byTier[r.tier].push(r); });
+      TIERS.forEach((t) => {
+        byTier[t].sort((a, b) => (b[activeSort] || 0) - (a[activeSort] || 0));
+      });
 
       board.innerHTML = "";
       TIERS.forEach((t) => {
@@ -824,12 +906,18 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
           list.forEach((it) => {
             const b = document.createElement("button");
             b.type = "button";
-            b.className = "t-item" + (selectedName === it.name ? " selected" : "");
-            const badgeText = activeCat === "hands" ? `${it.share.toFixed(1)}%` : `${it.lift >= 0 ? "+" : ""}${it.lift.toFixed(1)}pp`;
+            const isSel = compareMode ? compareList.includes(it.name) : selectedName === it.name;
+            b.className = "t-item" + (isSel ? " selected" : "");
+            const badgeText = activeCat === "hands" ? `${it.share.toFixed(1)}%` : (activeSort === "wr" ? `${it.wr.toFixed(1)}%` : `${it.lift >= 0 ? "+" : ""}${it.lift.toFixed(1)}pp`);
             const badgeCls = activeCat === "hands" ? "" : (it.lift >= 0 ? "pos" : "neg");
             b.innerHTML = `<span>${it.name}</span><span class="t-badge ${badgeCls}">${badgeText}</span>`;
             b.addEventListener("click", () => {
-              selectedName = (selectedName === it.name) ? null : it.name;
+              if (compareMode) {
+                if (compareList.includes(it.name)) compareList = compareList.filter((x) => x !== it.name);
+                else { if (compareList.length >= 2) compareList.shift(); compareList.push(it.name); }
+              } else {
+                selectedName = (selectedName === it.name) ? null : it.name;
+              }
               renderBoard();
             });
             itemsWrap.appendChild(b);
@@ -839,7 +927,8 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
         board.appendChild(row);
       });
 
-      const selItem = selectedName ? rows.find((r) => r.name === selectedName) : null;
+      renderCompare(rows);
+      const selItem = (!compareMode && selectedName) ? rows.find((r) => r.name === selectedName) : null;
       renderDetail(selItem);
     }
 
@@ -847,6 +936,7 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
       btn.addEventListener("click", () => {
         activeCat = btn.dataset.tcat;
         selectedName = null;
+        compareList = [];
         document.querySelectorAll('[data-tcat]').forEach((b) => {
           const on = b === btn;
           b.setAttribute("aria-selected", String(on));
@@ -856,7 +946,15 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
       });
     });
     stakeSel.addEventListener("change", () => { activeStake = stakeSel.value; renderBoard(); });
+    sortSel.addEventListener("change", () => { activeSort = sortSel.value; renderBoard(); });
     searchEl.addEventListener("input", () => { query = searchEl.value; renderBoard(); });
+    cmpBtn.addEventListener("click", () => {
+      compareMode = !compareMode;
+      cmpBtn.setAttribute("aria-pressed", String(compareMode));
+      cmpBtn.classList.toggle("primary", compareMode);
+      if (compareMode && selectedName) { compareList = [selectedName]; selectedName = null; }
+      renderBoard();
+    });
     renderBoard();
   })();
 
@@ -1050,6 +1148,12 @@ footer .wrap { padding-block: 38px 42px; font-size: 12.5px; color: var(--muted);
     b.addEventListener("click", go);
     b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
   });
+  const fan = document.getElementById("heroCardFan");
+  if (fan) {
+    const toggleFan = () => fan.classList.toggle("fanned");
+    fan.addEventListener("click", toggleFan);
+    fan.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFan(); } });
+  }
 })();
 </script>
 </body>
