@@ -1196,7 +1196,7 @@ function renderTraining() {
     let bw = '';
     if (showBest && r.evals && r.evals.length) {
       const bestW = Math.max(...r.evals.map(ev => ev.win_rate || 0));
-      if (bestW > 0) bw = `<span class="hw">${pct(bestW, bestW < 0.1 ? 1 : 0)}</span>`;
+      if (bestW > 0) bw = `<span class="hw">${pct(bestW, 2)}</span>`;
     }
     return `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
       `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}${bw}</button>`;
@@ -1350,7 +1350,7 @@ function renderTraining() {
           : (cur.name.startsWith('cloud-') ? 3000 : 600))));
   const targetU = Math.max(curU || 1, meta.target_updates || fallbackTarget);
   const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
-  const evalStep = targetU <= 100 ? 20 : 100;
+  const evalStep = targetU <= 120 ? 20 : 100;
   const nextEvalU = Math.min(targetU, (Math.floor(curU / evalStep) + 1) * evalStep);
 
   // 2. Clear Progress Bar card + Stake Context strip
@@ -1366,16 +1366,17 @@ function renderTraining() {
   const ticks = targetU === 60 ? [0, 20, 40, 60]
     : (targetU === 40 ? [0, 10, 20, 30, 40]
     : (targetU === 100 ? [0, 20, 40, 60, 80, 100]
+    : (targetU === 120 ? [0, 20, 40, 60, 80, 100, 120]
     : (targetU === 300 ? [0, 100, 200, 300]
     : (targetU === 800 ? [0, 200, 400, 600, 800]
     : (targetU === 1500 ? [0, 300, 600, 900, 1200, 1500]
     : (targetU === 1000 ? [0, 200, 400, 600, 800, 1000]
     : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000]
-    : [0, Math.round(targetU * 0.25), Math.round(targetU * 0.5), Math.round(targetU * 0.75), targetU])))))));
+    : [0, Math.round(targetU * 0.25), Math.round(targetU * 0.5), Math.round(targetU * 0.75), targetU]))))))));
   const trainCls = meta.is_mixed ? ' mix' : (meta.eval_stake === 8 ? ' gold' : '');
   const evalCls = meta.eval_stake === 8 ? ' gold' : '';
   const evalBadge = lastEv
-    ? `<span class="stpill${evalCls}"><b>10k ${esc(meta.eval_short)}</b> ${pct(lastEv.win_rate, lastEv.win_rate < 0.1 ? 2 : 1)} @ u${lastEv.updates}</span>`
+    ? `<span class="stpill${evalCls}"><b>10k ${esc(meta.eval_short)}</b> ${pct(lastEv.win_rate, 2)} @ u${lastEv.updates}</span>`
     : `<span class="stpill${evalCls}"><b>10k Eval</b> ${esc(meta.eval_label)} @ u${nextEvalU}</span>`;
   h += `<div class="tprog${cur.active ? ' live' : ''}">` +
     `<div class="tprog-top"><b>${esc(cur.name)} · u${curU} / ${targetU}</b><span>${progPct.toFixed(curU < targetU ? 1 : 0)}%</span></div>` +
@@ -1421,7 +1422,7 @@ function renderTraining() {
   if (cur.active && curU <= 15 && l.kl === 0) winSub = 'value warmup (actor frozen)';
   h += `<div class="kpi2">` +
     `<div class="kcard k-win"><span class="kl">${winLabel}</span>` +
-    `<span class="kv-big gold">${showWin != null ? pct(showWin, showWin < 0.1 ? 2 : 1) : '—'}</span>` +
+    `<span class="kv-big gold">${showWin != null ? pct(showWin, 2) : '—'}</span>` +
     `<span class="kd">${winSub}</span></div>` +
     `<div class="kcard k-ante"><span class="kl">${anteLabel}</span>` +
     `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
@@ -1447,7 +1448,7 @@ function renderTraining() {
     let maWinCls = '';
     if (liveWinMA != null && recWinAtU) {
       const dw = (liveWinMA - recWinAtU.val) * 100;
-      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs rec (${esc(recWinAtU.runName)} ${pct(recWinAtU.val, 1)})`;
+      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs rec (${esc(recWinAtU.runName)} ${pct(recWinAtU.val, 2)})`;
       maWinCls = dw >= 0 ? ' up' : ' dn';
     } else if (liveWinMA != null && warmBase && curU > warmBase.u) {
       const dw = (liveWinMA - warmBase.win_ma) * 100;
@@ -1470,7 +1471,7 @@ function renderTraining() {
     const maAnteSub = [maAntePeak, maAnteDelta].filter(Boolean).join(' · ') || `${MA_WIN}-update moving avg`;
     h += `<div class="kpi2">` +
       `<div class="kcard"><span class="kl">MA${MA_WIN} win %</span>` +
-      `<span class="kv-big gold" style="font-size:21px">${liveWinMA != null ? pct(liveWinMA, liveWinMA < 0.1 ? 2 : 1) : '—'}</span>` +
+      `<span class="kv-big gold" style="font-size:21px">${liveWinMA != null ? pct(liveWinMA, 2) : '—'}</span>` +
       `<span class="kd${maWinCls}">${maWinSub}</span></div>` +
       `<div class="kcard"><span class="kl">MA${MA_WIN} ante avg</span>` +
       `<span class="kv-big chips" style="font-size:21px">${liveAnteMA != null ? liveAnteMA.toFixed(2) : '—'}</span>` +
@@ -1626,11 +1627,11 @@ function renderTraining() {
         g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}"/>`;
       });
       const last = r.evals[r.evals.length - 1];
-      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, last.win_rate < 0.1 ? 2 : 1)}</span>`);
+      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 2)}</span>`);
       evalSeries.push({ name: r.name, col, evals: r.evals });
     });
     if (teachBench != null && teachBench <= topW) {
-      leg.push(`<span><i style="background:#8a9ab5"></i>Teacher ${pct(teachBench, teachBench < 0.1 ? 2 : 1)}</span>`);
+      leg.push(`<span><i style="background:#8a9ab5"></i>Teacher ${pct(teachBench, 2)}</span>`);
     }
     g += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/></g>`;
     tcharts.eval = { kind: 'eval', W, H, L, R, T, B, maxU, topW, evalSeries };
@@ -1710,7 +1711,7 @@ function renderTraining() {
     for (let st = 1; st <= 8; st++) {
       const cells = maps.map(mp => {
         const r = mp[st];
-        return `<td>${r && r.win_rate != null ? pct(r.win_rate, 1) : '—'}</td>`;
+        return `<td>${r && r.win_rate != null ? pct(r.win_rate, 2) : '—'}</td>`;
       }).join('');
       let mixCell = '';
       let liveCell = '';
@@ -1721,9 +1722,9 @@ function renderTraining() {
         if (hasLivePerStake && liveByStake[String(st)] && liveByStake[String(st)].win_rate != null) {
           const entry = liveByStake[String(st)];
           liveWr = entry.win_rate;
-          liveCell = `<td class="live" title="${entry.runs || 0} recent / ${entry.total_runs || 0} total runs">${pct(liveWr, 1)}</td>`;
+          liveCell = `<td class="live" title="${entry.runs || 0} recent / ${entry.total_runs || 0} total runs">${pct(liveWr, 2)}</td>`;
         } else if (st === meta.eval_stake && latestEvalWr != null) {
-          liveCell = `<td class="live" title="Latest unseen eval on ${stNames[st]}">${pct(latestEvalWr, 1)}*</td>`;
+          liveCell = `<td class="live" title="Latest unseen eval on ${stNames[st]}">${pct(latestEvalWr, 2)}*</td>`;
         } else {
           liveCell = `<td class="mut">—</td>`;
         }
@@ -1741,7 +1742,7 @@ function renderTraining() {
           dCell = `<td>—</td>`;
         }
       }
-      const teachCell = meta.is_mixed ? '' : `<td>${pct(teachMap[st], 1)}</td>`;
+      const teachCell = meta.is_mixed ? '' : `<td>${pct(teachMap[st], 2)}</td>`;
       rowsHtml += `<tr class="${st === meta.eval_stake ? 'hi' : ''}"><td>${stNames[st]}</td>${mixCell}${teachCell}${cells}${liveCell}${dCell}</tr>`;
     }
 
@@ -1765,7 +1766,7 @@ function renderTraining() {
     };
     const ladAvgCells = maps.map(mp => {
       const v = avgOf(st => mp[st] ? mp[st].win_rate : null);
-      return `<td>${v != null ? pct(v, 1) : '—'}</td>`;
+      return `<td>${v != null ? pct(v, 2) : '—'}</td>`;
     }).join('');
     const teachAvg = avgOf(st => teachMap[st]);
     const liveAvg = hasLivePerStake ? avgOf(st => liveByStake[String(st)] ? liveByStake[String(st)].win_rate : null) : null;
@@ -1781,16 +1782,16 @@ function renderTraining() {
       () => hasLivePerStake ? liveAvg : avgOf(st => maps[maps.length - 1][st]?.win_rate ?? null)
     );
     rowsHtml += `<tr class="sum"><td>Avg 1–8</td>` +
-      (meta.is_mixed ? `<td class="mut">100%</td>` : `<td>${pct(teachAvg, 1)}</td>`) +
+      (meta.is_mixed ? `<td class="mut">100%</td>` : `<td>${pct(teachAvg, 2)}</td>`) +
       ladAvgCells +
-      (meta.is_mixed ? `<td class="live">${liveAvg != null ? pct(liveAvg, 1) : '—'}</td>` : '') +
+      (meta.is_mixed ? `<td class="live">${liveAvg != null ? pct(liveAvg, 2) : '—'}</td>` : '') +
       avgDiff + `</tr>`;
 
     // Summary row 2 (mixed-stake runs): Mix-weighted win rate under this run's exact curriculum
     if (meta.is_mixed) {
       const ladMixCells = maps.map(mp => {
         const v = mixOf(st => mp[st] ? mp[st].win_rate : null);
-        return `<td>${v != null ? pct(v, 1) : '—'}</td>`;
+        return `<td>${v != null ? pct(v, 2) : '—'}</td>`;
       }).join('');
       const liveMix = l.recent_win_rate != null ? l.recent_win_rate : null;
       const mixDiff = diffSummary(
@@ -1798,13 +1799,13 @@ function renderTraining() {
         () => liveMix
       );
       rowsHtml += `<tr class="sum"><td>Mix WR</td><td class="mut">mix</td>${ladMixCells}` +
-        `<td class="live" title="Active run rolling blended win rate across its stake mix">${liveMix != null ? pct(liveMix, 1) : '—'}</td>` +
+        `<td class="live" title="Active run rolling blended win rate across its stake mix">${liveMix != null ? pct(liveMix, 2) : '—'}</td>` +
         (hasDiff ? mixDiff : '') + `</tr>`;
     }
 
     const headSub = meta.is_mixed ? 'spread & mix win rates' : 'unseen seeds per stake';
     const noteHtml = (meta.is_mixed && !hasLivePerStake)
-      ? `<div class="ladnote">*Unseen ${stNames[meta.eval_stake]} eval · Mix WR = live blended (${l.recent_win_rate != null ? pct(l.recent_win_rate, 1) : '—'}). Per-stake live WR logs on next run/resume.</div>`
+      ? `<div class="ladnote">*Unseen ${stNames[meta.eval_stake]} eval · Mix WR = live blended (${l.recent_win_rate != null ? pct(l.recent_win_rate, 2) : '—'}). Per-stake live WR logs on next run/resume.</div>`
       : '';
     h += `<div class="chartcard"><div class="chartcard-h"><b>Stake 1–8 ladder</b><small>${headSub}</small></div>` +
       `<table class="ladtbl"><thead><tr><th>Stake</th>` +
@@ -1905,8 +1906,8 @@ function renderMilestones() {
     `<button data-mm="all" class="${S.milesMode === 'all' ? 'on' : ''}">All (${teacherAll.length + ppoAll.length})</button></div>` +
     (stakes.length > 1 ? `<select id="mstake">${stakes.map(k => `<option value="${k}" ${k === stake ? 'selected' : ''}>${STAKE_NAMES[k - 1]} Stake</option>`).join('')}</select>` : '') + `</div>`;
 
-  h += `<div class="big2"><div><b style="color:var(--chips)">${bestT ? pct(bestT.win_rate, 1) : '-'}</b><span>Best Teacher (${STAKE_NAMES[stake - 1]})</span></div>` +
-    `<div><b style="color:var(--good)">${bestP ? pct(bestP.win_rate, 1) : '-'}</b><span>Best Neural PPO (${STAKE_NAMES[stake - 1]})</span></div></div>`;
+  h += `<div class="big2"><div><b style="color:var(--chips)">${bestT ? pct(bestT.win_rate, 2) : '-'}</b><span>Best Teacher (${STAKE_NAMES[stake - 1]})</span></div>` +
+    `<div><b style="color:var(--good)">${bestP ? pct(bestP.win_rate, 2) : '-'}</b><span>Best Neural PPO (${STAKE_NAMES[stake - 1]})</span></div></div>`;
 
   // Clean SVG: Teacher Frontier (blue) + Neural PPO (green) on the exact same stake
   const W = 290, H = 140, L = 30, R = 10, T = 12, B = 16;
@@ -1968,10 +1969,10 @@ function renderMilestones() {
   // Clean concise list
   const listItems = [
     ...shownPPO.slice().reverse().slice(0, S.milesMode === 'frontier' ? 12 : 30).map(e =>
-      `<div class="prow"><b title="${esc(e.name)}">${esc(e.name)}</b><span class="r ppo">${pct(e.win_rate, 1)}</span>` +
+      `<div class="prow"><b title="${esc(e.name)}">${esc(e.name)}</b><span class="r ppo">${pct(e.win_rate, 2)}</span>` +
       `<span class="d">10,000 eval seeds &middot; ante ${(e.mean_ante || 0).toFixed(2)} &middot; zero search</span></div>`),
     ...frontier.slice().reverse().slice(0, 8).map(e =>
-      `<div class="prow"><b title="${esc(e.name || e.title || '')}">${esc(cleanName(e))}</b><span class="r tchr">${pct(e.win_rate, 1)}</span>` +
+      `<div class="prow"><b title="${esc(e.name || e.title || '')}">${esc(cleanName(e))}</b><span class="r tchr">${pct(e.win_rate, 2)}</span>` +
       `<span class="d">${num(e.runs)} runs &middot; ante ${e.mean_ante != null ? (+e.mean_ante).toFixed(2) : '-'}</span></div>`),
   ];
   h += `<div class="sec-h">Key milestones</div><div class="plist">${listItems.join('') || '<div class="empty">No milestones yet.</div>'}</div>`;
@@ -1998,7 +1999,7 @@ function renderJobTab() {
     h += `<div class="notice">No <b>jobs.py</b> batch job is running right now.${job ? ` Last recorded: <b>${esc(job.name)}</b> (${esc(job.state || 'stopped')}${job.started ? ', started ' + isoAgo(job.started) : ''}).` : ''}</div>`;
   }
   if (p) {
-    h += `<div class="big2"><div><b>${num(p.runs)}</b><span>runs (${pct(p.win_rate, 1)} won)</span></div>` +
+    h += `<div class="big2"><div><b>${num(p.runs)}</b><span>runs (${pct(p.win_rate, 2)} won)</span></div>` +
       `<div><b>${(p.mean_ante || 0).toFixed(2)}</b><span>mean final ante</span></div></div>`;
   }
   if (job && (job.steps || []).length) {
