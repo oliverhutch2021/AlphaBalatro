@@ -1494,9 +1494,14 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     let obelisk_max_played = if fair
         .jokers
         .iter()
-        .any(|j| j.kind == J::Obelisk && !j.debuffed && j.x_mult >= 1.19)
+        .any(|j| j.kind == J::Obelisk && !j.debuffed)
     {
-        fair.hand_levels.hands.iter().map(|h| h.played).max().unwrap_or(0)
+        let mp = fair.hand_levels.hands.iter().map(|h| h.played).max().unwrap_or(0);
+        let scaled = fair
+            .jokers
+            .iter()
+            .any(|j| j.kind == J::Obelisk && !j.debuffed && j.x_mult >= 1.19);
+        if scaled || mp >= 3 { mp } else { 0 }
     } else {
         0
     };
@@ -1844,6 +1849,32 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             }
         }
     }
+    // Preserve best safe non-resetting play for Obelisk and Ride the Bus BEFORE truncating to PLAY_CANDS,
+    // so high-scoring banned hands never crowd the only safe play out of the candidate window.
+    if obelisk_max_played > 0 {
+        let safe_ob = |c: &Candidate| {
+            fair.hand_levels.hands[c.score.hand as usize].played != obelisk_max_played
+        };
+        if !out.iter().take(PLAY_CANDS).any(safe_ob) {
+            if let Some(c) = out.iter().skip(PLAY_CANDS).find(|c| safe_ob(c)) {
+                if !preserve.iter().any(|p| p.mask == c.mask) {
+                    preserve.push(c.clone());
+                }
+            }
+        }
+    }
+    if ride_bus_mult.is_some() {
+        let safe_bus = |c: &Candidate| {
+            !c.score.scoring.iter().any(|&cid| fair.card(cid).is_face(false))
+        };
+        if !out.iter().take(PLAY_CANDS).any(safe_bus) {
+            if let Some(c) = out.iter().skip(PLAY_CANDS).find(|c| safe_bus(c)) {
+                if !preserve.iter().any(|p| p.mask == c.mask) {
+                    preserve.push(c.clone());
+                }
+            }
+        }
+    }
     out.truncate(PLAY_CANDS);
     if !preserve.is_empty() {
         let insert_at = usize::from(!out.is_empty());
@@ -2029,21 +2060,19 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             }
         }
     }
-    // Scaled Obelisk strict anti-reset protection (runs AFTER `protect` so a keep-card play cannot clobber it):
-    // - If any non-resetting play clears the blind, drop resetting plays so neither Slot 0 nor Slot 1..7 wipes Obelisk.
-    // - On early non-clearing hands (`hands_left >= 2`), move all qualifying non-resetting plays (>= 20% or on pace)
-    //   ahead of resetting plays.
+    // Scaled Obelisk anti-reset protection (runs AFTER `protect` so a keep-card play cannot clobber it):
+    // - If any non-resetting play clears the blind, drop resetting plays so no candidate slot wipes Obelisk.
+    // - On non-final hands (`hands_left >= 2`), place all non-resetting plays ahead of resetting plays
+    //   (no arbitrary score floor that drops safe High Card/Pair plays when the banned hand is heavily leveled).
     if obelisk_max_played > 0 {
         let resets_ob = |c: &Candidate| resets_obelisk_hs(&c.score);
         if needed > 0.0 && out.iter().any(|c| !resets_ob(c) && c.score.score >= needed) {
             out.retain(|c| !resets_ob(c));
         } else if fair.hands_left >= 2 && out.first().is_some_and(resets_ob) {
-            let min_keep = out[0].score.score * 0.20;
-            let pace = (needed * 0.85) / (fair.hands_left as f64);
             let mut safe: Vec<Candidate> = Vec::new();
             let mut rest: Vec<Candidate> = Vec::new();
             for c in out.drain(..) {
-                if !resets_ob(&c) && (c.score.score >= min_keep || c.score.score >= pace) {
+                if !resets_ob(&c) {
                     safe.push(c);
                 } else {
                     rest.push(c);
@@ -2053,20 +2082,18 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             out.extend(rest);
         }
     }
-    // Ride the Bus strict anti-reset protection (runs after `protect` so a face-card keep play cannot clobber it):
+    // Ride the Bus anti-reset protection (runs after `protect` so a face-card keep play cannot clobber it):
     // - If any non-face-scoring play clears the blind, drop resetting plays so no candidate slot wipes Ride the Bus.
-    // - On early non-clearing hands (`hands_left >= 2`), place all qualifying non-face plays (>= 15% or on pace) first.
+    // - On non-final hands (`hands_left >= 2`), place all non-face plays ahead of resetting plays.
     if ride_bus_mult.is_some() {
         let resets_bus = |c: &Candidate| resets_bus_hs(&c.score);
         if needed > 0.0 && out.iter().any(|c| !resets_bus(c) && c.score.score >= needed) {
             out.retain(|c| !resets_bus(c));
         } else if fair.hands_left >= 2 && out.first().is_some_and(resets_bus) {
-            let min_s = out[0].score.score * 0.15;
-            let pace = (needed * 0.85) / (fair.hands_left as f64);
             let mut safe: Vec<Candidate> = Vec::new();
             let mut rest: Vec<Candidate> = Vec::new();
             for c in out.drain(..) {
-                if !resets_bus(&c) && (c.score.score >= min_s || c.score.score >= pace) {
+                if !resets_bus(&c) {
                     safe.push(c);
                 } else {
                     rest.push(c);
@@ -2139,17 +2166,17 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
     }
 
     // Gold Stake macro deck-cycling when out of discards (`discards_left == 0`, `hands_left >= 2`, non-clearing):
-    // 1. Safe Trash-Padding: pad a <5-card scoring play (e.g. Pair + 3 plain junk cards) up to 5 cards when it
-    //    preserves exact hand type, score, and all held-value / enhanced / sealed / draw cards (free 3-4 card dig!).
-    // 2. Draw-Preserving Dig-Via-Play: surface a 5-card fake-discard play keeping our best Flush/Straight/House/4oak
-    //    draw intact (without resetting Obelisk/Ride the Bus or violating Boss rules) so the policy doesn't have to
-    //    rely on the noisy 24-card Free Pick head.
+    // Never overwrite Slot 0 (keep Slot 0 as the pure unmodified best hand so Blackboard/Photograph/Pillar/etc.
+    // never suffer silent regressions); instead offer clean dig candidates in Slots 1..2 for the policy to choose:
+    // 1. Safe Trash-Padded Play (Slot 1): pads a <5-card scoring play up to 5 cards preserving exact hand & score.
+    // 2. Draw-Preserving Dig-Via-Play (Slot 2): surfaces up to 2 fake-discard plays keeping top Flush/Straight/House draws.
     let clearing_final = needed > 0.0 && out.first().is_some_and(|c| c.score.score >= needed);
     let forbid_pad_boss = matches!(
         active_boss,
         Some(crate::blinds::Boss::Tooth | crate::blinds::Boss::Serpent)
-    );
+    ) || (fair.boss == crate::blinds::Boss::Pillar && active_boss.is_none());
     let has_half_joker = fair.jokers.iter().any(|j| j.kind == J::HalfJoker && !j.debuffed);
+    let has_blackboard = fair.jokers.iter().any(|j| j.kind == J::Blackboard && !j.debuffed);
     let has_reserve_parking = fair
         .jokers
         .iter()
@@ -2179,7 +2206,8 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 }
             }
         }
-        // Part A: Strict-dominance Trash-Pad on Slot 0 when Slot 0 has < 5 cards and no Half/Square/Splash/DNA conflict.
+        let mut added_pad = false;
+        // Part A: Offer Trash-Padded scoring play at Slot 1 (leaving Slot 0 intact so the policy chooses!).
         if out[0].mask.count_ones() < 5
             && !has_half_joker
             && !has_square
@@ -2194,12 +2222,15 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                         return false;
                     }
                     let c = fair.card(fair.hand[i]);
+                    let is_black = c.counts_for_flush(crate::card::Suit::Clubs, sm)
+                        || c.counts_for_flush(crate::card::Suit::Spades, sm);
                     if c.face_down
                         || crate::planner::worth_holding(&fair, i)
                         || c.seal != crate::card::Seal::None
                         || c.enhancement != crate::card::Enhancement::None
                         || c.edition != crate::card::Edition::None
                         || (has_reserve_parking && c.is_face(par))
+                        || (has_blackboard && is_black)
                     {
                         return false;
                     }
@@ -2237,14 +2268,14 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                     pad_m = trial;
                 }
             }
-            if pad_m != base.mask {
+            if pad_m != base.mask && !out.iter().any(|c| c.mask == pad_m) {
                 let padded = Candidate {
                     mask: pad_m,
                     score: best_play_score(&fair, pad_m),
                 };
-                out.retain(|c| c.mask != padded.mask);
-                out.insert(0, padded);
+                out.insert(1.min(out.len()), padded);
                 out.truncate(PLAY_CANDS);
+                added_pad = true;
             }
         }
         // Part B: Draw-Preserving Fake-Discard Plays (up to 2 distinct draws: e.g. Flush draw & Straight/House/Kind
@@ -2295,7 +2326,7 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 ));
             }
             dig_cands.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
-            let base_pos = if first_hand_1card_joker { 2 } else { 1 };
+            let base_pos = 1 + usize::from(first_hand_1card_joker) + usize::from(added_pad);
             for (k, (_, _, _, dc)) in dig_cands.into_iter().take(2).enumerate() {
                 let insert_at = (base_pos + k).min(out.len());
                 out.insert(insert_at, dc);
@@ -4452,22 +4483,26 @@ mod tests {
             ],
         );
         let pc1 = play_candidates(&r1, 11);
-        assert!(!pc1.is_empty());
+        assert!(pc1.len() >= 2);
+        // Slot 0 remains the clean unmodified 2-card Pair; Slot 1 surfaces the 5-card trash-padded Pair
+        // keeping Blue Seal (bit 2) and Steel (bit 3) untouched!
         assert_eq!(pc1[0].score.hand, crate::poker::HandType::Pair);
+        assert_eq!(pc1[0].mask.count_ones(), 2, "Slot 0 must stay pure unmodified Pair: {:b}", pc1[0].mask);
+        assert_eq!(pc1[1].score.hand, crate::poker::HandType::Pair);
         assert_eq!(
-            pc1[0].mask.count_ones(),
+            pc1[1].mask.count_ones(),
             5,
-            "Slot 0 should pad Pair with 3 plain junk cards when discards==0: {:b}",
-            pc1[0].mask
+            "Slot 1 should surface 5-card trash-padded Pair when discards==0: {:b}",
+            pc1[1].mask
         );
         assert_eq!(
-            pc1[0].mask & ((1 << 2) | (1 << 3)),
+            pc1[1].mask & ((1 << 2) | (1 << 3)),
             0,
             "Trash-pad must never burn Blue Seal (bit 2) or Steel (bit 3): {:b}",
-            pc1[0].mask
+            pc1[1].mask
         );
 
-        // 2. Half Joker & The Tooth safety: must NOT pad past 2 cards!
+        // 2. Half Joker & The Tooth & Blackboard safety:
         let mut r2 = r1.clone();
         r2.jokers = vec![Joker::new(J::HalfJoker, 1)];
         let pc2 = play_candidates(&r2, 11);
@@ -4479,11 +4514,9 @@ mod tests {
         let mut r2b = r1.clone();
         r2b.force_blind(BlindKind::Boss(Boss::Tooth));
         let pc2b = play_candidates(&r2b, 11);
-        assert_eq!(
-            pc2b[0].mask.count_ones(),
-            2,
-            "The Tooth (-$1/card) must never trash-pad Pair: {:b}",
-            pc2b[0].mask
+        assert!(
+            pc2b.iter().all(|c| c.score.hand != crate::poker::HandType::Pair || c.mask.count_ones() == 2),
+            "The Tooth (-$1/card) must never trash-pad Pair: {pc2b:?}"
         );
 
         // 3. Draw-preserving Dig-Via-Play when discards == 0: 4 Spades + 4 non-Spades trash -> Slot 1 digs trash.

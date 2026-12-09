@@ -246,7 +246,8 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
                 self.eff_joker = nn.Linear(tabs["joker"].shape[1], d, bias=False)
                 self.eff_cons = nn.Linear(tabs["consumable"].shape[1], d, bias=False)
                 self.eff_vouch = nn.Linear(tabs["voucher"].shape[1], d, bias=False)
-                for layer_eff in (self.eff_joker, self.eff_cons, self.eff_vouch):
+                self.shop_prev_proj = nn.Linear(2, d, bias=False)
+                for layer_eff in (self.eff_joker, self.eff_cons, self.eff_vouch, self.shop_prev_proj):
                     nn.init.zeros_(layer_eff.weight)
             self.norm_in = nn.LayerNorm(d)
             layer = nn.TransformerEncoderLayer(d, heads, ff, dropout=0.0, batch_first=True, norm_first=True,
@@ -312,6 +313,16 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             gl = torch.cat([sq[:, s:s + n * w] for s, n, w in (self.lay[p] for p in GLOBAL_PARTS)], 1)
             toks.append((self.glob(gl) + self.group_emb.weight[len(GROUPS)])[:, None, :])
             present.append(torch.ones(B, 1, dtype=torch.bool, device=x.device))
+            prev5 = None
+            in_shop = None
+            in_pack = None
+            if self.effects and "learner" in self.lay:
+                ls, _, lw = self.lay["learner"]
+                gs = self.lay["global"][0]
+                if lw >= 24 and x.shape[1] >= ls + 24:
+                    prev5 = x[:, ls + 14:ls + 24].reshape(B, 5, 2).float()
+                    in_shop = x[:, gs + 3] > 0.5
+                    in_pack = x[:, gs + 5] > 0.5
             for gi, g in enumerate(GROUPS):
                 s, n, w = self.lay[g]
                 raw = x[:, s:s + n * w].reshape(B, n, w)
@@ -333,6 +344,9 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
                     t = t + self.joker_emb(j_ids)
                     if self.effects:
                         t = t + self.eff_joker(self.joker_eff[j_ids])
+                        if prev5 is not None:
+                            ph_ok = in_shop if g == "shop_row" else in_pack
+                            t = t + self.shop_prev_proj(prev5[:, :n]) * (is_joker & ph_ok[:, None]).unsqueeze(-1)
                         jw = self.lay["jokers"][2]
                         nc = self.cons_eff.shape[0]
                         c_oh = raw[..., 3 + jw:3 + jw + nc].float() * (raw[..., 1:2] > 0)
@@ -998,10 +1012,22 @@ class Parts:
         throw = self._group_cards(x, slot, "dcands", DCAND_CARDS)
         return self.t.where((kind == DISCARD)[:, None], throw, play)
 
+    def refine_legal(self, x, legal):
+        """Branchless, zero-GPU-sync hygiene: never spend $10 on RerollBoss when fair-copy boss_clear >= 0.85."""
+        torch = self.t
+        if "learner" in self.m.lay:
+            ls, _, lw = self.m.lay["learner"]
+            if lw >= 5 and x.shape[1] >= ls + 5:
+                drop_rb = (x[:, ls + 4] >= 0.85) & legal[:, SELECT_BLIND]
+                rb_col = legal[:, REROLL_BOSS] & ~drop_rb
+                legal = torch.cat([legal[:, :REROLL_BOSS], rb_col[:, None], legal[:, REROLL_BOSS + 1:]], dim=1)
+        return legal
+
     def evaluate(self, x, legal, kind, slot, to, cards):
         """log pi(move), entropy and value for given moves (as parts)."""
         torch, m = self.t, self.m
         _, has_slot_t, has_to_t = self._tables(x.device)
+        legal = self.refine_legal(x, legal)
         h, present, cls = m.encode(x)
         kl = m.kind_logits(cls, legal)
         logp = cat_logp(torch, kl, kind)
@@ -1031,6 +1057,7 @@ class Parts:
         """Moves for a batch of positions (as parts), with their log-probabilities and the value."""
         torch, m = self.t, self.m
         span_start, has_slot_t, has_to_t = self._tables(x.device)
+        legal = self.refine_legal(x, legal)
         h, present, cls = m.encode(x)
         kl = m.kind_logits(cls, legal)
         kind = kl.argmax(1) if greedy else torch.distributions.Categorical(logits=kl).sample()
@@ -1182,6 +1209,12 @@ def load_widened(torch, model, saved: dict) -> list[str]:
             new = torch.zeros_like(own[k])
             new[tuple(slice(0, n) for n in w.shape)] = w
             saved = {**saved, k: new}
+            widened.append(k)
+    # Zero-initialized residual projections added in newer code (e.g. per-token shop_prev_proj)
+    # load seamlessly into older checkpoints with bit-identical initial outputs.
+    for k in ("shop_prev_proj.weight",):
+        if k in own and k not in saved:
+            saved = {**saved, k: own[k].clone()}
             widened.append(k)
     model.load_state_dict(saved)
     return widened
