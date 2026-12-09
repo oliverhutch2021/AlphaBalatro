@@ -1594,47 +1594,66 @@ function renderTraining() {
       (refW ? `<span><i style="background:#8a9ab5"></i>${esc(refRun.name)} @ u${refW.u}: ${pct(getW(refW), 2)}</span>` : '') +
       `</div></div>`;
   } else if (withEvals.length) {
-    const W = 400, H = 186, L = 38, R = 14, T = 14, B = 24;
-    const allEv = withEvals.flatMap(r => r.evals);
-    const maxU = Math.max(100, ...allEv.map(e => e.updates || 0));
-    const rawMaxW = Math.max(...allEv.map(e => e.win_rate || 0), meta.eval_stake === 8 ? 0.03 : 0.32);
-    const maxW = rawMaxW * 1.2;
-    const topW = Math.min(1, maxW <= 0.12 ? Math.ceil(maxW * 100) / 100 : Math.ceil(maxW * 10) / 10);
+    const W = 400, H = 196, L = 42, R = 14, T = 14, B = 24;
+    const shownRuns = withEvals.slice(0, 6);
+    const shownEv = shownRuns.flatMap(r => r.evals);
+    const maxU = Math.max(20, ...shownEv.map(e => e.updates || 0));
+    const vals = shownEv.map(e => e.win_rate || 0);
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = Math.max(maxV - minV, 0.02);
+    const pad = Math.max(0.008, span * 0.25);
+    const loW = Math.max(0, Math.floor((minV - pad) * 200) / 200); // 0.5% steps
+    const topW = Math.min(1, Math.ceil((maxV + pad) * 200) / 200);
     const X = u => L + (W - L - R) * (u / maxU);
-    const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / topW)));
+    const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, (v - loW) / Math.max(topW - loW, 0.01))));
     let g = '';
     for (let i = 0; i <= 4; i++) {
-      const v = topW * i / 4;
-      const lbl = topW <= 0.12 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
+      const v = loW + (topW - loW) * i / 4;
+      const lbl = (topW - loW) <= 0.12 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
       g += `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--chart-grid)"/>` +
         `<text x="${L - 6}" y="${(Y(v) + 3.5).toFixed(1)}" font-size="11" text-anchor="end" fill="var(--chart-txt)">${lbl}</text>`;
     }
-    [0, Math.round(maxU / 2), maxU].forEach(u => {
+    const xTicks = maxU <= 80 ? Array.from({ length: Math.floor(maxU / 20) + 1 }, (_, i) => i * 20)
+      : [0, Math.round(maxU / 2), maxU];
+    xTicks.forEach(u => {
       g += `<text x="${X(u).toFixed(1)}" y="${H - 5}" font-size="11" text-anchor="middle" fill="var(--chart-txt)">u${u}</text>`;
     });
-    // Reference benchmark line for the active eval_stake (Teacher)
+    // Reference benchmark line for the active eval_stake (only draw when inside zoomed Y range)
     const teachBench = meta.eval_stake === 8 ? 0.0067 : (meta.eval_stake === 1 ? 0.756 : null);
-    if (teachBench != null && teachBench <= topW) {
+    if (teachBench != null && teachBench >= loW && teachBench <= topW) {
       g += `<line x1="${L}" x2="${W - R}" y1="${Y(teachBench).toFixed(1)}" y2="${Y(teachBench).toFixed(1)}" stroke="#8a9ab5" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.8"/>`;
     }
+    // Distinct colors: reserve Gold (#f2bc42) strictly for `cur`, never duplicate on other series!
+    const otherCols = ['#4697f5', '#f05d52', '#a87bf0', '#42c77d', '#5fd6d0'];
+    let oIdx = 0;
     const leg = [], evalSeries = [];
-    withEvals.slice(0, 6).forEach((r, idx) => {
-      const col = r.name === cur.name ? '#f2bc42' : PPO_COLORS[(idx + 1) % PPO_COLORS.length];
+    // Draw non-active runs first, then `cur` on top so it's never occluded
+    const ordered = [...shownRuns.filter(r => r.name !== cur.name), ...shownRuns.filter(r => r.name === cur.name)];
+    const colOf = new Map();
+    shownRuns.forEach(r => {
+      colOf.set(r.name, r.name === cur.name ? '#f2bc42' : otherCols[oIdx++ % otherCols.length]);
+    });
+    ordered.forEach(r => {
+      const col = colOf.get(r.name);
       const hi = r.name === cur.name;
       const pts = r.evals.map(e => `${X(e.updates).toFixed(1)},${Y(e.win_rate || 0).toFixed(1)}`).join(' ');
-      g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 3 : 1.8}" opacity="${hi ? 1 : 0.72}" stroke-linejoin="round"/>`;
+      g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${hi ? 3.2 : 1.9}" opacity="${hi ? 1 : 0.78}" stroke-linejoin="round"/>`;
       r.evals.forEach(e => {
-        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.2 : 2.8}" fill="${col}" opacity="${hi ? 1 : 0.78}"/>`;
+        g += `<circle cx="${X(e.updates).toFixed(1)}" cy="${Y(e.win_rate || 0).toFixed(1)}" r="${hi ? 4.5 : 3}" fill="${col}" stroke="var(--panel)" stroke-width="${hi ? 1.2 : 0.8}" opacity="${hi ? 1 : 0.85}"/>`;
       });
-      const last = r.evals[r.evals.length - 1];
-      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(last.win_rate, 2)}</span>`);
+    });
+    shownRuns.forEach(r => {
+      const col = colOf.get(r.name);
+      const best = r.evals.reduce((a, b) => (b.win_rate || 0) > (a.win_rate || 0) ? b : a, r.evals[0]);
+      leg.push(`<span><i style="background:${col}"></i>${esc(r.name)} ${pct(best.win_rate, 2)}</span>`);
       evalSeries.push({ name: r.name, col, evals: r.evals });
     });
-    if (teachBench != null && teachBench <= topW) {
+    if (teachBench != null && teachBench >= loW && teachBench <= topW) {
       leg.push(`<span><i style="background:#8a9ab5"></i>Teacher ${pct(teachBench, 2)}</span>`);
     }
     g += `<g class="ch-ov" style="display:none"><line class="ch-line" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.32)" stroke-width="1" stroke-dasharray="3 3"/></g>`;
-    tcharts.eval = { kind: 'eval', W, H, L, R, T, B, maxU, topW, evalSeries };
+    tcharts.eval = { kind: 'eval', W, H, L, R, T, B, maxU, loW, topW, evalSeries };
     h += `<div class="chartcard"><div class="chartcard-h"><b>10k ${esc(meta.eval_short)} Stake eval</b>${winToggle}</div>` +
       `<div class="chartwrap" data-tchart="eval"><svg class="pchart" viewBox="0 0 ${W} ${H}">${g}</svg><div class="ctip"></div></div>` +
       `<div class="ppo-leg">${leg.join('')}</div></div>`;
