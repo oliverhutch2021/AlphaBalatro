@@ -1031,13 +1031,15 @@ pub fn can_swap_pack_joker(run: &Run, card: &crate::packs::PackCard) -> bool {
     run.jokers.iter().any(is_swappable_joker)
 }
 
-/// Small tie-breaker bonus (in ln-score units) so atomic swap replaces dead Perishables/Rentals before
-/// non-scoring utility/econ jokers when deal-0 scoring loss is equal. Uses only visible screen facts.
+/// Objective tie-breaker bonus (in ln-score units) for atomic full-slot swaps, derived from visible
+/// Joker state (rarity, edition, live scaling, debuffed/rental/perishable status) plus only truly
+/// non-scoring utility mechanics (`Blueprint`/`Brainstorm`, `Mr. Bones`, pure econ/deck generators).
 fn swap_keep_bonus(j: &crate::jokers::Joker) -> f64 {
-    swap_keep_bonus_ctx(j, 0, 4)
+    swap_keep_bonus_ctx(j, 4)
 }
 
-fn swap_keep_bonus_ctx(j: &crate::jokers::Joker, n_copy: usize, ante: i32) -> f64 {
+fn swap_keep_bonus_ctx(j: &crate::jokers::Joker, ante: i32) -> f64 {
+    use crate::card::Edition;
     use crate::joker_data::JokerKind as J;
     if j.debuffed && j.perishable && j.perish_tally <= 0 {
         return -10.0;
@@ -1052,70 +1054,45 @@ fn swap_keep_bonus_ctx(j: &crate::jokers::Joker, n_copy: usize, ante: i32) -> f6
     if j.perishable && j.perish_tally <= 1 {
         b -= 0.10;
     }
-    let copy_scale = 1.0 + 0.75 * (n_copy.min(2) as f64);
+    // Objective rarity & edition value (covers Legendaries like Perkeo/Chicot/Triboulet/Yorick/Canio naturally).
+    b += match j.kind.info().rarity {
+        2 => 0.18,
+        3 => 0.38,
+        4 => 1.40,
+        _ => 0.0,
+    };
+    b += match j.edition {
+        Edition::Foil => 0.08,
+        Edition::Holographic => 0.15,
+        Edition::Polychrome => 0.30,
+        _ => 0.0,
+    };
+    // Live accumulated scaling state protects built-up scalers even if a single deal doesn't trigger them.
+    if j.x_mult > 1.05 {
+        b += (j.x_mult.ln() * 0.35).min(0.60);
+    }
+    if j.mult >= 8.0 {
+        b += ((j.mult / 6.0).ln().max(0.0) * 0.25 + 0.18).min(0.55);
+    }
+    if j.chips >= 40.0 {
+        b += ((j.chips / 40.0).ln().max(0.0) * 0.15 + 0.12).min(0.35);
+    }
+    if j.extra_value >= 4 {
+        b += 0.20;
+    }
+    // Only non-scoring meta/utility mechanics invisible to a single-round chip simulation:
     b += match j.kind {
-        // Premier copy/legendary engines: never sacrifice to flat +Mult fillers.
-        J::Perkeo
-        | J::Chicot
-        | J::Blueprint
-        | J::Brainstorm
-        | J::Triboulet
-        | J::Yorick
-        | J::Caino => 1.60,
-        // Multi-hand / conditional xMult jokers that a 1-hand deal preview underestimates
-        // (e.g. Card Sharp = x3 -> ln(3)=1.10, and with Blueprint copying it on Hand 2+ = x9 -> ln(9)=2.20!).
-        J::CardSharp
-        | J::Acrobat
-        | J::Blackboard
-        | J::Cavendish
-        | J::Burglar
-        | J::Dusk
-        | J::SteelJoker
-        | J::TheDuo
-        | J::TheTrio
-        | J::TheFamily
-        | J::TheOrder
-        | J::TheTribe => 1.05 * copy_scale,
-        J::MrBones => if ante >= 5 { 1.65 } else { 0.85 },
-        J::BaseballCard => 1.05 * copy_scale,
-        // Core scaling & deck-engine jokers
-        J::Hologram
-        | J::Constellation
-        | J::Vampire
-        | J::Campfire
-        | J::Obelisk
-        | J::LuckyCat
-        | J::GlassJoker
-        | J::Madness
-        | J::DriversLicense
-        | J::BurntJoker
-        | J::DNA
-        | J::Certificate
+        J::Blueprint | J::Brainstorm => 1.25,
+        J::MrBones => if ante >= 5 { 1.45 } else { 0.65 },
+        J::DNA
         | J::TradingCard
+        | J::BurntJoker
+        | J::Certificate
         | J::Vagabond
-        | J::HangingChad
-        | J::Photograph
-        | J::Mime
-        | J::Baron
-        | J::RedCard
-        | J::GreenJoker
-        | J::SpareTrousers
-        | J::FlashCard
-        | J::Runner
-        | J::Bull
-        | J::Bootstraps
-        | J::Throwback
-        | J::RideTheBus
-        | J::SquareJoker
-        | J::WeeJoker
+        | J::Luchador
         | J::Astronomer
         | J::Cartomancer
-        | J::FourFingers
-        | J::Shortcut
-        | J::SmearedJoker
-        | J::Pareidolia => 0.65,
-        // Econ / support jokers
-        J::Rocket
+        | J::Rocket
         | J::ToTheMoon
         | J::Cloud9
         | J::GoldenJoker
@@ -1123,28 +1100,95 @@ fn swap_keep_bonus_ctx(j: &crate::jokers::Joker, n_copy: usize, ante: i32) -> f6
         | J::GiftCard
         | J::Egg
         | J::Satellite
-        | J::BusinessCard
         | J::ReservedParking
         | J::DelayedGratification
-        | J::FacelessJoker
-        | J::RoughGem
-        | J::MidasMask
-        | J::Matador
-        | J::Luchador
-        | J::Castle
-        | J::Supernova
-        | J::Splash
-        | J::OopsAllSixes
-        | J::Showman => 0.35,
+        | J::BusinessCard
+        | J::FacelessJoker => 0.25,
         _ => 0.0,
     };
     b
 }
 
+/// Evaluate total expected round score for a fair deal `t`, naturally capturing multi-hand & final-hand
+/// jokers (`Card Sharp`, `Acrobat`, `Dusk`, `Burglar`, and `Blueprint`/`Brainstorm` copies) via the real
+/// scoring engine rather than hardcoded joker name bonuses.
+fn swap_round_score(t: &mut Run) -> f64 {
+    use crate::joker_data::JokerKind as J;
+    // Match `env.rs::run_auto_premoves` on SelectBlind: Blueprint/Brainstorm copy Burglar for +3 hands each!
+    let n_burglar = t.count_jokers(J::Burglar) as i32;
+    let n_copy = if n_burglar > 0 {
+        t.jokers
+            .iter()
+            .filter(|j| !j.debuffed && matches!(j.kind, J::Blueprint | J::Brainstorm))
+            .count() as i32
+    } else {
+        0
+    };
+    let hands = (t.hands_per_round.max(1) + 3 * (n_burglar + n_copy)).max(1);
+    t.hands_left = hands;
+    t.hands_played_round = 0;
+    let mut best_h1 = 0.0f64;
+    let mut best_hand_type = None;
+    for m in crate::planner::shape_candidates(t) {
+        if m == 0 || m.count_ones() > 5 {
+            continue;
+        }
+        let hs = best_play_score(t, m);
+        if hs.score > best_h1 {
+            best_h1 = hs.score;
+            best_hand_type = Some(hs.hand);
+        }
+    }
+    if hands <= 1 {
+        return best_h1.max(1.0);
+    }
+    let has_card_sharp = t.jokers.iter().any(|j| j.kind == J::CardSharp && !j.debuffed);
+    let has_final_hand = t
+        .jokers
+        .iter()
+        .any(|j| matches!(j.kind, J::Acrobat | J::Dusk) && !j.debuffed);
+    if !has_card_sharp && !has_final_hand {
+        return (best_h1 * (hands as f64)).max(1.0);
+    }
+    // Simulate repeat-hand state for Card Sharp (Hand 2+): mark Hand 1's type + repeatable Pair/HighCard as played.
+    if has_card_sharp {
+        if let Some(ht) = best_hand_type {
+            t.hand_levels.get_mut(ht).played_this_round = 1;
+        }
+        t.hand_levels.get_mut(crate::poker::HandType::Pair).played_this_round = 1;
+        t.hand_levels.get_mut(crate::poker::HandType::HighCard).played_this_round = 1;
+    }
+    t.hands_played_round = 1;
+    let h_mid = if hands > 2 {
+        if has_card_sharp {
+            t.hands_left = 2;
+            learner_quick_best(t)
+        } else {
+            best_h1
+        }
+    } else {
+        0.0
+    };
+    let h_last = if has_final_hand {
+        t.hands_left = 1;
+        t.hands_played_round = hands - 1;
+        learner_quick_best(t)
+    } else if has_card_sharp {
+        if hands > 2 {
+            h_mid
+        } else {
+            t.hands_left = 1;
+            learner_quick_best(t)
+        }
+    } else {
+        best_h1
+    };
+    (best_h1 + ((hands - 2).max(0) as f64) * h_mid + h_last).max(1.0)
+}
+
 /// Choose the single weakest swappable held joker on a pre-dealt fair round `deal` (for both shop previews
 /// and atomic full-slot `Buy`/`PackChoose` execution). Deterministic by slot index; never reads `sort_id`.
 pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option<usize> {
-    use crate::joker_data::JokerKind as J;
     thread_local! {
         static SWAP_SCRATCH: std::cell::RefCell<Option<Run>> = const { std::cell::RefCell::new(None) };
     }
@@ -1152,11 +1196,6 @@ pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option
         let mut slot = cell.borrow_mut();
         let mut best_idx: Option<usize> = None;
         let mut best_val = f64::NEG_INFINITY;
-        let n_copy = run
-            .jokers
-            .iter()
-            .filter(|j| !j.debuffed && matches!(j.kind, J::Blueprint | J::Brainstorm))
-            .count();
         for (idx, held) in run.jokers.iter().enumerate() {
             if !is_swappable_joker(held) {
                 continue;
@@ -1178,8 +1217,7 @@ pub fn best_swap_out_on_deal(deal: &Run, run: &Run, cost: Option<i64>) -> Option
                 t.jokers.remove(idx);
             }
             t.refresh_frame_values();
-            let hands = (t.hands_per_round.max(1) + 3 * t.count_jokers(J::Burglar) as i32).max(1) as f64;
-            let sc = (learner_quick_best(t).max(1.0) * hands).ln() - swap_keep_bonus_ctx(held, n_copy, run.ante);
+            let sc = swap_round_score(t).ln() - swap_keep_bonus_ctx(held, run.ante);
             if sc > best_val + 1e-12 {
                 best_val = sc;
                 best_idx = Some(idx);
@@ -1312,9 +1350,12 @@ pub fn smart_luchador_sale(run: &Run) -> Option<usize> {
     (clears || huge_target_cut || big_ratio_gain || final_hand_help).then_some(idx)
 }
 
-/// Auto-sell a non-Eternal, non-debuffed Diet Cola immediately for its free Double Tag + $3 + open joker slot
-/// (kept only if it is the sole sellable sacrifice heading into Ante 8 Verdant Leaf or if jokers are face-down).
+/// Auto-sell a non-Eternal, non-debuffed Diet Cola for its free Double Tag + $3 + open joker slot,
+/// unless it is needed as the sole Ante 8 Verdant Leaf sacrifice, jokers are face-down, or a synergy
+/// (`AbstractJoker`, `Swashbuckler`, `Campfire`, or a held/shop `Temperance`) benefits from holding it.
 pub fn smart_diet_cola_sale(run: &Run) -> Option<usize> {
+    use crate::content::ConsumableKind;
+    use crate::joker_data::JokerKind as J;
     if run.phase == Phase::GameOver || run.won || run.jokers.iter().any(|j| j.face_down) {
         return None;
     }
@@ -1324,9 +1365,30 @@ pub fn smart_diet_cola_sale(run: &Run) -> Option<usize> {
     {
         return None;
     }
-    run.jokers.iter().position(|j| {
-        j.kind == crate::joker_data::JokerKind::DietCola && !j.eternal && !j.debuffed
-    })
+    if run.has_joker(J::AbstractJoker)
+        || run.has_joker(J::Swashbuckler)
+        || run.has_joker(J::Campfire)
+    {
+        return None;
+    }
+    let has_temperance = run
+        .consumables
+        .iter()
+        .any(|c| c.kind == ConsumableKind::Temperance)
+        || run.shop.as_ref().is_some_and(|s| {
+            s.row.iter().any(|r| {
+                matches!(
+                    &r.item,
+                    crate::shop::RowItem::Consumable(c) if c.kind == ConsumableKind::Temperance
+                )
+            })
+        });
+    if has_temperance {
+        return None;
+    }
+    run.jokers
+        .iter()
+        .position(|j| j.kind == J::DietCola && !j.eternal && !j.debuffed)
 }
 
 /// Strictly dominant Shop auto-sale: a completely dead Perishable (`perishable == Some(0) && debuffed`) that is ALSO
@@ -2015,7 +2077,10 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
         }
         if let Some(wk) = best_keep {
             out.retain(|c| c.mask != wk.mask);
-            out.insert(0, wk);
+            // Strictly dominant on clearing hands -> Slot 0. On non-clearing early hands, keep Slot 0 as
+            // the pure highest-scoring play and offer the keep-value play at Slot 1 so the policy chooses!
+            let pos = if clearing_now { 0 } else { 1.min(out.len()) };
+            out.insert(pos, wk);
             out.truncate(PLAY_CANDS);
         }
         // On a clearing hand whenever a Blue/Purple Seal can be kept safely (either via Slot 0 already or via
@@ -2030,9 +2095,9 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             out.retain(|c| (c.mask & tier_seals) == 0);
         }
     }
-    // The Mouth Hand-1 anti-trap: on Hand 1 of The Mouth (only one hand type allowed all blind), avoid locking
-    // into a fragile non-clearing 5-card hand (Full House / Straight / 4oak / SF not heavily played) when a
-    // reliably repeatable hand (High Card / Pair / Two Pair / 3oak, or an established main hand) stays on pace.
+    // The Mouth Hand-1 choice preservation: on Hand 1 of The Mouth (only one hand type allowed all blind),
+    // keep Slot 0 as the pure highest-scoring hand, and ensure the best repeatable hand (High Card / Pair /
+    // Two Pair / 3oak, or an established main hand) is surfaced right beside it at Slot 1 so the policy chooses.
     if active_boss == Some(crate::blinds::Boss::Mouth)
         && fair.hands_played_round == 0
         && fair.hands_left >= 2
@@ -2043,20 +2108,20 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             matches!(
                 h,
                 H::Straight | H::FullHouse | H::FourOfAKind | H::StraightFlush | H::FiveOfAKind | H::FlushHouse
-            ) && fair.hand_levels.hands[h as usize].played < 5
+            )
         };
         let repeatable = |h: H| {
             matches!(h, H::HighCard | H::Pair | H::TwoPair | H::ThreeOfAKind)
                 || fair.hand_levels.hands[h as usize].played >= 6
         };
         if fragile(out[0].score.hand) {
-            let min_s = out[0].score.score * 0.50;
-            let pace = (needed * 0.85) / (fair.hands_left as f64);
-            if let Some(pos) = out.iter().position(|c| {
-                repeatable(c.score.hand) && (c.score.score >= min_s || c.score.score >= pace)
+            if let Some(pos) = out.iter().enumerate().skip(1).find_map(|(i, c)| {
+                repeatable(c.score.hand).then_some(i)
             }) {
-                let safe = out.remove(pos);
-                out.insert(0, safe);
+                if pos > 1 {
+                    let safe = out.remove(pos);
+                    out.insert(1, safe);
+                }
             }
         }
     }
@@ -3644,9 +3709,11 @@ mod tests {
             "Ride the Bus Slot 0 must avoid playing a scoring face card on an early hand"
         );
 
-        // 2. swap_keep_bonus protects fresh scalers (Hologram/RideTheBus/Blueprint) over flat jokers.
+        // 2. Objective swap_keep_bonus protects higher-rarity, scaled, and copy jokers over plain fillers.
         assert!(swap_keep_bonus(&Joker::new(J::Hologram, 1)) > swap_keep_bonus(&Joker::new(J::Joker, 2)));
-        assert!(swap_keep_bonus(&Joker::new(J::RideTheBus, 1)) > swap_keep_bonus(&Joker::new(J::GoldenJoker, 2)));
+        let mut scaled_bus = Joker::new(J::RideTheBus, 1);
+        scaled_bus.mult = 12.0;
+        assert!(swap_keep_bonus(&scaled_bus) > swap_keep_bonus(&Joker::new(J::GoldenJoker, 2)));
         assert!(swap_keep_bonus(&Joker::new(J::Blueprint, 1)) > swap_keep_bonus(&Joker::new(J::GoldenJoker, 2)));
 
         // 3. Burnt Joker first-discard candidate surfaces at Slot 0 when >= 2 discards remain.
@@ -3783,10 +3850,10 @@ mod tests {
             opt_rf.score
         );
 
-        // 3. The Mouth Hand 1: leveled Pair build offered a 1-off Full House (not played) + Pair:
-        //    must promote repeatable Pair over fragile Full House lock-in when non-clearing!
+        // 3. The Mouth Hand 1: Lv3 Pair build offered a higher-scoring 1-off Full House + repeatable Pair:
+        //    keeps highest-scoring Full House at Slot 0 and surfaces repeatable Pair at Slot 1.
         let mut mo = Run::new(crate::RunConfig::new("MOUTH01"));
-        mo.hand_levels.level_up(HandType::Pair, 6);
+        mo.hand_levels.level_up(HandType::Pair, 2);
         mo.hand_levels.hands[HandType::Pair as usize].played = 12;
         crate::env::apply(&mut mo, crate::env::MoveKind::SelectBlind, 0).unwrap();
         mo.force_blind(BlindKind::Boss(Boss::Mouth));
@@ -3805,11 +3872,16 @@ mod tests {
             c.enhancement = Enhancement::None;
         }
         let pc_mo = play_candidates(&mo, 17);
-        assert!(!pc_mo.is_empty());
-        assert_ne!(
+        assert!(pc_mo.len() >= 2);
+        assert_eq!(
             pc_mo[0].score.hand,
             HandType::FullHouse,
-            "The Mouth Hand 1 must not lock into a fragile unplayed Full House over leveled Pair"
+            "The Mouth Hand 1 keeps highest-scoring Full House at Slot 0"
+        );
+        assert!(
+            matches!(pc_mo[1].score.hand, HandType::Pair | HandType::ThreeOfAKind | HandType::TwoPair),
+            "The Mouth Hand 1 must surface a repeatable hand right beside Slot 0 at Slot 1: {:?}",
+            pc_mo[1].score.hand
         );
     }
 
@@ -4636,6 +4708,83 @@ mod tests {
         assert!(
             dc2.iter().any(|d| d.mask.count_ones() == 5 && (d.mask & 0b11) == 0),
             "Should surface a 5-card deck-power dig keeping Blue Seal (bit 0) & Steel (bit 1): {dc2:?}"
+        );
+    }
+
+    #[test]
+    fn round14_principled_swap_diet_cola_and_slot0_purity() {
+        use crate::card::{Enhancement, Rank, Seal, Suit};
+        use crate::content::ConsumableKind;
+        use crate::create::Consumable;
+        use crate::env::MoveKind;
+        use crate::joker_data::JokerKind as J;
+        use crate::jokers::Joker;
+
+        // 1. Multi-hand swap_round_score naturally values CardSharp & Acrobat over plain +4 Joker without tier lists.
+        let mut r1 = Run::new(crate::RunConfig::new("R14SWP"));
+        r1.jokers = vec![
+            Joker::new(J::CardSharp, 1),
+            Joker::new(J::Acrobat, 2),
+            Joker::new(J::Joker, 3), // plain +4 Mult filler -> must be sacrificed
+        ];
+        assert_eq!(
+            best_swap_out_joker(&r1, 31, None),
+            Some(2),
+            "Multi-hand swap scoring must keep CardSharp & Acrobat over plain Joker"
+        );
+
+        // 2. smart_diet_cola_sale holds off when Temperance or Campfire is present, and sells otherwise.
+        let mut r2 = Run::new(crate::RunConfig::new("R14COLA"));
+        r2.jokers = vec![Joker::new(J::DietCola, 1)];
+        assert_eq!(smart_diet_cola_sale(&r2), Some(0));
+        r2.consumables.push(Consumable {
+            kind: ConsumableKind::Temperance,
+            sort_id: 10,
+            edition: crate::card::Edition::None,
+            extra_value: 0,
+            cost: 3,
+            sell_cost: 1,
+        });
+        assert_eq!(smart_diet_cola_sale(&r2), None, "Hold Diet Cola while Temperance is in hand");
+        r2.consumables.clear();
+        r2.jokers.push(Joker::new(J::Campfire, 2));
+        assert_eq!(smart_diet_cola_sale(&r2), None, "Hold Diet Cola when Campfire is held");
+
+        // 3. Non-clearing early hand keeps Slot 0 as pure highest-scoring play and puts Blue-Seal-saving play in Slot 1.
+        let mut r3 = Run::new(crate::RunConfig::new("R14SLOT0"));
+        r3.ante = 5;
+        crate::env::apply(&mut r3, MoveKind::SelectBlind, 0).unwrap();
+        r3.hands_left = 3;
+        r3.blind.as_mut().unwrap().chips = 100_000.0;
+        let specs = [
+            (Rank::Ace, Suit::Spades, Seal::Blue, Enhancement::None), // bit 0: high-scoring Blue Seal in Pair of Aces
+            (Rank::Ace, Suit::Hearts, Seal::None, Enhancement::None), // bit 1
+            (Rank::King, Suit::Clubs, Seal::None, Enhancement::None), // bit 2: Pair of Kings keeps Blue Seal!
+            (Rank::King, Suit::Diamonds, Seal::None, Enhancement::None), // bit 3
+            (Rank::Seven, Suit::Spades, Seal::None, Enhancement::None),
+        ];
+        r3.hand.truncate(specs.len());
+        for (i, &(rank, suit, seal, enh)) in specs.iter().enumerate() {
+            let c = r3.card_mut(r3.hand[i]);
+            c.rank = rank;
+            c.suit = suit;
+            c.original_suit = suit;
+            c.seal = seal;
+            c.enhancement = enh;
+            c.face_down = false;
+            c.debuffed = false;
+        }
+        let pc3 = play_candidates(&r3, 19);
+        assert!(pc3.len() >= 2);
+        assert_ne!(
+            pc3[0].mask & 1,
+            0,
+            "On non-clearing early hand, Slot 0 must remain the pure highest-scoring Pair of Aces"
+        );
+        assert_eq!(
+            pc3[1].mask & 1,
+            0,
+            "Slot 1 must surface the Blue-Seal-preserving Pair of Kings: {pc3:?}"
         );
     }
 }
