@@ -106,6 +106,7 @@ def _pack_card_mask(torch, pp, model, x_row, h_row, pres_row, cls_row, slot_idx:
 
 def _greedy_from_encoded(torch, pp, model, x_t, leg_t, h_all, pres_all, cls_all):
     device = x_t.device
+    leg_t = pp.refine_legal(x_t, leg_t)
     kl = model.kind_logits(cls_all, leg_t)
     kind = kl.argmax(1)
     sl, sok = model.slot_logits(h_all, pres_all, cls_all, kind)
@@ -393,7 +394,7 @@ def run_benchmark(a) -> dict:
     else:
         ccfg = dict(critic_ck["critic_cfg"])
         value_model = tp.build_model(torch, **ccfg).to(device)
-        value_model.load_state_dict(critic_ck["critic"])
+        tp.load_widened(torch, value_model, critic_ck["critic"])
         value_model.eval()
         if value_source == "auto":
             value_source = "critic"
@@ -705,7 +706,7 @@ def main() -> None:
     p.add_argument("--shop-cap", type=int, default=32)
     p.add_argument("--rollout-sample", action="store_true", help="Sample rollout policy instead of greedy")
     p.add_argument("--full-actions", action="store_true", default=True)
-    p.add_argument("--allow-move-card", action="store_true", default=True)
+    p.add_argument("--allow-move-card", action="store_true", default=False)
     p.add_argument("--compare-to", default="", help="Reference JSON report for exact paired seed-by-seed comparison")
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--bf16", action="store_true")

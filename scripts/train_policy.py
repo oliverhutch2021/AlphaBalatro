@@ -1050,6 +1050,24 @@ class Parts:
         has_cards = has_cards & here.any(1)
         logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
         ent = ent + torch.where(has_cards, self._cards_entropy(torch, cl, here), 0.0)
+        # Branchless KL-to-Uniform cross-entropy over legal kind + slot actions (used when --shop-uni-coef > 0).
+        lp_k_all = torch.log_softmax(kl, dim=-1)
+        mk = legal.float()
+        nk = mk.sum(-1)
+        uni_k = torch.where(
+            nk > 1.5,
+            -(lp_k_all.masked_fill(~legal, 0.0) * mk).sum(-1) / nk.clamp_min(1.0),
+            torch.zeros_like(nk),
+        )
+        lp_s_all = torch.log_softmax(sl, dim=-1)
+        ms = sok.float()
+        ns = ms.sum(-1)
+        uni_s = torch.where(
+            has_slot & (ns > 1.5),
+            -(lp_s_all.masked_fill(~sok, 0.0) * ms).sum(-1) / ns.clamp_min(1.0),
+            torch.zeros_like(ns),
+        )
+        self.last_uni_ce = uni_k + uni_s
         self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
@@ -2189,11 +2207,11 @@ parse_stakes = ppo_mod.parse_stakes
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
               warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0,
-              critic=None, critic_bf16: bool = False) -> dict:
+              critic=None, critic_bf16: bool = False, shop_uni_coef: float = 0.0) -> dict:
     return ppo_mod.ppo_grads(
         torch, pp, batch, mb, micro, device, clip, value_coef, ent_coef,
         warm, shop_ent_mult, dual_clip, stage_coef, critic=critic, autocast_fn=autocast,
-        critic_bf16=critic_bf16,
+        critic_bf16=critic_bf16, shop_uni_coef=shop_uni_coef,
     )
 
 
@@ -2419,9 +2437,27 @@ def ppo(a) -> dict:
     stakes = parse_stakes(getattr(a, "stake", 1), getattr(a, "stakes", None))
     eval_stake = stakes[-1]
     torch.manual_seed(a.seed * 1_000_003 + state["updates"])  # a resumed run samples the same from the same checkpoint
-    opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
+    proj_lr_mult = float(getattr(a, "proj_lr_mult", 1.0))
+    if abs(proj_lr_mult - 1.0) > 1e-6:
+        proj_p, base_p = [], []
+        for pname, param in model.named_parameters():
+            (proj_p if "shop_prev_proj" in pname else base_p).append(param)
+        if proj_p:
+            opt = torch.optim.Adam(
+                [{"params": base_p, "lr": a.lr, "lr_mult": 1.0},
+                 {"params": proj_p, "lr": a.lr * proj_lr_mult, "lr_mult": proj_lr_mult}],
+                eps=1e-5,
+            )
+            print(f"Param-group LR boost: shop_prev_proj at {proj_lr_mult:.1f}x actor LR.", flush=True)
+        else:
+            opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
+    else:
+        opt = torch.optim.Adam(model.parameters(), lr=a.lr, eps=1e-5)
     if ck and "opt" in ck:
-        opt.load_state_dict(ck["opt"])
+        if len(ck["opt"].get("param_groups", ())) == len(opt.param_groups):
+            opt.load_state_dict(ck["opt"])
+        else:
+            print("Skipping saved optimizer state (param_group count changed).", flush=True)
     critic = None
     critic_opt = None
     use_sep_critic = bool(getattr(a, "separate_critic", False) or (ck and "critic" in ck))
@@ -2775,7 +2811,10 @@ def ppo(a) -> dict:
         base_step_lr = scheduled_lr(a.lr, getattr(a, "lr_end", None), state["updates"], a.max_updates)
         cur_ent_coef = scheduled_ent_coef(a.ent_coef, getattr(a, "ent_coef_end", None), state["updates"], a.max_updates)
         for group in opt.param_groups:
-            group["lr"] = base_step_lr * state.get("lr_scale", 1.0) * (1.0 - 0.9 * done_frac if a.lr_fall else 1.0)
+            group["lr"] = (
+                base_step_lr * float(group.get("lr_mult", 1.0)) * state.get("lr_scale", 1.0)
+                * (1.0 - 0.9 * done_frac if a.lr_fall else 1.0)
+            )
         # The first updates from a copied network train its value head only, on the network's own runs: how it
         # plays stays exactly the copy until the value can judge its moves.
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
@@ -2813,7 +2852,8 @@ def ppo(a) -> dict:
                     try:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
                                         a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip,
-                                        float(getattr(a, "stage_coef", 0.0)), critic=critic, critic_bf16=critic_bf16)
+                                        float(getattr(a, "stage_coef", 0.0)), critic=critic, critic_bf16=critic_bf16,
+                                        shop_uni_coef=float(getattr(a, "shop_uni_coef", 0.0)))
                         if device.type == "cuda" and a.micro > 256:
                             # Clear of the card's memory (lab #38): what the allocator holds is checked after every
                             # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
@@ -3225,6 +3265,10 @@ def main() -> None:
                    help="comma-separated stakes for multi-stake curriculum (e.g. 1,3,5,8; evaluator uses last)")
     p.add_argument("--shop-cap", type=int, default=SHOP_CAP, help="moves in one shop before only leaving is offered")
     p.add_argument("--shop-ent-mult", type=float, default=3.0, help="entropy's weight on shop and pack decisions")
+    p.add_argument("--shop-uni-coef", type=float, default=0.0,
+                   help="KL-to-Uniform shop exploration coefficient (non-vanishing gradient on collapsed legal shop actions)")
+    p.add_argument("--proj-lr-mult", type=float, default=1.0,
+                   help="LR multiplier for new shop_prev_proj parameters on the Actor")
     p.add_argument("--lr-rule-at", type=int, default=50, help="the update B's rate rule is applied at (0: never)")
     p.add_argument("--eval-every", type=int, default=100,
                    help="updates between evaluations on the evaluator's seeds (0: never)")

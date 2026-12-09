@@ -106,3 +106,4 @@ class PpoStepConfig:
     shop_ent_mult: float = 1.0
     dual_clip: float = 0.0
     stage_coef: float = 0.0
+    shop_uni_coef: float = 0.0

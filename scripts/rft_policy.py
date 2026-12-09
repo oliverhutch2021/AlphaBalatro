@@ -60,13 +60,22 @@ def unpack_cards_bool(packed: np.ndarray, width: int = tp.MAX_HAND) -> np.ndarra
     return ((packed[:, None].astype(np.uint32) & bits) != 0)
 
 
-def act_with_temp(torch, pp: tp.Parts, x, legal, temp: float = 1.0, shop_temp: float | None = None):
-    """Sample actions from `pp` with optional temperature scaling (separate round vs shop/pack temp)
-    and full slot/card legality refinement (0% refusals)."""
+def act_with_temp(
+    torch,
+    pp: tp.Parts,
+    x,
+    legal,
+    temp: float = 1.0,
+    shop_temp: float | None = None,
+    shop_uni_explore: float = 0.0,
+):
+    """Sample actions from `pp` with optional temperature scaling (separate round vs shop/pack temp),
+    optional uniform legal-action exploration in Shop/Pack, and full legality refinement (0% refusals)."""
     stemp = float(temp if shop_temp is None else shop_temp)
-    if abs(temp - 1.0) < 1e-6 and abs(stemp - 1.0) < 1e-6:
+    if abs(temp - 1.0) < 1e-6 and abs(stemp - 1.0) < 1e-6 and shop_uni_explore <= 0.0:
         return pp.act(x, legal, greedy=False)
     m = pp.m
+    legal = pp.refine_legal(x, legal)
     h, present, cls = m.encode(x)
     in_shop = legal[:, tp.LEAVE_SHOP] | legal[:, tp.PACK_SKIP]
     inv_t = torch.where(
@@ -76,11 +85,20 @@ def act_with_temp(torch, pp: tp.Parts, x, legal, temp: float = 1.0, shop_temp: f
     )[:, None]
     kl = m.kind_logits(cls, legal)
     kl_t = torch.where(kl > -1e8, kl * inv_t, kl)
+    if shop_uni_explore > 0.0:
+        uni_row = in_shop & (torch.rand(x.shape[0], device=x.device) < shop_uni_explore)
+        kl_uni = torch.where(kl > -1e8, torch.zeros_like(kl), kl)
+        kl_t = torch.where(uni_row[:, None], kl_uni, kl_t)
+    else:
+        uni_row = None
     kind = torch.distributions.Categorical(logits=kl_t).sample()
     sl, sok = m.slot_logits(h, present, cls, kind)
     sl, sok = pp.refine_slot_logits(x, kind, sl, sok)
     has_slot = torch.isin(kind, torch.tensor(list(tp.SLOT_GROUP), device=x.device)) & sok.any(1)
     sl_t = torch.where(sl > -1e8, sl * inv_t, sl)
+    if uni_row is not None:
+        sl_uni = torch.where(sok, torch.zeros_like(sl), sl)
+        sl_t = torch.where(uni_row[:, None], sl_uni, sl_t)
     st = torch.distributions.Categorical(logits=sl_t).sample()
     st = torch.where(has_slot, st, torch.zeros_like(st))
     slot = torch.zeros_like(kind)
@@ -236,7 +254,8 @@ def harvest(a) -> dict:
         ante_now = env.antes()
         with torch.no_grad(), tp.autocast(torch, device):
             kind, slot, to, cards, _, _ = act_with_temp(
-                torch, pp, x, legal, temp=a.temp, shop_temp=shop_temp
+                torch, pp, x, legal, temp=a.temp, shop_temp=shop_temp,
+                shop_uni_explore=float(getattr(a, "shop_uni_explore", 0.0)),
             )
         k_np = kind.cpu().numpy()
         s_np = slot.cpu().numpy()
@@ -1032,6 +1051,7 @@ def main() -> None:
     h.add_argument("--chunk-runs", type=int, default=400)
     h.add_argument("--temp", type=float, default=1.0)
     h.add_argument("--shop-temp", type=float, default=None, help="Optional separate temperature in shops/packs")
+    h.add_argument("--shop-uni-explore", type=float, default=0.0, help="Prob to sample uniformly across legal Shop/Pack actions")
     h.add_argument("--skip-explore-early", type=float, default=0.0, help="Prob to explore SkipBlind on Ante 1-2")
     h.add_argument("--skip-explore-late", type=float, default=0.0, help="Prob to explore SkipBlind on Ante 3-6")
     h.add_argument("--reroll-boss-explore", type=float, default=0.0, help="Prob to explore RerollBoss when legal")

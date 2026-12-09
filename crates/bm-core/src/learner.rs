@@ -2015,9 +2015,10 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             })
             .fold(0u64, |acc, i| acc | (1u64 << i));
         let mut best_keep: Option<Candidate> = None;
+        let mut best_keep_is_seal = false;
         let tiers = [
-            (tier_all, min_score),
-            (tier_core, min_score),
+            (tier_all, min_score, false),
+            (tier_core, min_score, false),
             (
                 tier_seals,
                 if clearing_now {
@@ -2025,9 +2026,10 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 } else {
                     out[0].score.score * 0.45
                 },
+                true,
             ),
         ];
-        for (protect, tier_min) in tiers {
+        for (protect, tier_min, is_seal_tier) in tiers {
             if protect == 0 || (out[0].mask & protect) == 0 {
                 continue;
             }
@@ -2072,14 +2074,16 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
                 }
             }
             if best_keep.is_some() {
+                best_keep_is_seal = is_seal_tier || (out[0].mask & tier_seals) != 0;
                 break;
             }
         }
         if let Some(wk) = best_keep {
             out.retain(|c| c.mask != wk.mask);
-            // Strictly dominant on clearing hands -> Slot 0. On non-clearing early hands, keep Slot 0 as
-            // the pure highest-scoring play and offer the keep-value play at Slot 1 so the policy chooses!
-            let pos = if clearing_now { 0 } else { 1.min(out.len()) };
+            // Strictly dominant on clearing hands -> Slot 0. On non-clearing early hands, protect Blue/Purple Seals
+            // on Slot 0 (telemetry proved Slot 1 is selected <1.2%, costing 3,000+ Blue Seals), while keeping
+            // non-seal held cards (Steel/Gold/Kings/Queens) at Slot 1 so Slot 0 stays pure for raw scoring.
+            let pos = if clearing_now || best_keep_is_seal { 0 } else { 1.min(out.len()) };
             out.insert(pos, wk);
             out.truncate(PLAY_CANDS);
         }
@@ -4750,14 +4754,16 @@ mod tests {
         r2.jokers.push(Joker::new(J::Campfire, 2));
         assert_eq!(smart_diet_cola_sale(&r2), None, "Hold Diet Cola when Campfire is held");
 
-        // 3. Non-clearing early hand keeps Slot 0 as pure highest-scoring play and puts Blue-Seal-saving play in Slot 1.
+        // 3. Non-clearing early hand: Blue Seal is protected on Slot 0 (>=65% score), while non-seal Steel/Gold
+        //    keeps Slot 0 pure and puts the hold-play at Slot 1.
         let mut r3 = Run::new(crate::RunConfig::new("R14SLOT0"));
         r3.ante = 5;
+        r3.hand_levels.level_up(crate::poker::HandType::Pair, 3);
         crate::env::apply(&mut r3, MoveKind::SelectBlind, 0).unwrap();
         r3.hands_left = 3;
         r3.blind.as_mut().unwrap().chips = 100_000.0;
         let specs = [
-            (Rank::Ace, Suit::Spades, Seal::Blue, Enhancement::None), // bit 0: high-scoring Blue Seal in Pair of Aces
+            (Rank::Ace, Suit::Spades, Seal::Blue, Enhancement::None), // bit 0: Blue Seal in Pair of Aces
             (Rank::Ace, Suit::Hearts, Seal::None, Enhancement::None), // bit 1
             (Rank::King, Suit::Clubs, Seal::None, Enhancement::None), // bit 2: Pair of Kings keeps Blue Seal!
             (Rank::King, Suit::Diamonds, Seal::None, Enhancement::None), // bit 3
@@ -4776,15 +4782,17 @@ mod tests {
         }
         let pc3 = play_candidates(&r3, 19);
         assert!(pc3.len() >= 2);
-        assert_ne!(
+        assert_eq!(
             pc3[0].mask & 1,
             0,
-            "On non-clearing early hand, Slot 0 must remain the pure highest-scoring Pair of Aces"
+            "Blue Seal on non-clearing early hand must be protected on Slot 0 when >=65% Pair of Kings exists: {pc3:?}"
         );
-        assert_eq!(
-            pc3[1].mask & 1,
-            0,
-            "Slot 1 must surface the Blue-Seal-preserving Pair of Kings: {pc3:?}"
-        );
+        // Same hand with Gold instead of Blue Seal: Slot 0 stays pure Pair of Aces, Slot 1 holds Gold!
+        r3.card_mut(r3.hand[0]).seal = Seal::None;
+        r3.card_mut(r3.hand[0]).enhancement = Enhancement::Gold;
+        let pc3b = play_candidates(&r3, 19);
+        assert!(pc3b.len() >= 2);
+        assert_ne!(pc3b[0].mask & 1, 0, "Non-seal Gold card keeps Slot 0 as pure Pair of Aces");
+        assert_eq!(pc3b[1].mask & 1, 0, "Slot 1 surfaces the Gold-holding Pair of Kings");
     }
 }

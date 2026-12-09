@@ -174,6 +174,7 @@ def ppo_grads(
     critic: Any = None,
     autocast_fn: Any = None,
     critic_bf16: bool = False,
+    shop_uni_coef: float = 0.0,
 ) -> dict[str, float]:
     """Accumulate PPO gradients over minibatch `mb` in `micro`-sized chunks with ONE GPU->CPU sync."""
     if autocast_fn is None:
@@ -188,6 +189,7 @@ def ppo_grads(
         shop_ent_mult=shop_ent_mult,
         dual_clip=dual_clip,
         stage_coef=stage_coef,
+        shop_uni_coef=shop_uni_coef,
     )
     critic_spec: CriticSpec = (
         DisjointCritic(critic, bf16=critic_bf16) if critic is not None else SharedCritic(detached=pp.value_detached)
@@ -237,6 +239,13 @@ def ppo_grads(
         is_free = (fk_sub == MOVE_CARD) | (fk_sub == MOVE_JOKER)
         ew = torch.where(is_free, torch.zeros_like(ew), ew)
         loss = cfg.value_coef * vl if cfg.warm else pg + cfg.value_coef * vl - cfg.ent_coef * ew.mean()
+        if not cfg.warm and cfg.shop_uni_coef > 0.0 and fsh_sub is not None:
+            uni_ce = getattr(pp, "last_uni_ce", None)
+            if uni_ce is not None:
+                # Principled KL-to-Uniform shop exploration: constant non-vanishing gradient on collapsed legal
+                # vouchers/jokers/swaps (unlike Shannon entropy whose gradient vanishes as p -> 0).
+                sh_m = fsh_sub.float()
+                loss = loss + cfg.shop_uni_coef * (uni_ce * sh_m).sum() / sh_m.sum().clamp_min(1.0)
 
         st_owner = critic_spec.model if isinstance(critic_spec, DisjointCritic) else pp.m
         if fstage_sub is not None and cfg.stage_coef > 0.0 and getattr(st_owner, "has_stage_head", False):
