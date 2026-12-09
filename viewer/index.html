@@ -1427,14 +1427,27 @@ function renderTraining() {
     `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
     `<span class="kd">${anteSub}</span></div></div>`;
 
-  // 3b. Dedicated MA20 Row (completely separate from raw, with its own MA20 peak)
+  // 3b. Dedicated MA20 Row: compare against the ALL-TIME record at this exact update (u <= curU) across same-stake runs
   if (cur.active && (liveWinMA != null || liveAnteMA != null)) {
+    let recWinAtU = null;
+    let recAnteAtU = null;
+    for (const r of sameMix) {
+      const rs = buildSmoothSeries(r.series || []);
+      const pt = rs.filter(p => (p.u || 0) <= curU).slice(-1)[0];
+      if (!pt) continue;
+      if (pt.win_ma != null && (!recWinAtU || pt.win_ma > recWinAtU.val)) {
+        recWinAtU = { runName: r.name, val: pt.win_ma, u: pt.u };
+      }
+      if (pt.ante_ma != null && (!recAnteAtU || pt.ante_ma > recAnteAtU.val)) {
+        recAnteAtU = { runName: r.name, val: pt.ante_ma, u: pt.u };
+      }
+    }
     const maWinPeak = peakMaWin ? `peak ${pct(peakMaWin.win_ma, 2)} @ u${peakMaWin.u}` : '';
     let maWinDelta = '';
     let maWinCls = '';
-    if (liveWinMA != null && refAtU && refAtU.win_ma != null) {
-      const dw = (liveWinMA - refAtU.win_ma) * 100;
-      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs ${esc(refRun.name)}`;
+    if (liveWinMA != null && recWinAtU) {
+      const dw = (liveWinMA - recWinAtU.val) * 100;
+      maWinDelta = `${dw >= 0 ? '+' : ''}${dw.toFixed(2)} pts vs rec (${esc(recWinAtU.runName)} ${pct(recWinAtU.val, 1)})`;
       maWinCls = dw >= 0 ? ' up' : ' dn';
     } else if (liveWinMA != null && warmBase && curU > warmBase.u) {
       const dw = (liveWinMA - warmBase.win_ma) * 100;
@@ -1444,9 +1457,9 @@ function renderTraining() {
     const maAntePeak = peakMaAnte ? `peak ${peakMaAnte.ante_ma.toFixed(2)} @ u${peakMaAnte.u}` : '';
     let maAnteDelta = '';
     let maAnteCls = '';
-    if (liveAnteMA != null && refAtU && refAtU.ante_ma != null) {
-      const da = liveAnteMA - refAtU.ante_ma;
-      maAnteDelta = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs ${esc(refRun.name)}`;
+    if (liveAnteMA != null && recAnteAtU) {
+      const da = liveAnteMA - recAnteAtU.val;
+      maAnteDelta = `${da >= 0 ? '+' : ''}${da.toFixed(2)} vs rec (${esc(recAnteAtU.runName)} ${recAnteAtU.val.toFixed(2)})`;
       maAnteCls = da >= 0 ? ' up' : ' dn';
     } else if (liveAnteMA != null && warmBase && warmBase.ante_ma != null && curU > warmBase.u) {
       const da = liveAnteMA - warmBase.ante_ma;
