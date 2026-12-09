@@ -1414,10 +1414,10 @@ function renderTraining() {
 
   let winSub = (!cur.active && lastEv)
     ? `10,000 unseen ${esc(meta.eval_label)} seeds`
-    : (peakRawWin ? `raw peak ${pct(peakRawWin.win, 2)} @ u${peakRawWin.u}` : 'last 2,000 sampled runs');
+    : (peakRawWin ? `this run peak ${pct(peakRawWin.win, 2)} @ u${peakRawWin.u} (2k sampled)` : 'this run · 2k sampled');
   let anteSub = (!cur.active && lastEv)
     ? `10,000 unseen ${esc(meta.eval_label)} seeds`
-    : (peakRawAnte ? `raw peak ${peakRawAnte.ante.toFixed(2)} @ u${peakRawAnte.u}` : 'out of 9 (win)');
+    : (peakRawAnte ? `this run peak ${peakRawAnte.ante.toFixed(2)} @ u${peakRawAnte.u} (2k sampled)` : 'this run · out of 9');
   if (cur.active && curU <= 15 && l.kl === 0) winSub = 'value warmup (actor frozen)';
   h += `<div class="kpi2">` +
     `<div class="kcard k-win"><span class="kl">${winLabel}</span>` +
@@ -1486,11 +1486,11 @@ function renderTraining() {
   if (bestEvWin || bestEvAnte) {
     h += `<div class="kpi2">` +
       `<div class="kcard"><span class="kl">Record 10k ${esc(meta.eval_short)} win %</span>` +
-      `<span class="kv-big gold" style="font-size:21px">${bestEvWin ? pct(bestEvWin.win_rate, bestEvWin.win_rate < 0.1 ? 2 : 1) : '—'}</span>` +
-      `<span class="kd">${bestEvWin ? `${esc(bestEvWin.runName)} @ u${bestEvWin.updates} (greedy)` : 'no 10k eval yet'}</span></div>` +
+      `<span class="kv-big gold" style="font-size:21px">${bestEvWin ? pct(bestEvWin.win_rate, 2) : '—'}</span>` +
+      `<span class="kd">${bestEvWin ? `${esc(bestEvWin.runName)} @ u${bestEvWin.updates} (all-time greedy)` : 'no 10k eval yet'}</span></div>` +
       `<div class="kcard"><span class="kl">Record 10k ${esc(meta.eval_short)} ante</span>` +
       `<span class="kv-big chips" style="font-size:21px">${bestEvAnte ? bestEvAnte.mean_ante.toFixed(2) : '—'}</span>` +
-      `<span class="kd">${bestEvAnte ? `${esc(bestEvAnte.runName)} @ u${bestEvAnte.updates} (greedy)` : 'no 10k eval yet'}</span></div></div>`;
+      `<span class="kd">${bestEvAnte ? `${esc(bestEvAnte.runName)} @ u${bestEvAnte.updates} (all-time greedy)` : 'no 10k eval yet'}</span></div></div>`;
   }
 
   // Store chart hover metadata on S._tcharts so pointermove snaps smoothly with crosshair + tooltip
