@@ -1050,23 +1050,19 @@ class Parts:
         has_cards = has_cards & here.any(1)
         logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
         ent = ent + torch.where(has_cards, self._cards_entropy(torch, cl, here), 0.0)
-        # Branchless KL-to-Uniform cross-entropy over legal kind + slot actions (used when --shop-uni-coef > 0).
+        # Branchless clamped probability-floor penalty (used when --shop-uni-coef > 0):
+        # zero gradient once a legal action reaches >= 1.5%, non-vanishing lift ONLY on collapsed < 1.5% actions.
+        floor_lp = -4.199705  # ln(0.015)
         lp_k_all = torch.log_softmax(kl, dim=-1)
         mk = legal.float()
         nk = mk.sum(-1)
-        uni_k = torch.where(
-            nk > 1.5,
-            -(lp_k_all.masked_fill(~legal, 0.0) * mk).sum(-1) / nk.clamp_min(1.0),
-            torch.zeros_like(nk),
-        )
+        def_k = torch.relu(floor_lp - lp_k_all).masked_fill(~legal, 0.0)
+        uni_k = torch.where(nk > 1.5, def_k.sum(-1) / nk.clamp_min(1.0), torch.zeros_like(nk))
         lp_s_all = torch.log_softmax(sl, dim=-1)
         ms = sok.float()
         ns = ms.sum(-1)
-        uni_s = torch.where(
-            has_slot & (ns > 1.5),
-            -(lp_s_all.masked_fill(~sok, 0.0) * ms).sum(-1) / ns.clamp_min(1.0),
-            torch.zeros_like(ns),
-        )
+        def_s = torch.relu(floor_lp - lp_s_all).masked_fill(~sok, 0.0)
+        uni_s = torch.where(has_slot & (ns > 1.5), def_s.sum(-1) / ns.clamp_min(1.0), torch.zeros_like(ns))
         self.last_uni_ce = uni_k + uni_s
         self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
