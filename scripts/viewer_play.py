@@ -143,6 +143,17 @@ def _parse_run_meta(run_name: str, log_path: Path, cmdlines: list[list[str]]) ->
         except OSError:
             pass
 
+    # 2b. Check matching launch script .sync/logs/run_<name>.sh for --max-updates when not currently running
+    if target_updates is None:
+        sh_path = log_path.parent / f"run_{run_name.replace('-', '_')}.sh"
+        if sh_path.is_file():
+            try:
+                m_mu = re.search(r"--max-updates\s+(\d+)", sh_path.read_text(encoding="utf-8", errors="replace"))
+                if m_mu:
+                    target_updates = int(m_mu.group(1))
+            except OSError:
+                pass
+
     if train_stakes is None:
         train_stakes = [1]
     if eval_stake is None:

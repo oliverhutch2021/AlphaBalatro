@@ -186,6 +186,12 @@ header .spacer { flex: 1; }
 .rpill .stag { margin-left: 5px; padding: 1px 5px; border-radius: 999px; font-size: 9.5px; font-family: var(--mono);
   background: rgba(255,255,255,.08); color: var(--muted); }
 .rpill.on .stag { background: rgba(242,188,66,.22); color: var(--money); }
+.rpill.hist-btn { background: transparent; border: 1px dashed rgba(255,255,255,.22); color: var(--muted); }
+.rpill.hist-btn:hover, .rpill.hist-btn.on { border-color: rgba(242,188,66,.5); color: var(--ink); }
+.hist-drawer { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px;
+  max-height: 170px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.hist-drawer .rpill { font-size: 10.5px; padding: 3px 8px; }
+.hist-drawer .rpill .hw { margin-left: 4px; color: var(--good); font-family: var(--mono); font-size: 9.5px; }
 .ststrip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; }
 .stpill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px;
   background: rgba(255,255,255,.05); border: 1px solid var(--line); color: var(--ink); font-family: var(--mono); }
@@ -622,7 +628,7 @@ const S = {
   play: null, selectedCards: new Set(), botAuto: false, botBusy: false, playErr: '',
   ppo: null, ppoRun: null, prog: null,
   ltab: 'train', rtab: 'moves',
-  milesMode: 'frontier', milesStake: 1, searchView: 'now',
+  milesMode: 'frontier', milesStake: 8, searchView: 'now', trainHistOpen: false,
 };
 
 $('stakeselect').innerHTML = STAKE_NAMES.map((n, i) => `<option value="${i + 1}">${n} Stake</option>`).join('');
@@ -1180,12 +1186,29 @@ function renderTraining() {
   const cur = runs.find(r => r.name === S.ppoRun) || runs[0];
   S.ppoRun = cur.name;
 
-  // 1. Run selector pills (with stake badge so White vs Mixed vs Gold runs are immediately clear)
-  let h = `<div class="run-pills">` + runs.map(r => {
+  // 1. Compact run selector: show top 5 recent runs (+ active selection if older) + expandable History drawer
+  const RECENT_LIMIT = 5;
+  const recentRuns = runs.slice(0, RECENT_LIMIT);
+  const olderRuns = runs.slice(RECENT_LIMIT);
+  const topRuns = recentRuns.some(r => r.name === cur.name) ? recentRuns : [...recentRuns, cur];
+  const pillHTML = (r, showBest = false) => {
     const st = r.meta && r.meta.short_stake ? `<span class="stag">${esc(r.meta.short_stake)}</span>` : '';
+    let bw = '';
+    if (showBest && r.evals && r.evals.length) {
+      const bestW = Math.max(...r.evals.map(ev => ev.win_rate || 0));
+      if (bestW > 0) bw = `<span class="hw">${pct(bestW, bestW < 0.1 ? 1 : 0)}</span>`;
+    }
     return `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
-      `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}</button>`;
-  }).join('') + `</div>`;
+      `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}${bw}</button>`;
+  };
+  let h = `<div class="run-pills">` + topRuns.map(r => pillHTML(r, false)).join('') +
+    (olderRuns.length
+      ? `<button class="rpill hist-btn${S.trainHistOpen ? ' on' : ''}" data-trainhist="1">` +
+        `History (${olderRuns.length}) ${S.trainHistOpen ? '&#9652;' : '&#9662;'}</button>`
+      : '') + `</div>`;
+  if (S.trainHistOpen && olderRuns.length) {
+    h += `<div class="hist-drawer">` + olderRuns.map(r => pillHTML(r, true)).join('') + `</div>`;
+  }
 
   // Imitation warm-start view (when an imitation run is selected)
   if (cur.kind === 'imitate') {
@@ -1319,13 +1342,16 @@ function renderTraining() {
     || sameMix.find(r => r.name === (cur.name === 'smoke-5' ? 'smoke-4' : 'smoke-5'))
     || sameMix[0] || null;
   const refSer = refRun ? buildSmoothSeries(refRun.series || []) : [];
-  const targetU = meta.target_updates || ((cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
-    : (cur.name.startsWith('gold-') ? 1500
-      : ((cur.name.startsWith('ppo-') || cur.name.startsWith('full-')) ? 1000
-        : (cur.name.startsWith('cloud-') ? 3000 : 600))));
   const curU = l.update || (lastEv && lastEv.updates) || (ser.length ? ser[ser.length - 1].u : 0) || 0;
+  const fallbackTarget = !cur.active && curU > 0 ? curU
+    : ((cur.name === 'smoke' || cur.name === 'smoke-2' || cur.name === 'smoke-3') ? 300
+      : (cur.name.startsWith('gold-') ? 60
+        : ((cur.name.startsWith('ppo-') || cur.name.startsWith('full-')) ? 1000
+          : (cur.name.startsWith('cloud-') ? 3000 : 600))));
+  const targetU = Math.max(curU || 1, meta.target_updates || fallbackTarget);
   const progPct = Math.min(100, Math.max(0, (curU / targetU) * 100));
-  const nextEvalU = Math.min(targetU, (Math.floor(curU / 100) + 1) * 100);
+  const evalStep = targetU <= 100 ? 20 : 100;
+  const nextEvalU = Math.min(targetU, (Math.floor(curU / evalStep) + 1) * evalStep);
 
   // 2. Clear Progress Bar card + Stake Context strip
   const elapsedH = l.seconds != null ? (l.seconds / 3600) : null;
@@ -1337,11 +1363,15 @@ function renderTraining() {
   const footRight = cur.active
     ? (etaH != null ? `~${etaH.toFixed(1)}h left · next ${meta.eval_short} eval u${nextEvalU}` : `next ${meta.eval_short} eval u${nextEvalU}`)
     : `${evals.length} ${meta.eval_short} eval${evals.length === 1 ? '' : 's'}`;
-  const ticks = targetU === 300 ? [0, 100, 200, 300]
+  const ticks = targetU === 60 ? [0, 20, 40, 60]
+    : (targetU === 40 ? [0, 10, 20, 30, 40]
+    : (targetU === 100 ? [0, 20, 40, 60, 80, 100]
+    : (targetU === 300 ? [0, 100, 200, 300]
     : (targetU === 800 ? [0, 200, 400, 600, 800]
     : (targetU === 1500 ? [0, 300, 600, 900, 1200, 1500]
     : (targetU === 1000 ? [0, 200, 400, 600, 800, 1000]
-    : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000] : [0, 100, 200, 300, 400, 500, 600]))));
+    : (targetU === 3000 ? [0, 600, 1200, 1800, 2400, 3000]
+    : [0, Math.round(targetU * 0.25), Math.round(targetU * 0.5), Math.round(targetU * 0.75), targetU])))))));
   const trainCls = meta.is_mixed ? ' mix' : (meta.eval_stake === 8 ? ' gold' : '');
   const evalCls = meta.eval_stake === 8 ? ' gold' : '';
   const evalBadge = lastEv
@@ -1816,9 +1846,13 @@ function isPPOEntry(e) {
 function renderMilestones() {
   const el = $('lpane-miles');
   const all = (S.prog && S.prog.entries) || [];
+  const allPPO = ((S.ppo && S.ppo.runs) || []).filter(r => r.kind !== 'imitate' && (r.evals || []).length > 0);
   const goal = (S.prog && S.prog.goal) || 0.9;
-  const stakes = [...new Set(all.map(e => e.stake || 1))].sort((a, b) => a - b);
-  if (stakes.length && !stakes.includes(S.milesStake)) S.milesStake = stakes[0];
+  const stakes = [...new Set([
+    ...all.map(e => e.stake || 1),
+    ...allPPO.map(r => (r.meta && r.meta.eval_stake) || 1),
+  ])].sort((a, b) => a - b);
+  if (stakes.length && !stakes.includes(S.milesStake)) S.milesStake = stakes[stakes.length - 1];
   const stake = S.milesStake;
   const raw = all.filter(e => (e.stake || 1) === stake && e.win_rate != null);
   const teacherAll = raw.filter(e => !isPPOEntry(e));
@@ -1831,27 +1865,40 @@ function renderMilestones() {
       frontier.push(e);
     }
   }
-  // PPO milestones from models/policy evals (only for White Stake)
-  const ppoRuns = stake === 1 ? ((S.ppo && S.ppo.runs) || []).filter(r => (r.evals || []).length > 0).slice().reverse() : [];
-  const ppoBest = ppoRuns.map(r => {
+  // PPO milestones strictly filtered to the active stake (never mix Gold Stake runs into White Stake!)
+  const ppoRuns = allPPO
+    .filter(r => ((r.meta && r.meta.eval_stake) || 1) === stake)
+    .slice()
+    .reverse();
+  const ppoAll = ppoRuns.map(r => {
     const best = r.evals.reduce((a, b) => (b.win_rate || 0) > (a.win_rate || 0) ? b : a, r.evals[0]);
     return { name: `PPO ${r.name} (u${best.updates})`, win_rate: best.win_rate || 0, mean_ante: best.mean_ante, runs: 10000, isPPO: true };
   });
+  const ppoFrontier = [];
+  let bestPSoFar = -1;
+  for (const e of ppoAll) {
+    if (e.win_rate > bestPSoFar + 0.0005) {
+      bestPSoFar = e.win_rate;
+      ppoFrontier.push(e);
+    }
+  }
 
   const shownTeacher = S.milesMode === 'frontier' ? frontier : teacherAll;
+  const shownPPO = S.milesMode === 'frontier' ? ppoFrontier : ppoAll;
   const bestT = frontier.length ? frontier[frontier.length - 1] : null;
-  const bestP = ppoBest.reduce((a, b) => !a || b.win_rate > a.win_rate ? b : a, null);
+  const bestP = ppoAll.reduce((a, b) => !a || b.win_rate > a.win_rate ? b : a, null);
 
   let h = `<div class="mctrl"><div class="seg"><button data-mm="frontier" class="${S.milesMode === 'frontier' ? 'on' : ''}">Frontier</button>` +
-    `<button data-mm="all" class="${S.milesMode === 'all' ? 'on' : ''}">All (${teacherAll.length})</button></div>` +
+    `<button data-mm="all" class="${S.milesMode === 'all' ? 'on' : ''}">All (${teacherAll.length + ppoAll.length})</button></div>` +
     (stakes.length > 1 ? `<select id="mstake">${stakes.map(k => `<option value="${k}" ${k === stake ? 'selected' : ''}>${STAKE_NAMES[k - 1]} Stake</option>`).join('')}</select>` : '') + `</div>`;
 
   h += `<div class="big2"><div><b style="color:var(--chips)">${bestT ? pct(bestT.win_rate, 1) : '-'}</b><span>Best Teacher (${STAKE_NAMES[stake - 1]})</span></div>` +
-    `<div><b style="color:var(--good)">${bestP ? pct(bestP.win_rate, 1) : '-'}</b><span>Best Neural PPO</span></div></div>`;
+    `<div><b style="color:var(--good)">${bestP ? pct(bestP.win_rate, 1) : '-'}</b><span>Best Neural PPO (${STAKE_NAMES[stake - 1]})</span></div></div>`;
 
-  // Clean SVG: Teacher Frontier (blue) + PPO Best-by-Smoke (green), NEVER connected into one cliff!
+  // Clean SVG: Teacher Frontier (blue) + Neural PPO (green) on the exact same stake
   const W = 290, H = 140, L = 30, R = 10, T = 12, B = 16;
-  const topY = stake === 1 ? 1.0 : Math.min(1.0, Math.max(0.25, Math.ceil(((bestT && bestT.win_rate) || 0.3) * 1.25 * 10) / 10));
+  const maxRate = Math.max((bestT && bestT.win_rate) || 0, (bestP && bestP.win_rate) || 0);
+  const topY = stake === 1 ? 1.0 : Math.min(1.0, Math.max(0.25, Math.ceil(maxRate * 1.25 * 20) / 20));
   const Y = v => T + (H - T - B) * (1 - Math.max(0, Math.min(1, v / topY)));
   let g = '';
   for (let i = 0; i <= 4; i++) {
@@ -1873,7 +1920,6 @@ function renderMilestones() {
           `<title>${esc(cleanName(e))}: ${pct(e.win_rate, 2)} (${num(e.runs)} runs)</title></circle>`;
       });
     } else {
-      // Raw mode: clean scatter dots + frontier envelope line (no ugly vertical zigzag!)
       shownTeacher.forEach((e, i) => {
         g += `<circle cx="${Xt(i).toFixed(1)}" cy="${Y(e.win_rate).toFixed(1)}" r="2" fill="var(--chips)" opacity="0.45">` +
           `<title>${esc(cleanName(e))}: ${pct(e.win_rate, 2)}</title></circle>`;
@@ -1883,22 +1929,32 @@ function renderMilestones() {
       g += `<polyline points="${envPts}" fill="none" stroke="var(--chips)" stroke-width="2" stroke-linejoin="round"/>`;
     }
   }
-  if (ppoBest.length) {
-    const Xp = i => L + (W - L - R) * (ppoBest.length <= 1 ? 0.5 : i / (ppoBest.length - 1));
-    const pts = ppoBest.map((e, i) => `${Xp(i).toFixed(1)},${Y(e.win_rate).toFixed(1)}`).join(' ');
-    g += `<polyline points="${pts}" fill="none" stroke="var(--good)" stroke-width="2.2" stroke-linejoin="round"/>`;
-    ppoBest.forEach((e, i) => {
-      g += `<circle cx="${Xp(i).toFixed(1)}" cy="${Y(e.win_rate).toFixed(1)}" r="3.2" fill="var(--good)" stroke="var(--panel)" stroke-width="1">` +
-        `<title>${esc(e.name)}: ${pct(e.win_rate, 2)}</title></circle>`;
-    });
+  if (shownPPO.length) {
+    const Xp = i => L + (W - L - R) * (shownPPO.length <= 1 ? 0.5 : i / (shownPPO.length - 1));
+    if (S.milesMode === 'frontier') {
+      const pts = shownPPO.map((e, i) => `${Xp(i).toFixed(1)},${Y(e.win_rate).toFixed(1)}`).join(' ');
+      g += `<polyline points="${pts}" fill="none" stroke="var(--good)" stroke-width="2.2" stroke-linejoin="round"/>`;
+      shownPPO.forEach((e, i) => {
+        g += `<circle cx="${Xp(i).toFixed(1)}" cy="${Y(e.win_rate).toFixed(1)}" r="3.2" fill="var(--good)" stroke="var(--panel)" stroke-width="1">` +
+          `<title>${esc(e.name)}: ${pct(e.win_rate, 2)}</title></circle>`;
+      });
+    } else {
+      shownPPO.forEach((e, i) => {
+        g += `<circle cx="${Xp(i).toFixed(1)}" cy="${Y(e.win_rate).toFixed(1)}" r="2.6" fill="var(--good)" opacity="0.55">` +
+          `<title>${esc(e.name)}: ${pct(e.win_rate, 2)}</title></circle>`;
+      });
+      let envP = 0;
+      const envPtsP = shownPPO.map((e, i) => { envP = Math.max(envP, e.win_rate); return `${Xp(i).toFixed(1)},${Y(envP).toFixed(1)}`; }).join(' ');
+      g += `<polyline points="${envPtsP}" fill="none" stroke="var(--good)" stroke-width="2.2" stroke-linejoin="round"/>`;
+    }
   }
   h += `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg>` +
     `<div class="ppo-leg"><span><i style="background:var(--chips)"></i>Teacher frontier</span>` +
-    (ppoBest.length ? `<span><i style="background:var(--good)"></i>Neural PPO (smoke runs)</span>` : '') + `</div>`;
+    (shownPPO.length ? `<span><i style="background:var(--good)"></i>Neural PPO (10k evals)</span>` : '') + `</div>`;
 
   // Clean concise list
   const listItems = [
-    ...ppoBest.slice().reverse().map(e =>
+    ...shownPPO.slice().reverse().slice(0, S.milesMode === 'frontier' ? 12 : 30).map(e =>
       `<div class="prow"><b title="${esc(e.name)}">${esc(e.name)}</b><span class="r ppo">${pct(e.win_rate, 1)}</span>` +
       `<span class="d">10,000 eval seeds &middot; ante ${(e.mean_ante || 0).toFixed(2)} &middot; zero search</span></div>`),
     ...frontier.slice().reverse().slice(0, 8).map(e =>
@@ -2296,6 +2352,8 @@ $('tbl').addEventListener('click', e => {
 });
 
 $('lpane-train').addEventListener('click', e => {
+  const hb = e.target.closest('[data-trainhist]');
+  if (hb) { S.trainHistOpen = !S.trainHistOpen; renderTraining(); return; }
   const rb = e.target.closest('[data-pporun]');
   if (rb) { S.ppoRun = rb.dataset.pporun; S.ppoWinMode = null; renderTraining(); return; }
   const wb = e.target.closest('[data-ppowin]');
