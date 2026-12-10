@@ -623,3 +623,109 @@ def test_obelisk_and_ride_the_bus_mask_free_play_with_parity():
     assert int(sl.item()) == 0
     lp_ev, _, _ = pp.evaluate(x_ob, legal, k, sl, to, cards)
     assert abs(float(lp_act.item()) - float(lp_ev.item())) < 1e-5
+
+
+def test_policy_v2_sdpa_mask_invariance_act_eval_parity_and_ppo(tmp_path):
+    from balatro_meta import ppo_step
+    from balatro_meta.env import VecEnv
+
+    torch = tp.need_torch()
+    torch.manual_seed(42)
+    actor = tp.build_model(
+        torch, d=64, layers=2, heads=4, ff=160, discards=True, effects=True,
+        full_actions=True, no_move_card=True, arch="v2",
+    )
+    critic = tp.build_model(
+        torch, d=64, layers=2, heads=4, ff=160, discards=True, effects=True,
+        full_actions=True, no_move_card=True, stage_head=True, arch="v2",
+    )
+    assert actor.arch == "v2" and actor.is_flat
+    assert actor.n_tokens == 85  # 5 global semantic tokens + 80 object tokens
+
+    # 1. Verify SDPA attn_mask polarity: perturbing absent hand tokens changes ctx by 0.0
+    env = VecEnv(8, seed=123, stake=8, threads=2, auto=True, skips=True, full_actions=True)
+    x_np = env.observe()
+    leg_np = env.legal_kinds()
+    x1 = torch.from_numpy(x_np.copy())
+    leg = torch.from_numpy(leg_np.copy())
+    hs, hn, hw = actor.lay["hand"]
+    x2 = x1.clone()
+    hand_v = x2[:, hs:hs + hn * hw].reshape(8, hn, hw)
+    absent = hand_v[:, :, 0] <= 0.5
+    assert bool(absent.any().item())
+    hand_v[:, :, 1:][absent] = 999.0  # massive noise on absent slots only
+    actor.eval()
+    with torch.no_grad():
+        h1, pres1, ctx1 = actor.encode(x1)
+        h2, pres2, ctx2 = actor.encode(x2)
+    assert torch.equal(pres1, pres2)
+    assert float((ctx1 - ctx2).abs().max().item()) < 1e-5
+
+    # 2. Verify bit-exact act() == evaluate() logp parity on real Gold Stake states
+    pp = tp.Parts(torch, actor, value_detached=True)
+    with torch.no_grad():
+        k, sl, to, ca, lp_act, _ = pp.act(x1, leg, greedy=False)
+        lp_ev, ent, _ = pp.evaluate(x1, leg, k, sl, to, ca)
+    assert float((lp_act - lp_ev).abs().max().item()) < 1e-5
+    assert bool((ent >= 0.0).all().item())
+
+    # 3. Verify zero-sync PPO step with Disjoint V2 Critic and shop_uni_coef floor
+    actor.train()
+    critic.train()
+    adv = torch.randn(8)
+    ret = torch.randn(8, tp.N_VALUES)
+    sh = torch.tensor([True, False] * 4)
+    st = torch.tensor([0, 5, -1, 24, 3, -1, 10, 12], dtype=torch.int8)
+    batch = (x1.half(), leg, k, sl, to, ca, lp_act, adv, ret, sh, st)
+    got = ppo_step.ppo_grads(
+        torch, pp, batch, torch.arange(8), micro=4, device=torch.device("cpu"),
+        clip=0.2, value_coef=0.5, ent_coef=0.003, warm=False,
+        shop_ent_mult=2.0, dual_clip=3.0, stage_coef=0.15, critic=critic,
+        shop_uni_coef=0.0002,
+    )
+    assert abs(got["kl"]) < 1e-3
+    assert actor.act_token_mlp[0].weight.grad is not None
+    assert critic.stage_head[0].weight.grad is not None
+
+    # 4. Save/load round-trip preserves arch="v2" and exact outputs
+    ckpt = tmp_path / "v2_test.pt"
+    tp.save(torch, ckpt, actor)
+    loaded, _ = tp.load_model(torch, ckpt, torch.device("cpu"))
+    assert loaded.arch == "v2" and loaded.is_flat
+    actor.eval()
+    loaded.eval()
+    with torch.no_grad():
+        _, _, c_a = actor.encode(x1)
+        _, _, c_b = loaded.encode(x1)
+    assert float((c_a - c_b).abs().max().item()) < 1e-6
+
+
+def test_distill_teacher_flat_probs_exact():
+    import distill_policy as dist_mod
+    from balatro_meta.env import VecEnv
+
+    torch = tp.need_torch()
+    torch.manual_seed(7)
+    t_m = tp.build_model(
+        torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+        full_actions=True, no_move_card=True, arch="v1",
+    )
+    s_m = tp.build_model(
+        torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+        full_actions=True, no_move_card=True, arch="v2",
+    )
+    t_m.eval()
+    s_m.eval()
+    pp_t = tp.Parts(torch, t_m)
+    pp_s = tp.Parts(torch, s_m)
+    env = VecEnv(8, seed=321, stake=8, threads=2, auto=True, skips=True, full_actions=True)
+    x = torch.from_numpy(env.observe().copy())
+    leg = torch.from_numpy(env.legal_kinds().copy())
+    with torch.no_grad():
+        _, pres, _ = s_m.encode(x)
+        fok = pp_s.flat_legal_mask(x, pp_s.refine_legal(x, leg), pres)
+        k, sl, _, _, _, _ = pp_s.act(x, leg, greedy=True, skip_value=True)
+        pf, _, _, _, _ = dist_mod.teacher_flat_probs(torch, [(t_m, pp_t)], pp_s, x, leg, fok, k, sl)
+    assert pf.shape == (8, s_m.n_flat)
+    assert float((pf.sum(dim=-1) - 1.0).abs().max().item()) < 1e-5
+    assert float((pf * (~fok).float()).abs().max().item()) == 0.0

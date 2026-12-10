@@ -207,13 +207,46 @@ def hand_features(torch, raw):
 
 def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True,
                 effects: bool = True, full_actions: bool = False, no_move_card: bool = False,
-                stage_head: bool = False):
+                stage_head: bool = False, arch: str = "v1"):
     nn = torch.nn
     lay = layout()
     e = engine()
     if (e.PLAY_CANDS, e.CAND_CARDS, getattr(e, "DISCARD_CANDS", None), getattr(e, "DCAND_CARDS", None)) != (
             PLAY_CANDS, CAND_CARDS, DISCARD_CANDS, DCAND_CARDS):
         raise SystemExit("the engine's play or discard candidates differ from this script's: rebuild (make build)")
+    if arch == "v2":
+        from balatro_meta.policy_v2 import build_model_v2
+        return build_model_v2(
+            torch,
+            lay=lay,
+            engine_mod=e,
+            hand_features_fn=hand_features,
+            groups=GROUPS,
+            slot_group=SLOT_GROUP,
+            n_kinds=N_KINDS,
+            n_values=N_VALUES,
+            max_hand=MAX_HAND,
+            n_joker_tokens=N_JOKER_TOKENS,
+            hand_extra=HAND_EXTRA,
+            never=NEVER,
+            never_full=NEVER_FULL,
+            move_card=MOVE_CARD,
+            use_consumable=USE_CONSUMABLE,
+            pack_choose=PACK_CHOOSE,
+            play_kind=PLAY,
+            discard_kind=DISCARD,
+            free_slot=FREE_SLOT,
+            d_free=D_FREE,
+            d=d,
+            layers=layers,
+            heads=heads,
+            ff=ff,
+            discards=discards,
+            effects=effects,
+            full_actions=full_actions,
+            no_move_card=no_move_card,
+            stage_head=stage_head,
+        )
     has_eff_keys = all(hasattr(e, k) for k in ("JOKER_KEYS", "CONSUMABLE_KEYS", "VOUCHER_KEYS"))
     use_effects = bool(effects and has_eff_keys)
 
@@ -1023,21 +1056,197 @@ class Parts:
                 legal = torch.cat([legal[:, :REROLL_BOSS], rb_col[:, None], legal[:, REROLL_BOSS + 1:]], dim=1)
         return legal
 
+    def flat_legal_mask(self, x, legal, present):
+        """Branchless, zero-GPU-sync `(B, N_FLAT)` legal mask for PolicyV2 flat `(kind, slot)` actions."""
+        torch, m = self.t, self.m
+        B = x.shape[0]
+        ok_k = legal & m.allowed[None]
+        ok_k = torch.where(ok_k.any(1, keepdim=True), ok_k, legal)
+        non_slot_ok = ok_k[:, m.non_slot_kinds]
+        slot_base = ok_k[:, m.flat_slot_kinds] & present[:, m.flat_slot_toks]
+        flat_ok = torch.cat([non_slot_ok, slot_base], dim=1)
+        base_ok = flat_ok.clone()
+
+        gs, _, _ = m.lay["global"]
+        js, jn, jw = m.lay["jokers"]
+        jokers = x[:, js:js + jn * jw].reshape(B, jn, jw)
+        j_pres = jokers[:, :, SCHEMA.JOKER_PRESENT] > 0.5
+        n_jokers = j_pres.sum(1)
+        hs_h, hn_h, hw_h = m.lay["hand"]
+        hand_h = x[:, hs_h:hs_h + hn_h * hw_h].reshape(B, hn_h, hw_h)
+        h_pres = hand_h[:, :, 0] > 0.5
+        n_hand = h_pres.sum(1)
+        cs_c, cn_c, cw_c = m.lay["consumables"]
+        c_rows = x[:, cs_c:cs_c + cn_c * cw_c].reshape(B, cn_c, cw_c)
+        spendable = self._spendable(x)
+        joker_room = (
+            torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_LEN_DIV5].float() * 5.0).long()
+            < torch.round(x[:, gs + SCHEMA.GLOBAL_JOKER_SLOTS_DIV5].float() * 5.0).long()
+        )
+        n_cons = (c_rows[:, :, 0] > 0.5).sum(1)
+        cons_room = n_cons < torch.round(x[:, gs + SCHEMA.GLOBAL_CONS_SLOTS_DIV2].float() * 2.0).long()
+        can_free_slot, max_after_spend = self._swap_joker_info(x)
+
+        # 1. SellJoker / MoveJoker / MoveCard
+        a, b = m.flat_kind_span[SELL_JOKER]
+        sellable = j_pres & (jokers[:, :, SCHEMA.JOKER_ETERNAL] <= 0.5)
+        flat_ok[:, a:b] = flat_ok[:, a:b] & sellable
+
+        a, b = m.flat_kind_span[MOVE_JOKER]
+        flat_ok[:, a:b] = flat_ok[:, a:b] & j_pres & (n_jokers >= 2)[:, None]
+
+        a, b = m.flat_kind_span[MOVE_CARD]
+        flat_ok[:, a:b] = flat_ok[:, a:b] & h_pres & (n_hand >= 2)[:, None]
+
+        # 2. Consumables / Shop Row / Pack
+        if self._n_cons:
+            a, b = m.flat_kind_span[USE_CONSUMABLE]
+            usable_c = self._consumable_usable(
+                x, c_rows[:, :, 1:1 + self._n_cons], c_rows[:, :, 0] > 0.5, from_slots=True
+            )
+            flat_ok[:, a:b] = flat_ok[:, a:b] & usable_c
+
+            ss, sn, sw = m.lay["shop_row"]
+            sr = x[:, ss:ss + sn * sw].reshape(B, sn, sw)
+            cost_sr = torch.round(sr[:, :, sw - 1].float() * 5.0)
+            afford_sr = (cost_sr <= 0.0) | (cost_sr <= spendable[:, None])
+            j_fits = (sr[:, :, SCHEMA.ITEM_JOKER_NEG] > 0.5) | joker_room[:, None]
+            j_swap = (~j_fits) & can_free_slot[:, None] & ((cost_sr <= 0.0) | (cost_sr <= max_after_spend[:, None]))
+            j_ok = (sr[:, :, SCHEMA.ITEM_IS_JOKER] > 0.5) & ((j_fits & afford_sr) | j_swap)
+            c_ok = (
+                (sr[:, :, SCHEMA.ITEM_IS_CONS] > 0.5)
+                & afford_sr
+                & ((sr[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons] > 0.5) | cons_room[:, None])
+            )
+            card_ok = (sr[:, :, SCHEMA.ITEM_IS_CARD] > 0.5) & afford_sr
+            a, b = m.flat_kind_span[BUY]
+            flat_ok[:, a:b] = flat_ok[:, a:b] & (j_ok | c_ok | card_ok)
+
+            sr_c_oh = sr[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw:SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons]
+            usable_bau = self._consumable_usable(x, sr_c_oh, sr[:, :, SCHEMA.ITEM_IS_CONS] > 0.5, from_slots=False)
+            a, b = m.flat_kind_span[BUY_AND_USE]
+            flat_ok[:, a:b] = flat_ok[:, a:b] & usable_bau & afford_sr
+
+            ps, pn, pw = m.lay["pack"]
+            pk = x[:, ps:ps + pn * pw].reshape(B, pn, pw)
+            pk_j_ok = (pk[:, :, SCHEMA.ITEM_IS_JOKER] > 0.5) & (
+                (pk[:, :, SCHEMA.ITEM_JOKER_NEG] > 0.5) | joker_room[:, None] | can_free_slot[:, None]
+            )
+            pk_c_ok = self._consumable_usable(
+                x, pk[:, :, SCHEMA.ITEM_JOKER_OFFSET + jw:SCHEMA.ITEM_JOKER_OFFSET + jw + self._n_cons],
+                pk[:, :, SCHEMA.ITEM_IS_CONS] > 0.5, from_slots=False,
+            )
+            pk_card_ok = pk[:, :, SCHEMA.ITEM_IS_CARD] > 0.5
+            a, b = m.flat_kind_span[PACK_CHOOSE]
+            flat_ok[:, a:b] = flat_ok[:, a:b] & (pk_j_ok | pk_c_ok | pk_card_ok)
+
+        # 3. Boosters & Vouchers
+        bs, bn, bw = m.lay["boosters"]
+        bo = x[:, bs:bs + bn * bw].reshape(B, bn, bw)
+        cost_bo = torch.round(bo[:, :, bw - 1].float() * 5.0)
+        afford_bo = (bo[:, :, 0] > 0.5) & ((cost_bo <= 0.0) | (cost_bo <= spendable[:, None]))
+        a, b = m.flat_kind_span[OPEN_BOOSTER]
+        flat_ok[:, a:b] = flat_ok[:, a:b] & afford_bo
+
+        vs, vn, vw = m.lay["shop_vouchers"]
+        vo = x[:, vs:vs + vn * vw].reshape(B, vn, vw)
+        cost_vo = torch.round(vo[:, :, vw - 1].float() * 10.0)
+        afford_vo = (vo[:, :, 0] > 0.5) & (cost_vo <= spendable[:, None])
+        a, b = m.flat_kind_span[REDEEM_VOUCHER]
+        flat_ok[:, a:b] = flat_ok[:, a:b] & afford_vo
+
+        # 4. Play candidate guards (identical to refine_slot_logits)
+        if "cands" in m.spans:
+            cs, cn, cw = m.lay["cands"]
+            if x.shape[1] >= cs + cn * cw:
+                cd = x[:, cs:cs + cn * cw].reshape(B, cn, cw)
+                is_cand = (cd[:, :, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, :, SCHEMA.CAND_IS_FREE] <= 0.5)
+                not_allowed = is_cand & (cd[:, :, SCHEMA.CAND_NOT_ALLOWED] > 0.5)
+                has_good = (is_cand & ~not_allowed).any(1)
+                boss_active = x[:, gs + SCHEMA.GLOBAL_BOSS_DISABLED] <= 0.5
+                eye_or_mouth = boss_active & (
+                    (x[:, gs + SCHEMA.GLOBAL_BOSS_EYE] > 0.5) | (x[:, gs + SCHEMA.GLOBAL_BOSS_MOUTH] > 0.5)
+                )
+                j_active = j_pres & (jokers[:, :, SCHEMA.JOKER_DEBUFFED] <= 0.5)
+                j_ids = m._joker_ids(jokers[:, :, SCHEMA.JOKER_ID_SCALAR], j_pres)
+                ob_scaled = (
+                    (j_active & (j_ids == self._j_obelisk) & (jokers[:, :, SCHEMA.JOKER_XMULT_SLOG] > 0.78)).any(1)
+                    if self._j_obelisk >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                has_par = (
+                    (j_active & (j_ids == self._j_pareidolia)).any(1)
+                    if self._j_pareidolia >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                rtb_active = (
+                    (j_active & (j_ids == self._j_ride_the_bus)).any(1) & (~has_par)
+                    if self._j_ride_the_bus >= 0
+                    else torch.zeros(B, dtype=torch.bool, device=x.device)
+                )
+                blue_in_hand = h_pres & (hand_h[:, :, SCHEMA.CARD_BLUE_SEAL] > 0.5)
+                s0_clears = (cd[:, 0, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, 0, SCHEMA.CAND_CLEARS] > 0.5)
+                s0_keeps_blue = ((cd[:, 0, CAND_CARDS:CAND_CARDS + hn_h] > 0.5) & blue_in_hand).any(1).logical_not()
+                blue_clear_safe = blue_in_hand.any(1) & s0_clears & s0_keeps_blue
+                block_free = eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe
+                is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
+                drop = (not_allowed | (is_free & block_free[:, None])) & has_good[:, None]
+                a, b = m.flat_kind_span[PLAY]
+                flat_ok[:, a:b] = flat_ok[:, a:b] & ~drop
+
+        # Safety fallback: never produce an all-masked row (100% branchless, zero GPU syncs).
+        flat_ok = torch.where(flat_ok.any(1, keepdim=True), flat_ok, base_ok)
+        any_non_slot = torch.zeros_like(flat_ok)
+        any_non_slot[:, :m.n_non_slot] = legal[:, m.non_slot_kinds]
+        flat_ok = torch.where(flat_ok.any(1, keepdim=True), flat_ok, any_non_slot)
+        any_first = torch.zeros_like(flat_ok)
+        any_first[:, 0] = True
+        flat_ok = torch.where(flat_ok.any(1, keepdim=True), flat_ok, any_first)
+        return flat_ok
+
     def evaluate(self, x, legal, kind, slot, to, cards):
         """log pi(move), entropy and value for given moves (as parts)."""
         torch, m = self.t, self.m
         _, has_slot_t, has_to_t = self._tables(x.device)
         legal = self.refine_legal(x, legal)
         h, present, cls = m.encode(x)
-        kl = m.kind_logits(cls, legal)
-        logp = cat_logp(torch, kl, kind)
-        ent = cat_entropy(torch, kl)
-        sl, sok = m.slot_logits(h, present, cls, kind)
-        sl, sok = self.refine_slot_logits(x, kind, sl, sok)
-        has_slot = has_slot_t[kind] & sok.any(1)
-        slot_tok = self.slot_token(kind, slot)
-        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
-        ent = ent + torch.where(has_slot, cat_entropy(torch, sl), 0.0)
+        floor_lp = -4.199705  # ln(0.015)
+        if getattr(m, "is_flat", False):
+            flat_ok = self.flat_legal_mask(x, legal, present)
+            fl = m.flat_logits(h, cls, flat_ok)
+            flat_idx = m.ks_to_flat[kind, (slot + 1).clamp(0, MAX_HAND)]
+            logp = cat_logp(torch, fl, flat_idx)
+            ent = cat_entropy(torch, fl)
+            has_slot = has_slot_t[kind] & (slot >= 0)
+            slot_tok = self.slot_token(kind, slot)
+            lp_f = torch.log_softmax(fl, dim=-1)
+            mf = flat_ok.float()
+            nf = mf.sum(-1)
+            def_f = torch.relu(floor_lp - lp_f).masked_fill(~flat_ok, 0.0)
+            self.last_uni_ce = torch.where(nf > 1.5, def_f.sum(-1) / nf.clamp_min(1.0), torch.zeros_like(nf))
+        else:
+            kl = m.kind_logits(cls, legal)
+            logp = cat_logp(torch, kl, kind)
+            ent = cat_entropy(torch, kl)
+            sl, sok = m.slot_logits(h, present, cls, kind)
+            sl, sok = self.refine_slot_logits(x, kind, sl, sok)
+            has_slot = has_slot_t[kind] & sok.any(1)
+            slot_tok = self.slot_token(kind, slot)
+            logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
+            ent = ent + torch.where(has_slot, cat_entropy(torch, sl), 0.0)
+            # Branchless clamped probability-floor penalty (used when --shop-uni-coef > 0):
+            # zero gradient once a legal action reaches >= 1.5%, non-vanishing lift ONLY on collapsed < 1.5% actions.
+            lp_k_all = torch.log_softmax(kl, dim=-1)
+            mk = legal.float()
+            nk = mk.sum(-1)
+            def_k = torch.relu(floor_lp - lp_k_all).masked_fill(~legal, 0.0)
+            uni_k = torch.where(nk > 1.5, def_k.sum(-1) / nk.clamp_min(1.0), torch.zeros_like(nk))
+            lp_s_all = torch.log_softmax(sl, dim=-1)
+            ms = sok.float()
+            ns = ms.sum(-1)
+            def_s = torch.relu(floor_lp - lp_s_all).masked_fill(~sok, 0.0)
+            uni_s = torch.where(has_slot & (ns > 1.5), def_s.sum(-1) / ns.clamp_min(1.0), torch.zeros_like(ns))
+            self.last_uni_ce = uni_k + uni_s
         tl, tok = m.to_logits(h, present, cls, kind, slot_tok)
         has_to = has_to_t[kind] & tok.any(1)
         to_tok = self.slot_token(kind, to)
@@ -1050,20 +1259,6 @@ class Parts:
         has_cards = has_cards & here.any(1)
         logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
         ent = ent + torch.where(has_cards, self._cards_entropy(torch, cl, here), 0.0)
-        # Branchless clamped probability-floor penalty (used when --shop-uni-coef > 0):
-        # zero gradient once a legal action reaches >= 1.5%, non-vanishing lift ONLY on collapsed < 1.5% actions.
-        floor_lp = -4.199705  # ln(0.015)
-        lp_k_all = torch.log_softmax(kl, dim=-1)
-        mk = legal.float()
-        nk = mk.sum(-1)
-        def_k = torch.relu(floor_lp - lp_k_all).masked_fill(~legal, 0.0)
-        uni_k = torch.where(nk > 1.5, def_k.sum(-1) / nk.clamp_min(1.0), torch.zeros_like(nk))
-        lp_s_all = torch.log_softmax(sl, dim=-1)
-        ms = sok.float()
-        ns = ms.sum(-1)
-        def_s = torch.relu(floor_lp - lp_s_all).masked_fill(~sok, 0.0)
-        uni_s = torch.where(has_slot & (ns > 1.5), def_s.sum(-1) / ns.clamp_min(1.0), torch.zeros_like(ns))
-        self.last_uni_ce = uni_k + uni_s
         self.last_cls = cls
         return logp, ent, m.value(cls.detach() if self.value_detached else cls)
 
@@ -1073,15 +1268,27 @@ class Parts:
         span_start, has_slot_t, has_to_t = self._tables(x.device)
         legal = self.refine_legal(x, legal)
         h, present, cls = m.encode(x)
-        kl = m.kind_logits(cls, legal)
-        kind = kl.argmax(1) if greedy else torch.distributions.Categorical(logits=kl).sample()
-        sl, sok = m.slot_logits(h, present, cls, kind)
-        sl, sok = self.refine_slot_logits(x, kind, sl, sok)
-        has_slot = has_slot_t[kind] & sok.any(1)
-        st = sl.argmax(1) if greedy else torch.distributions.Categorical(logits=sl).sample()
-        st = torch.where(has_slot, st, 0)
-        slot = torch.where(has_slot, st - span_start[kind], -1)
-        slot_tok = self.slot_token(kind, slot)
+        if getattr(m, "is_flat", False):
+            flat_ok = self.flat_legal_mask(x, legal, present)
+            fl = m.flat_logits(h, cls, flat_ok)
+            flat_idx = fl.argmax(1) if greedy else torch.distributions.Categorical(logits=fl).sample()
+            kind = m.flat_kind[flat_idx]
+            slot = m.flat_slot[flat_idx]
+            has_slot = m.flat_is_slot[flat_idx]
+            slot_tok = self.slot_token(kind, slot)
+            logp = cat_logp(torch, fl, flat_idx)
+        else:
+            kl = m.kind_logits(cls, legal)
+            kind = kl.argmax(1) if greedy else torch.distributions.Categorical(logits=kl).sample()
+            sl, sok = m.slot_logits(h, present, cls, kind)
+            sl, sok = self.refine_slot_logits(x, kind, sl, sok)
+            has_slot = has_slot_t[kind] & sok.any(1)
+            st = sl.argmax(1) if greedy else torch.distributions.Categorical(logits=sl).sample()
+            st = torch.where(has_slot, st, 0)
+            slot = torch.where(has_slot, st - span_start[kind], -1)
+            slot_tok = self.slot_token(kind, slot)
+            logp = cat_logp(torch, kl, kind)
+            logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
         tl, tok = m.to_logits(h, present, cls, kind, slot_tok)
         has_to = has_to_t[kind] & tok.any(1)
         tt = tl.argmax(1) if greedy else torch.distributions.Categorical(logits=tl).sample()
@@ -1094,8 +1301,6 @@ class Parts:
         has_cards = has_cards & here.any(1)
         cards = sample_cards(torch, cl, here & has_cards[:, None], lo, hi, greedy) & has_cards[:, None]
         cards = torch.where(cand[:, None], self.candidate_cards(x, kind, slot), cards)
-        logp = cat_logp(torch, kl, kind)
-        logp = logp + torch.where(has_slot, cat_logp(torch, sl, slot_tok), 0.0)
         to_tok = self.slot_token(kind, to)
         logp = logp + torch.where(has_to, cat_logp(torch, tl, to_tok), 0.0)
         logp = logp + torch.where(has_cards, self._cards_logp(torch, cl, here, cards, lo, hi), 0.0)
@@ -1135,6 +1340,7 @@ def load_model(torch, path: Path, device):
     cfg.setdefault("full_actions", False)  # older checkpoints masked BuyAndUse and RerollBoss
     cfg.setdefault("no_move_card", False)  # older checkpoints allowed MoveCard
     cfg.setdefault("stage_head", False)  # older checkpoints had no 25-way ending-stage aux head
+    cfg.setdefault("arch", "v1")  # v1: legacy CLS + factored kind/slot; v2: 5-global + QK-Norm/SwiGLU + flat pointer
     model = build_model(torch, **cfg).to(device)
     if upgraded:
         upgrade_v3(torch, ck, model)
@@ -2294,16 +2500,19 @@ def compile_encode(torch, model, device, x, micro: int, use_bf16: bool = False) 
 
 
 def compile_parts(torch, pp: Parts, device, x, micro: int) -> str:
-    """Compile branchless `cards_logp`, `cards_entropy`, `refine_slot_logits`, and `refine_card_logits`."""
+    """Compile branchless `cards_logp`, `cards_entropy`, slot/flat legal masking, and `refine_card_logits`."""
+    is_flat = bool(getattr(pp.m, "is_flat", False))
     eager_lp, eager_ent = pp._cards_logp, pp._cards_entropy
     eager_rsl, eager_rcl = pp.refine_slot_logits, pp.refine_card_logits
+    eager_flm = pp.flat_legal_mask
     pp._sync_tables(device)
     pp._tables(device)
     try:
         fn_lp = torch.compile(lambda l, h, c, lo, hi: eager_lp(torch, l, h, c, lo, hi), dynamic=False)
         fn_ent = torch.compile(lambda l, h: eager_ent(torch, l, h), dynamic=False)
-        fn_rsl = torch.compile(eager_rsl, dynamic=False)
         fn_rcl = torch.compile(eager_rcl, dynamic=False)
+        fn_rsl = None if is_flat else torch.compile(eager_rsl, dynamic=False)
+        fn_flm = torch.compile(eager_flm, dynamic=False) if is_flat else None
         for bsz in {micro, int(x.shape[0])}:
             xb = x[:bsz]
             l = torch.zeros(bsz, MAX_HAND, device=device, requires_grad=True)
@@ -2319,12 +2528,20 @@ def compile_parts(torch, pp: Parts, device, x, micro: int) -> str:
                 if float((lp_c.detach() - lp_e).abs().max().item()) > 1e-4:
                     raise RuntimeError("compiled cards_logp diverged from eager")
                 kd = torch.full((bsz,), PLAY, dtype=torch.long, device=device)
-                sl_in = torch.zeros(bsz, pp.m.n_tokens, device=device)
-                sok_in = torch.ones(bsz, pp.m.n_tokens, dtype=torch.bool, device=device)
-                sl_c, sok_c = fn_rsl(xb, kd, sl_in, sok_in)
-                sl_e, sok_e = eager_rsl(xb, kd, sl_in, sok_in)
-                if not torch.equal(sok_c, sok_e) or float((sl_c - sl_e).abs().max().item()) > 1e-4:
-                    raise RuntimeError("compiled refine_slot_logits diverged from eager")
+                if is_flat:
+                    leg_in = torch.ones(bsz, N_KINDS, dtype=torch.bool, device=device)
+                    pres_in = torch.ones(bsz, pp.m.n_tokens, dtype=torch.bool, device=device)
+                    fl_c = fn_flm(xb, leg_in, pres_in)
+                    fl_e = eager_flm(xb, leg_in, pres_in)
+                    if not torch.equal(fl_c, fl_e):
+                        raise RuntimeError("compiled flat_legal_mask diverged from eager")
+                else:
+                    sl_in = torch.zeros(bsz, pp.m.n_tokens, device=device)
+                    sok_in = torch.ones(bsz, pp.m.n_tokens, dtype=torch.bool, device=device)
+                    sl_c, sok_c = fn_rsl(xb, kd, sl_in, sok_in)
+                    sl_e, sok_e = eager_rsl(xb, kd, sl_in, sok_in)
+                    if not torch.equal(sok_c, sok_e) or float((sl_c - sl_e).abs().max().item()) > 1e-4:
+                        raise RuntimeError("compiled refine_slot_logits diverged from eager")
                 slot0 = torch.zeros(bsz, dtype=torch.long, device=device)
                 cl_c, hr_c = fn_rcl(xb, kd, slot0, l.detach(), h)
                 cl_e, hr_e = eager_rcl(xb, kd, slot0, l.detach(), h)
@@ -2333,11 +2550,15 @@ def compile_parts(torch, pp: Parts, device, x, micro: int) -> str:
             (lp_c.mean() + ent_c.mean()).backward()
         pp._cards_logp = lambda _t, l, h, c, lo, hi: fn_lp(l, h, c, lo, hi)
         pp._cards_entropy = lambda _t, l, h: fn_ent(l, h)
-        pp.refine_slot_logits = fn_rsl
+        if is_flat:
+            pp.flat_legal_mask = fn_flm
+        else:
+            pp.refine_slot_logits = fn_rsl
         pp.refine_card_logits = fn_rcl
     except Exception as exc:  # noqa: BLE001
         pp._cards_logp, pp._cards_entropy = eager_lp, eager_ent
         pp.refine_slot_logits, pp.refine_card_logits = eager_rsl, eager_rcl
+        pp.flat_legal_mask = eager_flm
         first = (str(exc).strip().splitlines() or [""])[0][:200]
         return f"parts not compiled ({type(exc).__name__}: {first})"
     return "parts compiled"
@@ -2392,10 +2613,13 @@ def ppo(a) -> dict:
                 print(f"Warning: --init's network {'hides' if not model.discards else 'shows'} the discard "
                       "candidates; --no-discard-cands does not change that.", flush=True)
         else:
-            model = build_model(torch, a.width, a.layers, a.heads, a.width * 3,
+            arch = str(getattr(a, "arch", "v1"))
+            ff_a = int(a.width * 8 // 3) if arch == "v2" else a.width * 3
+            model = build_model(torch, a.width, a.layers, a.heads, ff_a,
                                 discards=not a.no_discard_cands, effects=not a.no_effects,
                                 full_actions=bool(getattr(a, "full_actions", False)),
-                                no_move_card=bool(getattr(a, "no_move_card", False))).to(device)
+                                no_move_card=bool(getattr(a, "no_move_card", False)),
+                                arch=arch).to(device)
             print("Starting from scratch." + (" Discard candidates hidden." if a.no_discard_cands else "")
                   + (" Item effects off." if a.no_effects else "")
                   + (" Full actions (BuyAndUse + RerollBoss) enabled." if getattr(a, "full_actions", False) else "")
@@ -2411,11 +2635,11 @@ def ppo(a) -> dict:
             state["beta"] = float(a.init_beta)
         elif "beta" in init_state:
             state["beta"] = init_state["beta"]
-        if getattr(a, "boost_skip_bias", 0.0) != 0.0:
+        if getattr(a, "boost_skip_bias", 0.0) != 0.0 and hasattr(model, "kind_head"):
             with torch.no_grad():
                 model.kind_head[-1].bias[SKIP_BLIND] += float(a.boost_skip_bias)
             print(f"Boosted kind_head bias[SkipBlind] by {a.boost_skip_bias:+.2f} at init for on-policy skip exploration.", flush=True)
-        if getattr(a, "boost_bau_bias", 0.0) != 0.0:
+        if getattr(a, "boost_bau_bias", 0.0) != 0.0 and hasattr(model, "kind_head"):
             with torch.no_grad():
                 model.kind_head[-1].bias[BUY_AND_USE] += float(a.boost_bau_bias)
             print(f"Boosted kind_head bias[BuyAndUse] by {a.boost_bau_bias:+.2f} at init for on-policy BuyAndUse exploration.", flush=True)
@@ -2458,26 +2682,34 @@ def ppo(a) -> dict:
     critic_opt = None
     use_sep_critic = bool(getattr(a, "separate_critic", False) or (ck and "critic" in ck))
     if use_sep_critic:
+        c_arch = str(model.cfg.get("arch", "v1"))
+        c_w = int(getattr(a, "critic_width", 256))
         ccfg = dict(ck["critic_cfg"]) if (ck and "critic_cfg" in ck) else {
-            "d": int(getattr(a, "critic_width", 256)),
+            "arch": c_arch,
+            "d": c_w,
             "layers": int(getattr(a, "critic_layers", 4)),
             "heads": int(getattr(a, "critic_heads", 4)),
-            "ff": int(getattr(a, "critic_width", 256)) * 3,
+            "ff": int(c_w * 8 // 3) if c_arch == "v2" else c_w * 3,
             "discards": model.discards,
             "effects": model.effects,
             "full_actions": full_actions,
             "no_move_card": no_move_card,
             "stage_head": True,
         }
+        ccfg.setdefault("arch", "v1")
         critic = build_model(torch, **ccfg).to(device)
         if ck and "critic" in ck:
             load_widened(torch, critic, ck["critic"])
         elif (init_ck and "critic" in init_ck
+              and ccfg["arch"] == (init_ck.get("critic_cfg") or {}).get("arch", "v1")
               and ccfg["d"] == (init_ck.get("critic_cfg") or {}).get("d")
               and ccfg["layers"] == (init_ck.get("critic_cfg") or {}).get("layers")):
             load_widened(torch, critic, init_ck["critic"])
             print("Initialized separate critic from --init checkpoint's critic weights.", flush=True)
-        elif getattr(a, "critic_init_actor", False) and ccfg["d"] == model.cfg["d"] and ccfg["layers"] == model.cfg["layers"]:
+        elif (getattr(a, "critic_init_actor", False)
+              and ccfg["arch"] == model.cfg.get("arch", "v1")
+              and ccfg["d"] == model.cfg["d"]
+              and ccfg["layers"] == model.cfg["layers"]):
             critic.load_state_dict(model.state_dict(), strict=False)
             print("Initialized separate critic backbone from Actor weights (strict=False).", flush=True)
         critic_opt = torch.optim.Adam(critic.parameters(), lr=float(getattr(a, "critic_lr", 1.5e-4)), eps=1e-5)
@@ -3199,6 +3431,7 @@ def main() -> None:
     net.add_argument("--width", type=int, default=192)
     net.add_argument("--layers", type=int, default=4)
     net.add_argument("--heads", type=int, default=4)
+    net.add_argument("--arch", choices=("v1", "v2"), default="v1")
     net.add_argument("--cpu", action="store_true")
     net.add_argument("--seed", type=int, default=1)
     net.add_argument("--threads", type=int, default=0)
