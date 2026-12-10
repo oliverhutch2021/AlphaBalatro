@@ -2684,12 +2684,19 @@ def ppo(a) -> dict:
     if use_sep_critic:
         c_arch = str(model.cfg.get("arch", "v1"))
         c_w = int(getattr(a, "critic_width", 256))
+        init_ccfg = (init_ck.get("critic_cfg") or {}) if init_ck else {}
+        init_c_match = bool(
+            init_ck and "critic" in init_ck
+            and c_arch == init_ccfg.get("arch", "v1")
+            and c_w == init_ccfg.get("d")
+            and int(getattr(a, "critic_layers", 4)) == init_ccfg.get("layers")
+        )
         ccfg = dict(ck["critic_cfg"]) if (ck and "critic_cfg" in ck) else {
             "arch": c_arch,
             "d": c_w,
             "layers": int(getattr(a, "critic_layers", 4)),
-            "heads": int(getattr(a, "critic_heads", 4)),
-            "ff": int(c_w * 8 // 3) if c_arch == "v2" else c_w * 3,
+            "heads": int(init_ccfg.get("heads", getattr(a, "critic_heads", 4))) if init_c_match else int(getattr(a, "critic_heads", 4)),
+            "ff": int(init_ccfg["ff"]) if (init_c_match and "ff" in init_ccfg) else (int(c_w * 8 // 3) if c_arch == "v2" else c_w * 3),
             "discards": model.discards,
             "effects": model.effects,
             "full_actions": full_actions,
@@ -2700,10 +2707,7 @@ def ppo(a) -> dict:
         critic = build_model(torch, **ccfg).to(device)
         if ck and "critic" in ck:
             load_widened(torch, critic, ck["critic"])
-        elif (init_ck and "critic" in init_ck
-              and ccfg["arch"] == (init_ck.get("critic_cfg") or {}).get("arch", "v1")
-              and ccfg["d"] == (init_ck.get("critic_cfg") or {}).get("d")
-              and ccfg["layers"] == (init_ck.get("critic_cfg") or {}).get("layers")):
+        elif init_c_match:
             load_widened(torch, critic, init_ck["critic"])
             print("Initialized separate critic from --init checkpoint's critic weights.", flush=True)
         elif (getattr(a, "critic_init_actor", False)
