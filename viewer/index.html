@@ -177,6 +177,15 @@ header .spacer { flex: 1; }
 .kpi2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .kcard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; display: grid; gap: 2px; }
 .kcard.k-win { border-top: 2.5px solid var(--money); }
+.stkstrip { margin: 8px 0 2px; display: grid; gap: 4px; }
+.stkstrip small { font-size: 10.5px; color: var(--muted); }
+.stkrow { display: flex; flex-wrap: wrap; gap: 6px; }
+.stk { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; display: grid; gap: 1px; min-width: 64px; }
+.stk span { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.stk b { font-family: var(--display); font-size: 17px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.stk.hi { border-color: var(--money); }
+.stk.hi b { color: var(--money); }
+.stk.ev { border-style: dashed; }
 .kcard.k-ante { border-top: 2.5px solid var(--chips); }
 .kcard .kl { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
 .kcard .kv-big { font-family: var(--display); font-weight: 700; font-size: 28px; line-height: 1.08; font-variant-numeric: tabular-nums; color: var(--ink); }
@@ -1175,6 +1184,13 @@ function drawTable() {
 
 // ------------------------------------------------------------------ LEFT TAB 1: Live Training (PPO)
 function renderTraining() {
+  const healthBadge = (r) => {
+    const hl = r.health || {};
+    if (hl.state === 'crashed') return ' <span class="hbadge bad">crashed</span>';
+    if (hl.state === 'restarted') return ` <span class="hbadge warn">restarted ×${hl.crashes}</span>`;
+    if (hl.state === 'finished') return ' <span class="hbadge ok">finished</span>';
+    return '';
+  };
   const el = $('lpane-train');
   const runs = (S.ppo && S.ppo.runs) || [];
   const activeRun = runs.find(r => r.active);
@@ -1199,7 +1215,7 @@ function renderTraining() {
       if (bestW > 0) bw = `<span class="hw">${pct(bestW, 2)}</span>`;
     }
     return `<button class="rpill${r.name === cur.name ? ' on' : ''}" data-pporun="${esc(r.name)}">` +
-      `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}${bw}</button>`;
+      `${r.active ? '<span class="ldot"></span>' : ''}${esc(r.name)}${st}${bw}${healthBadge(r)}</button>`;
   };
   let h = `<div class="run-pills">` + topRuns.map(r => pillHTML(r, false)).join('') +
     (olderRuns.length
@@ -1387,6 +1403,17 @@ function renderTraining() {
     `<div class="tbar"><i class="${cur.active ? '' : 'done'}" style="width:${Math.max(2, progPct).toFixed(1)}%"></i></div>` +
     `<div class="tticks">${ticks.map(t => `<span class="${curU >= t ? 'hit' : ''}">u${t}</span>`).join('')}</div>` +
     `<div class="tprog-foot"><span>${footLeft}</span><span>${footRight}</span></div></div>`;
+  {
+    const hl = cur.health || {};
+    if (hl.state === 'crashed' || hl.state === 'restarted') {
+      const what = hl.state === 'crashed'
+        ? `<b style="color:var(--bad)">Crashed</b> and not running.`
+        : `<b style="color:var(--money)">Running again</b> after ${hl.crashes} crash${hl.crashes === 1 ? '' : 'es'} (attempt ${hl.attempt || '?'}).`;
+      h += `<div class="notice" style="margin-top:6px">${what}` +
+        (hl.error ? ` Last error${hl.error_time ? ' (' + esc(isoAgo(hl.error_time)) + ')' : ''}: <code>${esc(hl.error)}</code>` : '') +
+        `</div>`;
+    }
+  }
 
   // 3. Primary KPIs: Live Raw (latest u) or 10k Eval when done
   const lastSer = ser.length ? ser[ser.length - 1] : null;
@@ -1395,11 +1422,16 @@ function renderTraining() {
   const liveWinMA = lastSer && lastSer.win_ma != null ? lastSer.win_ma : liveWinRaw;
   const liveAnteRaw = l.recent_mean_ante != null ? l.recent_mean_ante : (lastSer ? lastSer.ante : null);
   const liveAnteMA = lastSer && lastSer.ante_ma != null ? lastSer.ante_ma : liveAnteRaw;
-  const showWin = (!cur.active && lastEv) ? lastEv.win_rate : liveWinRaw;
+  // A run on a mix of stakes: the headline is its evaluation stake (Gold) from the trainer's per-stake window, not the
+  // mix, which the lower stakes inflate.
+  const byStake = (meta.is_mixed && l.stake_win_rate && typeof l.stake_win_rate === 'object') ? l.stake_win_rate : null;
+  const evStakeLive = byStake && byStake[String(meta.eval_stake)] ? byStake[String(meta.eval_stake)] : null;
+  const showWin = (!cur.active && lastEv) ? lastEv.win_rate
+    : (evStakeLive && evStakeLive.win_rate != null ? evStakeLive.win_rate : liveWinRaw);
   const showAnte = (!cur.active && lastEv && lastEv.mean_ante != null) ? lastEv.mean_ante : liveAnteRaw;
   const winLabel = (!cur.active && lastEv)
     ? `10k ${esc(meta.eval_short)} eval (u${lastEv.updates})`
-    : `Latest u${curU} win (raw)`;
+    : (evStakeLive ? `Latest u${curU} ${esc(meta.eval_short)} win (raw)` : `Latest u${curU} win (raw)`);
   const anteLabel = (!cur.active && lastEv)
     ? `10k ${esc(meta.eval_short)} ante`
     : `Latest u${curU} ante (raw)`;
@@ -1419,14 +1451,29 @@ function renderTraining() {
   let anteSub = (!cur.active && lastEv)
     ? `10,000 unseen ${esc(meta.eval_label)} seeds`
     : (peakRawAnte ? `this run peak ${peakRawAnte.ante.toFixed(2)} @ u${peakRawAnte.u} (2k sampled)` : 'this run · out of 9');
+  if (cur.active && evStakeLive) {
+    winSub = `last ${evStakeLive.runs || 0} ${esc(meta.eval_short)} runs (sampled) · whole mix ${pct(liveWinRaw, 2)}`;
+  }
   if (cur.active && curU <= 15 && l.kl === 0) winSub = 'value warmup (actor frozen)';
+  let stakeStrip = '';
+  if (byStake && Object.keys(byStake).length) {
+    const nm = { 1: 'White', 2: 'Red', 3: 'Green', 4: 'Black', 5: 'Blue', 6: 'Purple', 7: 'Orange', 8: 'Gold' };
+    const cells = Object.keys(byStake).map(Number).sort((x, y) => x - y).map(st => {
+      const e = byStake[String(st)] || {};
+      const hi = st === meta.eval_stake;
+      return `<div class="stk${hi ? ' hi' : ''}" title="last ${e.runs || 0} runs; whole run ${pct(e.total_win_rate || 0, 2)} of ${e.total_runs || 0}">` +
+        `<span>${nm[st] || st}</span><b>${e.win_rate != null ? pct(e.win_rate, 1) : '—'}</b></div>`;
+    }).join('');
+    const ev = lastEv ? `<div class="stk ev" title="10,000 unseen ${esc(meta.eval_label)} seeds, likeliest moves"><span>10k ${esc(meta.eval_short)} @ u${lastEv.updates}</span><b>${pct(lastEv.win_rate, 2)}</b></div>` : '';
+    stakeStrip = `<div class="stkstrip"><small>Win rate by stake · last 400 training runs each (sampled, about ±4 pts)</small><div class="stkrow">${cells}${ev}</div></div>`;
+  }
   h += `<div class="kpi2">` +
     `<div class="kcard k-win"><span class="kl">${winLabel}</span>` +
     `<span class="kv-big gold">${showWin != null ? pct(showWin, 2) : '—'}</span>` +
     `<span class="kd">${winSub}</span></div>` +
     `<div class="kcard k-ante"><span class="kl">${anteLabel}</span>` +
     `<span class="kv-big chips">${showAnte != null ? showAnte.toFixed(2) : '—'}</span>` +
-    `<span class="kd">${anteSub}</span></div></div>`;
+    `<span class="kd">${anteSub}</span></div></div>` + stakeStrip;
 
   // 3b. Dedicated MA20 Row: compare against the ALL-TIME record at this exact update (u <= curU) across same-stake runs
   if (cur.active && (liveWinMA != null || liveAnteMA != null)) {

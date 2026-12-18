@@ -357,6 +357,62 @@ def _tail_log(path: Path, n: int = 8) -> list[str]:
     return [ln.rstrip() for ln in lines if ln.strip()][-n:]
 
 
+_ATTEMPT_RE = re.compile(r"^=== \[([^\]]+)\] .*attempt (\d+) ===")
+_EXIT_RE = re.compile(r"^=== \[([^\]]+)\] exit code (-?\d+) ===")
+_ERROR_RE = re.compile(r"^[A-Za-z_][\w.]*(Error|Exception|Interrupt)\b.*")
+
+
+def _run_health(log_path: Path, active: bool) -> dict[str, Any]:
+    """Whether a run is running, crashed, finished or stopped, read from its .sync/logs/<run>.log.
+
+    Wrapper scripts write '=== [time] <run> attempt N ===' and '=== [time] exit code N ===' around each try, so a
+    crash that the wrapper restarted is told apart from a clean run; a Python traceback's last line is the error."""
+    out: dict[str, Any] = {"state": "running" if active else "stopped", "crashes": 0, "error": None,
+                           "error_time": None, "attempt": None}
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 400_000))
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    last_exit: int | None = None
+    last_kind = None  # "attempt", "exit", "error", "finished" or "update": the last event in the log
+    err_time = None
+    for ln in lines:
+        m = _ATTEMPT_RE.match(ln)
+        if m:
+            out["attempt"] = int(m.group(2))
+            last_kind = "attempt"
+            continue
+        m = _EXIT_RE.match(ln)
+        if m:
+            last_exit = int(m.group(2))
+            if last_exit not in (0, 130):
+                out["crashes"] += 1
+                err_time = m.group(1)
+            last_kind = "exit"
+            continue
+        if _ERROR_RE.match(ln.strip()) and not ln.startswith(" "):
+            out["error"] = ln.strip()[:300]
+            last_kind = "error"
+            continue
+        low = ln.lower()
+        if "finished" in low or low.startswith("done:"):
+            last_kind = "finished"
+        elif low.startswith("update ") or low.startswith("eval at update"):
+            last_kind = "update"
+    out["error_time"] = err_time
+    if active:
+        out["state"] = "restarted" if out["crashes"] else "running"
+    elif last_kind == "finished" or (last_kind == "exit" and last_exit in (0, 130)):
+        out["state"] = "finished"
+    elif last_kind in ("error", "exit") or (last_exit is not None and last_exit not in (0, 130)):
+        out["state"] = "crashed"
+    return out
+
+
 def _running_python_cmdlines() -> list[list[str]]:
     """Read active python process cmdlines from /proc (Linux/WSL); empty on platforms without /proc."""
     proc = Path("/proc")
@@ -633,6 +689,10 @@ class PolicyRuns:
 
             for d in subdirs:
                 tl = d / "train_log.jsonl"
+                if not tl.exists():  # trainers that log beside their report (grpo_policy.py) are shown too
+                    alt = DEFAULT_RESULTS_DIR / f"{d.name}-log.jsonl"
+                    if alt.exists():
+                        tl = alt
                 ev = d / "evals.jsonl"
                 im = d / "imitate_log.jsonl"
                 tl_mtime, tl_parsed = self._read_cached_jsonl(tl, "train")
@@ -685,6 +745,7 @@ class PolicyRuns:
                     "evals": evals,
                     "profile": self._read_cached_json(d / "profile.json"),
                     "log": _tail_log(log_path, 8),
+                    "health": _run_health(log_path, active),
                 })
                 run_order[d.name] = (0 if active else 1, -updated, d.name)
 

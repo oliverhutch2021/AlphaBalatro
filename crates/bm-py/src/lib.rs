@@ -28,6 +28,18 @@ fn pseudohash(s: &str) -> f64 {
     bm_rng::pseudohash(s)
 }
 
+/// Turn the hand-written strategy rules on or off for this process (`bm_core::learner::set_rules`).
+#[pyfunction]
+fn set_rules(on: bool) {
+    bm_core::learner::set_rules(on);
+}
+
+/// Whether the hand-written strategy rules are on (`bm_core::learner::rules_on`).
+#[pyfunction]
+fn rules_on() -> bool {
+    bm_core::learner::rules_on()
+}
+
 /// A value network's outputs (a BMVN file's bytes, `bm_core::learned`) for one input of `VALUE_LEN`
 /// floats: the engine's own forward pass, to check the trainer's export against.
 #[pyfunction]
@@ -117,6 +129,8 @@ struct VecEnv {
     snap_pool: [Vec<bm_core::Run>; 8],
     snap_cursor: [usize; 8],
     snap_rng: XorShift,
+    /// Snapshots collected so far in this step (`step_range` calls from `lo = 0` on count as one step).
+    snap_added: usize,
 }
 
 #[pymethods]
@@ -163,6 +177,7 @@ impl VecEnv {
             snap_pool: std::array::from_fn(|_| Vec::new()),
             snap_cursor: [0; 8],
             snap_rng: XorShift(0x5A17_5A17_1234_5678 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            snap_added: 0,
         })
     }
 
@@ -242,9 +257,40 @@ impl VecEnv {
         progress: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let n = self.envs.len();
+        self.step_range(py, 0, n, kinds, args, reward, done, won, refused, ante, cleared, position, progress)
+    }
+
+    /// Step envs `lo..hi` only, exactly as `step` steps them (snapshot restarts included): the outputs hold
+    /// `hi - lo` entries. Stepping `0..h` and then `h..n` is the same as one `step` over all `n` (the snapshot
+    /// collection's cap of 4 a step counts across both calls), so the trainer can step one half of its games while
+    /// the GPU chooses the other half's moves.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (lo, hi, kinds, args, reward, done, won, refused, ante, cleared = None, position = None, progress = None))]
+    fn step_range(
+        &mut self,
+        py: Python<'_>,
+        lo: usize,
+        hi: usize,
+        kinds: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyAny>,
+        reward: &Bound<'_, PyAny>,
+        done: &Bound<'_, PyAny>,
+        won: &Bound<'_, PyAny>,
+        refused: &Bound<'_, PyAny>,
+        ante: &Bound<'_, PyAny>,
+        cleared: Option<&Bound<'_, PyAny>>,
+        position: Option<&Bound<'_, PyAny>>,
+        progress: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let n_all = self.envs.len();
+        if lo > hi || hi > n_all {
+            return Err(PyValueError::new_err("step_range: need lo <= hi <= n"));
+        }
+        let n = hi - lo;
         let k: Vec<i64> = buffer::<i64>(kinds, n, "kinds")?.to_vec(py)?;
         let a: Vec<u64> = buffer::<u64>(args, n, "args")?.to_vec(py)?;
-        let (envs, pool) = (&mut self.envs, &self.pool);
+        let pool = &self.pool;
+        let envs = &mut self.envs[lo..hi];
         let infos: Vec<_> = py.detach(|| {
             pool.install(|| {
                 envs.par_iter_mut()
@@ -256,12 +302,14 @@ impl VecEnv {
         // Ante-start snapshot restarts: collect fresh ante-start states per stake and restart a share of finished
         // envs from fair-copied snapshots matching that env's own stake (hidden state resampled via `fair_copy`).
         if self.snap_prob > 0.0 {
-            let mut added = 0usize;
-            for (i, e) in self.envs.iter().enumerate() {
-                if added >= 4 {
+            if lo == 0 {
+                self.snap_added = 0;
+            }
+            for (j, e) in self.envs[lo..hi].iter().enumerate() {
+                if self.snap_added >= 4 {
                     break;
                 }
-                if !infos[i].done && e.snapshot_ready(self.snap_min_ante, self.snap_max_ante) {
+                if !infos[j].done && e.snapshot_ready(self.snap_min_ante, self.snap_max_ante) {
                     let sidx = (e.run.cfg.stake.clamp(1, 8) - 1) as usize;
                     let pool = &mut self.snap_pool[sidx];
                     if pool.len() < self.snap_cap {
@@ -271,11 +319,12 @@ impl VecEnv {
                         pool[slot] = e.run.clone();
                         self.snap_cursor[sidx] = self.snap_cursor[sidx].wrapping_add(1);
                     }
-                    added += 1;
+                    self.snap_added += 1;
                 }
             }
             let thresh = (self.snap_prob.clamp(0.0, 1.0) as f64 * 1_000_000.0) as usize;
-            for (i, info) in infos.iter().enumerate() {
+            for (j, info) in infos.iter().enumerate() {
+                let i = lo + j;
                 if info.done && self.snap_rng.below(1_000_000) < thresh {
                     let sidx = (self.envs[i].stake.clamp(1, 8) - 1) as usize;
                     let plen = self.snap_pool[sidx].len();
@@ -998,8 +1047,13 @@ impl RolloutSlot {
             let action = bm_core::env::run_auto_premoves(&mut self.run, action, |r, mk, ma| {
                 apply(r, mk, ma).is_ok()
             });
+            let restore = bm_core::env::needs_restore(&self.run, action);
             let (k, a) = action.to_raw();
-            apply(&mut self.run, k, a).is_ok()
+            let applied = apply(&mut self.run, k, a).is_ok();
+            if applied && restore {
+                bm_core::env::restore_order(&mut self.run, |r, k, a| apply(r, k, a).is_ok());
+            }
+            applied
         } else {
             false
         };
@@ -1894,6 +1948,8 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_seed, m)?)?;
     m.add("VALUE_INPUT_VERSION", VALUE_INPUT_VERSION)?;
     m.add_function(wrap_pyfunction!(pseudohash, m)?)?;
+    m.add_function(wrap_pyfunction!(set_rules, m)?)?;
+    m.add_function(wrap_pyfunction!(rules_on, m)?)?;
     m.add_function(wrap_pyfunction!(value_net_forward, m)?)?;
     m.add_function(wrap_pyfunction!(lua_random, m)?)?;
     m.add_class::<Streams>()?;

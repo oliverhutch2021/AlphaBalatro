@@ -244,6 +244,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--teachers", required=True, help="comma-separated teacher checkpoints")
     ap.add_argument("--critic-teacher", required=True, help="checkpoint containing saved Disjoint Critic")
+    ap.add_argument("--init", default=None, help="optional existing V2 distill checkpoint to resume/polish from")
     ap.add_argument("--out", required=True, help="output distilled checkpoint path")
     ap.add_argument("--width", type=int, default=384)
     ap.add_argument("--layers", type=int, default=6)
@@ -297,17 +298,24 @@ def main() -> None:
         q.requires_grad_(False)
     print(f"Loaded frozen Disjoint Critic teacher from {a.critic_teacher} (spread={spread}, beta={beta})", flush=True)
 
-    # Build fresh PolicyV2 Actor + Disjoint PolicyV2 Critic
-    actor = tp.build_model(
-        torch, d=a.width, layers=a.layers, heads=a.heads, ff=a.ff,
-        discards=True, effects=True, full_actions=True, no_move_card=True,
-        stage_head=False, arch="v2",
-    ).to(device)
-    critic = tp.build_model(
-        torch, d=a.critic_width, layers=a.critic_layers, heads=a.critic_heads, ff=a.critic_ff,
-        discards=True, effects=True, full_actions=True, no_move_card=True,
-        stage_head=True, arch="v2",
-    ).to(device)
+    # Build fresh PolicyV2 Actor + Disjoint PolicyV2 Critic (or resume/polish from --init)
+    if a.init:
+        actor, init_ck = tp.load_model(torch, Path(a.init), device)
+        ccfg = dict(init_ck["critic_cfg"])
+        critic = tp.build_model(torch, **ccfg).to(device)
+        tp.load_widened(torch, critic, init_ck["critic"])
+        print(f"Resuming/polishing PolicyV2 Actor + Disjoint Critic from {a.init}", flush=True)
+    else:
+        actor = tp.build_model(
+            torch, d=a.width, layers=a.layers, heads=a.heads, ff=a.ff,
+            discards=True, effects=True, full_actions=True, no_move_card=True,
+            stage_head=False, arch="v2",
+        ).to(device)
+        critic = tp.build_model(
+            torch, d=a.critic_width, layers=a.critic_layers, heads=a.critic_heads, ff=a.critic_ff,
+            discards=True, effects=True, full_actions=True, no_move_card=True,
+            stage_head=True, arch="v2",
+        ).to(device)
     pp = tp.Parts(torch, actor, value_detached=True)
     n_act = sum(p.numel() for p in actor.parameters())
     n_cri = sum(p.numel() for p in critic.parameters())
@@ -324,7 +332,11 @@ def main() -> None:
     N, T = a.envs, a.steps
     env = VecEnv(N, seed=a.seed * 9973 + 1, stake=a.stake, threads=a.threads, auto=True, skips=True, full_actions=True)
     env.discard_candidates(True)
-    held_out = tp.eval_seeds(e, tp.EVAL_BASE, tp.EVAL_RUNS) + tp.eval_seeds(e, tp.EXAM_BASE, tp.EVAL_RUNS)
+    held_out = (
+        tp.eval_seeds(e, tp.EVAL_BASE, tp.EVAL_RUNS)
+        + tp.eval_seeds(e, tp.EXAM_BASE, tp.EVAL_RUNS)
+        + tp.eval_seeds(e, 912121, 50000)
+    )
     env.reject_seeds(held_out)
     guard = tp.Guard(N, skips=True, shop_cap=tp.SHOP_CAP, full_actions=True, no_move_card=True)
 
@@ -396,7 +408,7 @@ def main() -> None:
         for g in opt_c.param_groups:
             g["lr"] = lr_c
 
-        beta_t = max(0.0, 1.0 - frac / max(a.beta_end_frac, 1e-6))
+        beta_t = 0.0 if a.beta_end_frac <= 0.0 else max(0.0, 1.0 - frac / max(a.beta_end_frac, 1e-6))
         use_teacher_rollout = (np.random.rand() < beta_t)
 
         # 1. Collect T * N live Gold Stake states

@@ -10,6 +10,23 @@
 use crate::blinds::{blind_target, scaling_for_stake, BlindKind, Boss};
 use crate::state::{Phase, Run};
 
+/// The hand-written strategy rules (the candidate promotions and filters, the engine's own sales and copies, the
+/// masks on Buffoon/Celestial pack skips and consumable sales): on by default. Off, the learner sees the plain
+/// candidates (legal, best score first) and makes those choices itself; ordering jokers and cards for scoring and
+/// the atomic full-roster swap stay, since they hold no strategic choice. A process-wide switch so an evaluation can
+/// measure what the rules are worth (`BM_RULES=0`); training never turns it off by itself.
+static RULES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the hand-written strategy rules are on (see `RULES`).
+pub fn rules_on() -> bool {
+    RULES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turn the hand-written strategy rules on or off for the whole process (see `RULES`).
+pub fn set_rules(on: bool) {
+    RULES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Fair deals behind a reading.
 pub const DEALS: u64 = 4;
 /// The asks a reading is set against: this ante's next blind, this ante's boss, the next ante's Small, Big and
@@ -1858,6 +1875,10 @@ pub fn play_candidates(run: &Run, salt: u64) -> Vec<Candidate> {
             .partial_cmp(&a.score.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    if !rules_on() {
+        out.truncate(PLAY_CANDS);
+        return out;
+    }
     // Preserve utility-joker candidates that might otherwise be truncated past PLAY_CANDS (Slot 7):
     // - To Do List: target hand (+$4) on non-final hands.
     // - Superposition: Ace Straight (Tarot) when consumable room is open.
@@ -2654,6 +2675,10 @@ pub fn discard_candidates(run: &Run, salt: u64) -> Vec<DiscardCand> {
         }
     }
 
+    if !rules_on() {
+        out.truncate(DISCARD_CANDS);
+        return out;
+    }
     // First-discard utility jokers: Trading Card (single-card destroy + $3) and Burnt Joker (level up the discarded
     // poker hand). Inject into the 8-slot candidate list when active on the round's first discard.
     if fair.discards_used_round == 0 && !fair.hand.is_empty() {

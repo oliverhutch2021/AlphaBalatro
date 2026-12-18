@@ -96,7 +96,7 @@ def _harvest_states(
 
         for i in range(n_envs):
             ph, an = int(phases[i]), int(antes[i])
-            boss_clear = float(obs[i, ls + 4])
+            boss_clear = float(obs[i, ls + SCHEMA.LEARNER_BOSS_CLEAR])
             if ph == 0:
                 if legal[i, tp.REROLL_BOSS]:
                     if boss_clear < 0.45 and len(buckets["reroll_boss"]) < 300:

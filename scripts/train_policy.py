@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import math
 import os
@@ -115,9 +116,20 @@ def shown(path) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
 
 
+# The hand-written strategy rules (Rust `learner::RULES` and the play masks below): on unless BM_RULES=0, which an
+# evaluation sets to measure what the rules are worth. Off, the learner gets plain candidates and makes those choices.
+RULES = os.environ.get("BM_RULES", "1").strip() != "0"
+
+
 def engine():
     from balatro_meta import _engine
 
+    if not RULES:
+        if not hasattr(_engine, "set_rules"):
+            raise SystemExit("BM_RULES=0 needs the engine built with the rules switch: run make build")
+        if _engine.rules_on():
+            _engine.set_rules(False)
+            print("The hand-written strategy rules are OFF (BM_RULES=0).", flush=True)
     return _engine
 
 
@@ -904,7 +916,7 @@ class Parts:
                 s0_clears = (cd[:, 0, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, 0, SCHEMA.CAND_CLEARS] > 0.5)
                 s0_keeps_blue = ((cd[:, 0, CAND_CARDS:CAND_CARDS + hn_h] > 0.5) & blue_in_hand).any(1).logical_not()
                 blue_clear_safe = blue_in_hand.any(1) & s0_clears & s0_keeps_blue
-                block_free = eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe
+                block_free = (eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe) if RULES else eye_or_mouth
                 is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
                 drop = (not_allowed | (is_free & block_free[:, None])) & has_good[:, None]
                 ok[:, a:b] = torch.where((kind == PLAY)[:, None], ok[:, a:b] & ~drop, ok[:, a:b])
@@ -947,22 +959,23 @@ class Parts:
         edless = new_here & (hand[:, :, SCHEMA.CARD_NO_EDITION] > 0.5)
         new_here = torch.where(is_aura[:, None] & edless.any(1, keepdim=True), edless, new_here)
 
-        is_seal = is_cons & self._c_seal_spec[c_id]
-        sealless = new_here & ((hand[:, :, SCHEMA.CARD_NO_SEAL] > 0.5) | forced)
-        new_here = torch.where(is_seal[:, None] & sealless.any(1, keepdim=True), sealless, new_here)
+        if RULES:  # soft hygiene (no-op targets); Aura's edition rule above is a legality rule and stays
+            is_seal = is_cons & self._c_seal_spec[c_id]
+            sealless = new_here & ((hand[:, :, SCHEMA.CARD_NO_SEAL] > 0.5) | forced)
+            new_here = torch.where(is_seal[:, None] & sealless.any(1, keepdim=True), sealless, new_here)
 
-        suit_col = self._c_suit_col[c_id]
-        is_suit = is_cons & (suit_col >= 0)
-        same_suit = hand.gather(2, suit_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
-        is_stone = hand[:, :, SCHEMA.CARD_ENH_START + 6] > 0.5
-        diff_suit = new_here & (((~same_suit) & (~is_stone)) | forced)
-        new_here = torch.where(is_suit[:, None] & diff_suit.any(1, keepdim=True), diff_suit, new_here)
+            suit_col = self._c_suit_col[c_id]
+            is_suit = is_cons & (suit_col >= 0)
+            same_suit = hand.gather(2, suit_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
+            is_stone = hand[:, :, SCHEMA.CARD_ENH_START + 6] > 0.5
+            diff_suit = new_here & (((~same_suit) & (~is_stone)) | forced)
+            new_here = torch.where(is_suit[:, None] & diff_suit.any(1, keepdim=True), diff_suit, new_here)
 
-        enh_col = self._c_enh_col[c_id]
-        is_enh = is_cons & (enh_col >= 0)
-        same_enh = hand.gather(2, enh_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
-        diff_enh = new_here & ((~same_enh) | forced)
-        new_here = torch.where(is_enh[:, None] & diff_enh.any(1, keepdim=True), diff_enh, new_here)
+            enh_col = self._c_enh_col[c_id]
+            is_enh = is_cons & (enh_col >= 0)
+            same_enh = hand.gather(2, enh_col.clamp(min=0)[:, None, None].expand(B, hn, 1)).squeeze(2) > 0.5
+            diff_enh = new_here & ((~same_enh) | forced)
+            new_here = torch.where(is_enh[:, None] & diff_enh.any(1, keepdim=True), diff_enh, new_here)
 
         return cl.masked_fill(~new_here, -1e9), new_here
 
@@ -1048,10 +1061,11 @@ class Parts:
     def refine_legal(self, x, legal):
         """Branchless, zero-GPU-sync hygiene: never spend $10 on RerollBoss when fair-copy boss_clear >= 0.85."""
         torch = self.t
-        if "learner" in self.m.lay:
+        if RULES and "learner" in self.m.lay:
             ls, _, lw = self.m.lay["learner"]
-            if lw >= 5 and x.shape[1] >= ls + 5:
-                drop_rb = (x[:, ls + 4] >= 0.85) & legal[:, SELECT_BLIND]
+            col = SCHEMA.LEARNER_BOSS_CLEAR
+            if lw > col and x.shape[1] > ls + col:
+                drop_rb = (x[:, ls + col] >= 0.85) & legal[:, SELECT_BLIND]
                 rb_col = legal[:, REROLL_BOSS] & ~drop_rb
                 legal = torch.cat([legal[:, :REROLL_BOSS], rb_col[:, None], legal[:, REROLL_BOSS + 1:]], dim=1)
         return legal
@@ -1188,7 +1202,7 @@ class Parts:
                 s0_clears = (cd[:, 0, SCHEMA.CAND_PRESENT] > 0.5) & (cd[:, 0, SCHEMA.CAND_CLEARS] > 0.5)
                 s0_keeps_blue = ((cd[:, 0, CAND_CARDS:CAND_CARDS + hn_h] > 0.5) & blue_in_hand).any(1).logical_not()
                 blue_clear_safe = blue_in_hand.any(1) & s0_clears & s0_keeps_blue
-                block_free = eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe
+                block_free = (eye_or_mouth | ob_scaled | rtb_active | blue_clear_safe) if RULES else eye_or_mouth
                 is_free = cd[:, :, SCHEMA.CAND_IS_FREE] > 0.5
                 drop = (not_allowed | (is_free & block_free[:, None])) & has_good[:, None]
                 a, b = m.flat_kind_span[PLAY]
@@ -1315,12 +1329,23 @@ LAYOUT_VERSION = 4  # 3: lab #38's play candidates ("cands"); 4: the discard can
 # global token's group embedding)
 
 
+def replace_file(tmp: Path, path: Path) -> None:
+    """A Windows reader can briefly block an atomic rename on a WSL mount."""
+    for delay in (0.02, 0.05, 0.1, 0.2, 0.4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(tmp, path)  # A persistent failure must surface for checkpoints and final reports.
+
+
 def save(torch, path: Path, model, extra: dict | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     torch.save({"cfg": model.cfg, "model": model.state_dict(), "layout": dict(model.lay),
                 "layout_version": LAYOUT_VERSION, **(extra or {})}, tmp)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def load_model(torch, path: Path, device):
@@ -1479,7 +1504,7 @@ def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, indent=1) + "\n")
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 # ---------------------------------------------------------------------------------------------- imitation
@@ -1722,11 +1747,19 @@ def imitate(a) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- playing
+def stake_label(stakes):
+    names = ("White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold")
+    return " / ".join(names[s - 1] for s in stakes) + " Stake"
+
+
 class Watch:
     """Live numbers and runs to replay for make watch (the baseline job's files and names)."""
 
-    def __init__(self, folder: Path | None, bot: str, target: int | None = None, threads: int = 0):
+    def __init__(self, folder: Path | None, bot: str, target: int | None = None, threads: int = 0,
+                 stakes=(1,)):
         self.dir = folder
+        self.stakes = stakes
+        self.progress_locked = False
         self.bot, self.target, self.threads = bot, target, threads
         self.history: list = []
         self.last = 0.0
@@ -1755,16 +1788,24 @@ class Watch:
         self.last = time.time()
         if callable(extra):
             extra = extra()
-        write_json(self.dir / "progress.json", progress_body(stats, self.bot, self.target, self.threads, done,
-                                                             self.history, extra))
+        body = progress_body(stats, self.bot, self.target, self.threads, done, self.history, extra, self.stakes)
+        try:
+            write_json(self.dir / "progress.json", body)
+            self.progress_locked = False
+        except PermissionError:
+            if not self.progress_locked:
+                print("Could not refresh progress.json. Continuing without this viewer update.",
+                      file=sys.stderr, flush=True)
+            self.progress_locked = True
 
 
-def progress_body(stats: dict, bot: str, target, threads: int, done: bool, history: list, extra=None) -> dict:
+def progress_body(stats: dict, bot: str, target, threads: int, done: bool, history: list, extra=None,
+                  stakes=(1,)) -> dict:
     runs, wins = stats["runs"], stats["wins"]
     ante_hist = stats["ante_hist"]
     lo, hi = wilson(wins, runs)
     mean = sum((i + 1) * n for i, n in enumerate(ante_hist)) / max(runs, 1)
-    body = {"kind": "baseline", "bot": bot, "deck": "Red Deck", "stake": "White Stake", "done": done,
+    body = {"kind": "baseline", "bot": bot, "deck": "Red Deck", "stake": stake_label(stakes), "done": done,
             "updated": time.time(), "elapsed": stats["elapsed"], "threads": threads, "target": target or runs,
             "runs": runs, "rate": stats["rate"], "moves": stats["moves"], "wins": wins,
             "win_rate": wins / max(runs, 1), "win_ci": [lo, hi], "mean_ante": mean, "ante_hist": ante_hist,
@@ -1776,6 +1817,16 @@ def ended_stage(blinds: int, ante: int) -> int:
     """The blind a lost run ended at (0 to 23): blinds beaten, or the ante's first blind if more were skipped."""
     a = min(max(ante, 1), 8)
     return int(min(max(blinds, (a - 1) * 3), a * 3 - 1))
+
+
+def evaluation_stage(end: dict, blinds: int) -> int:
+    """Use the actual lost blind even when earlier blinds were skipped."""
+    if end["won"]:
+        return 24
+    if end["lost_to"] in (CUT, "unknown", ""):
+        return ended_stage(blinds, end["ante"])
+    slot = {"Small Blind": 0, "Big Blind": 1}.get(end["lost_to"], 2)
+    return (min(max(end["ante"], 1), 8) - 1) * 3 + slot
 
 
 class Guard:
@@ -2191,7 +2242,7 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
                greedy: bool = True, watch=None, block_runs: int = 0,
                engine_rounds: bool = False, measure_order: bool = False,
                intervene=None, stake: int = 1, full_actions: bool | None = None,
-               no_move_card: bool | None = None) -> tuple[dict, list[str], "RunBook"]:
+               no_move_card: bool | None = None, last_hand=None) -> tuple[dict, list[str], RunBook]:
     """Play each of `seeds` once with the network (likeliest moves unless `greedy` is False), under training's own
     rules; returns (stats, each seed's ending stage letter, the RunBook). With `engine_rounds` the teacher plays the
     rounds and the network everything else (S, lab #38: the exchange evaluation, how much of the wall is play)."""
@@ -2216,11 +2267,13 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
     blinds = [0] * n
     stats = new_stats()
     book = RunBook(e.HAND_NAMES, block_runs=block_runs or BLOCK_RUNS)
+    stats["refusal_examples"] = []
     guard = Guard(n, skips=skips, shop_cap=shop_cap, full_actions=fa, no_move_card=nmc)
     t0 = time.time()
     finished = 0
     while finished < runs:
-        x = torch.from_numpy(env.observe()).to(device)
+        observations = env.observe()
+        x = torch.from_numpy(observations).to(device)
         legal_np = guard.mask(env.legal_kinds())
         legal = torch.from_numpy(legal_np).to(device)
         with torch.no_grad(), autocast(torch, device):
@@ -2234,6 +2287,8 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
         if intervene is not None:
             # A test's hand on the moves (S's spend test, lab #38): it may replace some before they are played.
             kind_np, args = intervene(env, kind_np, args, legal_np, slot_run)
+        if last_hand is not None:
+            last_hand.check(env, observations, kind_np, args, slot_run)
         _, done, won, refused, ante = env.step(kind_np, args)
         cleared = env.cleared
         endings = dict(env.take_endings()) if done.any() else {}
@@ -2242,12 +2297,16 @@ def play_seeds(torch, pp, device, e, seeds: list[str], n_envs: int, threads: int
             if slot_run[i] < 0:
                 continue
             moves[i] += 1
+            if refused[i] and len(stats["refusal_examples"]) < 32:
+                stats["refusal_examples"].append(dict(
+                    index=slot_run[i], move=moves[i], kind=int(kind_np[i]), arg=int(args[i]), ante=int(ante[i])))
             blinds[i] += int(cleared[i])
             cut = moves[i] >= MAX_MOVES
             if done[i] or cut:
-                book.add(endings[i] if done[i] else env.cut_run(i), time.time() - t0)
+                end = endings[i] if done[i] else env.cut_run(i)
+                book.add(end, time.time() - t0)
                 r = slot_run[i]
-                stage = 24 if won[i] else ended_stage(blinds[i], int(ante[i]))
+                stage = evaluation_stage(end, blinds[i])
                 stages[r] = chr(65 + stage)
                 stats["runs"] += 1
                 stats["wins"] += int(won[i])
@@ -2283,29 +2342,60 @@ def eval_policy(a) -> dict:
     pp = Parts(torch, model)
     base = EXAM_BASE if a.exam else EVAL_BASE if a.evaluator else a.seed
     seeds = eval_seeds(e, base, a.runs)
+    stake = int(getattr(a, "stake", 1))
     watch = Watch(Path(os.environ["BM_WATCH_DIR"]) if os.environ.get("BM_WATCH_DIR") else None,
-                  "network", a.runs, a.threads)
+                  "network", a.runs, a.threads, (stake,))
     fa = bool(getattr(a, "full_actions", False) or getattr(model, "full_actions", False))
     if fa and not getattr(model, "full_actions", False):
         model.set_full_actions(True)
     nmc = bool(getattr(a, "no_move_card", False) or getattr(model, "no_move_card", False))
     if nmc and not getattr(model, "no_move_card", False):
         model.set_no_move_card(True)
-    stake = int(getattr(a, "stake", 1))
+    last_hand = None
+    if getattr(a, "last_hand_from", None) is not None:
+        from balatro_meta.last_hand import LastHand
+
+        last_hand = LastHand(layout(), a.last_hand_from)
+    round_from = getattr(a, "round_search_from", None)
+    if round_from is not None:
+        from balatro_meta.round_search import RoundSearch
+
+        if last_hand is not None or a.sample or a.engine_rounds:
+            raise ValueError("round search requires a greedy policy without another intervention")
+
+        def continue_round(obs, legal):
+            if nmc:
+                legal[:, MOVE_CARD] = False
+            with torch.no_grad(), autocast(torch, device):
+                k, s, t, cards, _, _ = pp.act(torch.from_numpy(obs).to(device),
+                                             torch.from_numpy(legal).to(device), greedy=True)
+            kind = k.cpu().numpy()
+            return kind, to_moves(kind, s.cpu().numpy(), t.cpu().numpy(), cards.cpu().numpy())
+
+        last_hand = RoundSearch(layout(), round_from, continue_round)
     stats, stages, book = play_seeds(torch, pp, device, e, seeds, a.envs, a.threads, getattr(a, "skips", False),
                                      getattr(a, "shop_cap", SHOP_CAP), greedy=not a.sample, watch=watch,
                                      block_runs=a.block_runs, engine_rounds=a.engine_rounds,
                                      measure_order=not a.no_order, stake=stake, full_actions=fa,
-                                     no_move_card=nmc)
+                                     no_move_card=nmc, last_hand=last_hand)
     runs, wins = stats["runs"], stats["wins"]
     lo, hi = wilson(wins, runs)
     mean = sum((i + 1) * k for i, k in enumerate(stats["ante_hist"])) / max(runs, 1)
     fields = book.fields()
     report = progress_body(stats, "network", a.runs, a.threads, True, [], {
-        "model": str(a.model), "seed_base": base, "greedy": not a.sample, "run_stages": "".join(stages),
+        "model": shown(a.model), "seed_base": base, "greedy": not a.sample, "run_stages": "".join(stages),
+        "eval_stake": stake, "envs": a.envs, "rules": RULES, "skips": getattr(a, "skips", False),
+        "shop_cap": getattr(a, "shop_cap", SHOP_CAP), "stage_encoding": "lost_blind_v2",
+        "model_sha256": hashlib.sha256(Path(a.model).read_bytes()).hexdigest(),
+        "engine_sha256": hashlib.sha256(Path(e.__file__).read_bytes()).hexdigest(),
+        "seed_sha256": hashlib.sha256("\n".join(seeds).encode()).hexdigest(),
+        "full_actions": fa, "no_move_card": nmc, "device": device.type, "bf16": BF16["on"],
         "refused_moves": book.total["refused"], "exam": bool(a.exam), "engine_rounds": bool(a.engine_rounds),
-        **fields})
+        "refusal_examples": stats["refusal_examples"],
+        **fields}, stakes=(stake,))
     report.update({"win_ci": [lo, hi], "mean_ante": mean, "survival": survival(stats["ante_hist"])})
+    if last_hand is not None:
+        report["round_search" if round_from is not None else "last_hand"] = last_hand.summary(stages)
     watch.report(stats, done=True, extra=fields)
     if a.out:
         out_p = Path(a.out)
@@ -2397,6 +2487,54 @@ def explain(a) -> dict:
     return out
 
 
+def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False, greedy: bool = False):
+    """The network's moves for positions `x` (and the critic's value, with a separate critic), left on the GPU:
+    ((kind, slot, to, cards, logp, v), packed), `packed` holding (kind, slot, to, card bits) for one copy to the CPU.
+    Nothing here waits for the GPU, so a second call can be queued behind the first."""
+    with torch.no_grad():
+        with autocast(torch, device):
+            kind, slot, to, cards, logp, v = pp.act(x, legal, greedy=greedy, skip_value=(critic is not None))
+        if critic is not None:
+            with ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
+                _, _, c_cls = critic.encode(x)
+                v = critic.value(c_cls).float()
+    shifts = torch.arange(MAX_HAND, dtype=torch.int64, device=x.device)[None, :]
+    card_bits = (cards.to(torch.int64) << shifts).sum(1)
+    return (kind, slot, to, cards, logp, v), torch.stack((kind, slot, to, card_bits), 1)
+
+
+def act_and_step(torch, pp, critic, env, x, legal, device, critic_bf16: bool = False, split: int = 0,
+                 greedy: bool = False):
+    """Choose every game's move and play it. With `split` (0 < split < n) the work is overlapped: the first half's
+    moves (games `:split`) are chosen and copied back, the second half's are queued on the GPU, and the first half
+    is played on the CPU (`env.step_range`, which lets go of Python's lock) while the GPU works on the second; then
+    the second half is played. Same positions in, same moves out, same games: only the order of the work
+    changes. Returns ((kind, slot, to, cards, logp, v) on the device for all n, kind_np, args, done, won, refused,
+    ante)."""
+    n = x.shape[0]
+    if split and not hasattr(getattr(env, "_env", None), "step_range"):
+        split = 0  # an engine built before step_range: play in one piece
+    if split <= 0 or split >= n:
+        parts, packed = choose_moves(torch, pp, critic, x, legal, device, critic_bf16, greedy)
+        k = packed.cpu().numpy()
+        args = to_moves(k[:, 0], k[:, 1], k[:, 2], k[:, 3])
+        _, done, won, refused, ante = env.step(k[:, 0], args)
+        return parts, k[:, 0], args, done, won, refused, ante
+    pa, ka_t = choose_moves(torch, pp, critic, x[:split], legal[:split], device, critic_bf16, greedy)
+    # The copy back goes before the second half is queued: the GPU runs its work in order, so a copy queued after
+    # the second half would wait for it too.
+    ka = ka_t.cpu().numpy()
+    pb, kb_t = choose_moves(torch, pp, critic, x[split:], legal[split:], device, critic_bf16, greedy)
+    args_a = to_moves(ka[:, 0], ka[:, 1], ka[:, 2], ka[:, 3])
+    _, da, wa, ra, aa = env.step_range(0, split, ka[:, 0], args_a)
+    kb = kb_t.cpu().numpy()
+    args_b = to_moves(kb[:, 0], kb[:, 1], kb[:, 2], kb[:, 3])
+    _, db, wb, rb, ab = env.step_range(split, n, kb[:, 0], args_b)
+    parts = tuple(torch.cat((p, q), 0) for p, q in zip(pa, pb))
+    return (parts, np.concatenate((ka[:, 0], kb[:, 0])), np.concatenate((args_a, args_b)),
+            np.concatenate((da, db)), np.concatenate((wa, wb)), np.concatenate((ra, rb)), np.concatenate((aa, ab)))
+
+
 # Zero-sync PPO gradient accumulation, GAE, and schedules live in `balatro_meta.ppo_step` (strictly typed).
 OUTLIER_KINDS = SCHEMA.OUTLIER_KINDS
 gae = ppo_mod.gae
@@ -2456,6 +2594,35 @@ def whole_batch_kl(torch, pp, batch, n: int, micro: int, device) -> float:
             lr = (lp.float() - flp[sub]).clamp(-20.0, 20.0)
             total += float(((torch.exp(lr) - 1) - lr).sum())
     return total / max(n, 1)
+
+
+def evaluation_reference(report, stake, seeds):
+    """Accept only an ordinary greedy control, in exactly the same evaluation seed order."""
+    from compare_runs import stages
+
+    if (report.get("eval_stake") != stake or report.get("deck") != "Red Deck"
+            or report.get("seed_base") != EVAL_BASE or len(stages(report)) != len(seeds)
+            or report.get("seed_sha256") != hashlib.sha256("\n".join(seeds).encode()).hexdigest()
+            or not report.get("greedy") or report.get("engine_rounds") or report.get("last_hand")
+            or report.get("round_search")):
+        raise ValueError("evaluation reference must match deck, stake, seeds and greedy evaluation mode")
+    return report
+
+
+def evaluation_regression(reference, ev, previous, drop_pp):
+    """Stop on two consecutive paired regressions. Training results never enter the test."""
+    from compare_runs import compare
+
+    result = compare(reference, ev)
+    delta = 100 * result["win_rate_diff"]
+    bad = delta <= -drop_pp and result["win_rate_diff_ci"][1] < 0 and result["p_value"] < 0.05
+    key = hashlib.sha256(reference["run_stages"].encode()).hexdigest()
+    prior = (previous or {}).get("evaluation_guard", {})
+    ev["evaluation_guard"] = {"reference": key, "drop_pp": drop_pp, "delta_pp": delta,
+                              "lost": result["only_a_won"], "gained": result["only_b_won"], "bad": bad}
+    return (bad and prior.get("bad", False) and prior.get("reference") == key
+            and prior.get("drop_pp") == drop_pp and previous["updates"] < ev["updates"]
+            and previous["eval_stake"] == ev["eval_stake"])
 
 
 def judge_progress(best: dict | None, win: float, ante: float, runs: int, judge_runs: int, drop: float) -> str:
@@ -2656,6 +2823,12 @@ def ppo(a) -> dict:
     no_move_card = bool(getattr(model, "no_move_card", False))
     stakes = parse_stakes(getattr(a, "stake", 1), getattr(a, "stakes", None))
     eval_stake = stakes[-1]
+    reference = None
+    if getattr(a, "eval_reference", None):
+        if a.eval_every <= 0 or not 0 < a.eval_drop_pp <= 100:
+            raise ValueError("an evaluation reference requires periodic evaluations and a positive drop in points")
+        reference = evaluation_reference(json.loads(Path(a.eval_reference).read_text()), eval_stake,
+                                         eval_seeds(e, EVAL_BASE, a.eval_runs))
     torch.manual_seed(a.seed * 1_000_003 + state["updates"])  # a resumed run samples the same from the same checkpoint
     proj_lr_mult = float(getattr(a, "proj_lr_mult", 1.0))
     if abs(proj_lr_mult - 1.0) > 1e-6:
@@ -2743,6 +2916,8 @@ def ppo(a) -> dict:
               "(hidden state fair-copied; excluded from fresh stats).", flush=True)
     # Training never plays a seed the evaluator or the exam plays (B, lab #38): the engine passes over them.
     held_out = eval_seeds(e, EVAL_BASE, max(a.eval_runs, EVAL_RUNS)) + eval_seeds(e, EXAM_BASE, EVAL_RUNS)
+    if a.reserve_base is not None:
+        held_out.extend(eval_seeds(e, a.reserve_base, a.reserve_runs))
     env.reject_seeds(held_out)
     held_set = set(held_out)
     critic_bf16 = bool(getattr(a, "critic_bf16", False)) and critic is not None and device.type == "cuda"
@@ -2774,14 +2949,19 @@ def ppo(a) -> dict:
     buf_gamma_np = np.ones((T, N), dtype=np.float32)
     buf_shop_np = np.zeros((T, N), dtype=np.bool_)
     buf_stage_np = np.full((T, N), -1, dtype=np.int8)
-    card_bit_shifts = torch.arange(MAX_HAND, dtype=torch.int64, device=device)[None, :]
+    overlap = bool(getattr(a, "overlap", False)) and N >= 2
+    if overlap and not hasattr(env._env, "step_range"):
+        overlap = False
+        print("Overlapped play is off: this engine was built before step_range (run make build).", flush=True)
+    if overlap:
+        print("Overlapped play: the GPU chooses half the games' moves while the CPU steps the other half.", flush=True)
     del lay
     moves = np.zeros(N, np.int64)
     blinds = np.zeros(N, np.int64)
     ep_start = np.zeros(N, np.int64)
     rec: dict[int, tuple[str, list]] = {}
     watch = Watch(Path(os.environ["BM_WATCH_DIR"]) if os.environ.get("BM_WATCH_DIR") else None,
-                  "network (PPO)", None, a.threads)
+                  "network (PPO)", None, a.threads, stakes)
     watch.history = state.get("history", [])
     stats = state["stats"]
     recent: list = state.get("recent", [])
@@ -2884,20 +3064,11 @@ def ppo(a) -> dict:
             x = torch.from_numpy(x_np).to(device)
             legal_np = guard.mask(env.legal_kinds())
             legal = torch.from_numpy(legal_np).to(device)
-            with torch.no_grad():
-                with autocast(torch, device):
-                    kind, slot, to, cards, logp, v = pp.act(x, legal, skip_value=(critic is not None))
-                if critic is not None:
-                    with ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
-                        _, _, c_cls = critic.encode(x)
-                        v = critic.value(c_cls).float()
-            # Single GPU->CPU sync for (kind, slot, to, card_bits) instead of 4 separate syncs!
-            card_bits = (cards.to(torch.int64) << card_bit_shifts).sum(1)
-            kstc = torch.stack((kind, slot, to, card_bits), 1).cpu().numpy()
-            kind_np, slot_np, to_np, bits_np = kstc[:, 0], kstc[:, 1], kstc[:, 2], kstc[:, 3]
-            args = to_moves(kind_np, slot_np, to_np, bits_np)
             was_snap = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
-            _, done, won, refused, ante = env.step(kind_np, args)
+            # --overlap: the GPU chooses the second half's moves while the CPU steps the first half (same moves,
+            # same games; only the order of the work changes).
+            (kind, slot, to, cards, logp, v), kind_np, args, done, won, refused, ante = act_and_step(
+                torch, pp, critic, env, x, legal, device, critic_bf16, split=(N // 2 if overlap else 0))
             cleared = env.cleared
             moves += 1
             blinds += cleared
@@ -3280,6 +3451,9 @@ def ppo(a) -> dict:
             ev_sh = ev_f.get("strategy_health") or {}
             ev_co = ev_f.get("cohorts") or {}
             ev = {"updates": state["updates"], "steps": state["steps"], "runs": ev_stats["runs"],
+                  "eval_stake": eval_stake, "seed_base": EVAL_BASE, "stage_encoding": "lost_blind_v2",
+                  "refused_moves": ev_book.total["refused"], "refusal_examples": ev_stats["refusal_examples"],
+                  "rules": RULES, "skips": a.skips, "full_actions": full_actions, "no_move_card": no_move_card,
                   "win_rate": ev_stats["wins"] / max(ev_stats["runs"], 1), "win_ci": [lo_e, hi_e],
                   "mean_ante": sum((i + 1) * k for i, k in enumerate(ev_stats["ante_hist"])) / max(ev_stats["runs"], 1),
                   "survival": survival(ev_stats["ante_hist"]), "run_stages": "".join(ev_stages),
@@ -3312,6 +3486,12 @@ def ppo(a) -> dict:
                 ev["cohorts"] = ev_co
             # The depth head's weight steps down as the win rate rises (B's rule; undone after a 2 SE fall).
             ev["beta_before"] = state["beta"]
+            if reference is not None:
+                if evaluation_regression(reference, ev, last_eval, a.eval_drop_pp):
+                    print(f"Stopping after two paired regressions on stake {eval_stake}.", flush=True)
+                    state["stopped_by_evaluation"] = state["updates"]
+                    stop["now"] = True
+                print(f"Paired evaluation vs reference: {ev['evaluation_guard']['delta_pp']:+.2f} pp.", flush=True)
             state["beta"], why = next_beta(state["beta"], last_eval, ev)
             ev["beta"] = state["beta"]
             if why:
@@ -3345,6 +3525,8 @@ def ppo(a) -> dict:
                   f"rerolls {ev['rerolls_per_run']:.2f}{rich_s}, alive after "
                   f"each ante {ev['survival']} ({ev['seconds']:.0f} s)", flush=True)
             state.setdefault("evals", []).append({k: v for k, v in ev.items() if k != "run_stages"})
+            if stop["now"]:
+                break  # preserve this checkpoint before any mixed-stake rollback
         # Keep the best network so far; if play collapses, go back to it and learn more slowly.
         # Skip judging for 2 updates after resuming while fresh VecEnvs complete their first full-length wins.
         judged = recent[-a.judge_runs:]
@@ -3412,6 +3594,7 @@ def ppo(a) -> dict:
                                           "recent_runs": len(last), "win_rate": win_recent, "win_ci": [lo, hi],
                                           "mean_ante": sum(an for _, an in last) / max(len(last), 1)})
     report = {"kind": "ppo", "updates": state["updates"], "steps": state["steps"], "runs": stats["runs"],
+              "stakes": stakes, "eval_stake": eval_stake, "stopped_by_evaluation": state.get("stopped_by_evaluation"),
               "seconds": round(seconds0 + time.time() - t_start, 1), "recent_runs": len(last),
               "recent_win_rate": sum(w for w, _ in last) / max(len(last), 1),
               "recent_mean_ante": sum(an for _, an in last) / max(len(last), 1), "history": watch.history,
@@ -3487,6 +3670,10 @@ def main() -> None:
     # 0.99 a move (lab #38, A's default pending B): about 100 moves, an ante, where 0.95 reached a single blind.
     p.add_argument("--lam", type=float, default=0.99)
     p.add_argument("--skips", action="store_true", help="offer blind skips (off from Stage 0, lab #38)")
+    # Off by default: on the PC (gold-test-v1, 11 Dec) it made playing slower, 230 s an update against 180 s, the
+    # two half-size GPU calls costing more than the overlap saved. Same games either way (scripts/check_overlap.py).
+    p.add_argument("--overlap", action=argparse.BooleanOptionalAction, default=False,
+                   help="overlap play: the GPU chooses half the games' moves while the CPU steps the other half")
     p.add_argument("--full-actions", action="store_true",
                    help="unlock BuyAndUse and RerollBoss in addition to Stage-0 actions")
     p.add_argument("--no-move-card", action="store_true",
@@ -3506,6 +3693,12 @@ def main() -> None:
     p.add_argument("--eval-every", type=int, default=100,
                    help="updates between evaluations on the evaluator's seeds (0: never)")
     p.add_argument("--eval-runs", type=int, default=EVAL_RUNS)
+    p.add_argument("--reserve-base", type=int, help="also exclude this evaluation seed base from PPO")
+    p.add_argument("--reserve-runs", type=int, default=50000, help="number of additional seeds to exclude")
+    p.add_argument("--eval-reference", help="greedy eval JSON for a paired early stop on the evaluation stake")
+    p.add_argument("--eval-drop-pp", type=float, default=1.0,
+                   help="stop after two consecutive paired losses at least this many percentage points "
+                        "below --eval-reference, each with its 95%% interval below zero and exact p < 0.05")
     p.add_argument("--eval-envs", type=int, default=2048)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--value-coef", type=float, default=0.5)
@@ -3581,13 +3774,18 @@ def main() -> None:
     v.add_argument("--exam", action="store_true", help="the exam's seeds (EXAM_BASE): a gate, reported once")
     v.add_argument("--engine-rounds", action="store_true",
                    help="the teacher plays the rounds, the network the rest (the exchange evaluation)")
+    v.add_argument("--last-hand-from", type=int, choices=range(1, 9),
+                   help="recheck final plays on fair copies from this ante (off by default)")
+    v.add_argument("--round-search-from", type=int, choices=range(1, 9),
+                   help="compare last-two-hand plays and discards by simulated clears from this ante")
     v.add_argument("--envs", type=int, default=1024)
     v.add_argument("--out")
     v.add_argument("--sample", action="store_true", help="sample moves instead of taking the likeliest")
     v.add_argument("--skips", action="store_true", help="allow blind skips during evaluation")
     v.add_argument("--full-actions", action="store_true", help="unlock BuyAndUse and RerollBoss during evaluation")
     v.add_argument("--no-move-card", action="store_true", help="mask MoveCard during evaluation")
-    v.add_argument("--stake", type=int, default=1, help="stake to evaluate on (1 White .. 8 Gold, default 1)")
+    v.add_argument("--stake", type=int, choices=range(1, 9), default=1,
+                   help="stake to evaluate on (1 White .. 8 Gold, default 1)")
     v.add_argument("--no-order", action="store_true",
                    help="skip B's hand-order gap (each hand's joker orders scored: the slowest readout)")
     v.add_argument("--block-runs", type=int, default=BLOCK_RUNS, help="runs per block in the live numbers")

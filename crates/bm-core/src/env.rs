@@ -250,6 +250,7 @@ pub fn run_auto_premoves(
                 && run.forced_card().is_none_or(|f| (mask >> f) & 1 == 1);
             // First-hand 1-card DNA play: auto-copy DNA with Blueprint/Brainstorm for 2 permanent clones!
             let copy_dna = valid
+                && crate::learner::rules_on()
                 && run.hands_played_round == 0
                 && mask.count_ones() == 1
                 && crate::learner::has_copy_joker(run)
@@ -257,6 +258,7 @@ pub fn run_auto_premoves(
                 && run.jokers.iter().any(|j| j.kind == J::DNA && !j.debuffed && !j.face_down);
             // Non-final hand Vagabond play when money <= $4 and >= 2 consumable slots open: 2 free Tarots!
             let copy_vagabond = valid
+                && crate::learner::rules_on()
                 && !copy_dna
                 && run.hands_left >= 2
                 && run.money <= 4
@@ -310,7 +312,7 @@ pub fn run_auto_premoves(
                 .consumables
                 .get(slot)
                 .is_some_and(|c| c.kind == crate::content::ConsumableKind::Death);
-            if !is_death {
+            if !is_death || !crate::learner::rules_on() {
                 return action;
             }
             if let Some(new_mask) = try_auto_orient_death(run, slot, mask, false, &mut exec) {
@@ -322,7 +324,7 @@ pub fn run_auto_premoves(
         Action::PackChoose { slot, hand: mask } if run.phase == Phase::Pack => {
             let pack_item = run.pack.as_ref().and_then(|p| p.cards.get(slot));
             if let Some(crate::packs::PackCard::Consumable(c)) = pack_item {
-                if c.kind == crate::content::ConsumableKind::Death {
+                if c.kind == crate::content::ConsumableKind::Death && crate::learner::rules_on() {
                     if let Some(new_mask) = try_auto_orient_death(run, slot, mask, true, &mut exec) {
                         return Action::PackChoose { slot, hand: new_mask };
                     }
@@ -341,7 +343,7 @@ pub fn run_auto_premoves(
         }
         Action::SelectBlind if run.phase == Phase::BlindSelect => {
             use crate::joker_data::JokerKind as J;
-            if crate::learner::has_copy_joker(run) {
+            if crate::learner::rules_on() && crate::learner::has_copy_joker(run) {
                 let target = [
                     (J::Burglar, true),
                     (J::Certificate, true),
@@ -382,7 +384,8 @@ pub fn run_auto_premoves(
             // After finishing all Shop decisions (so weak jokers could be sold first), auto-sell a ready
             // Invisible Joker (counter >= 2) if duplication is guaranteed: keeping it into the blind gives
             // 0 scoring and wastes a joker slot.
-            if (run.jokers.len() >= 2)
+            if crate::learner::rules_on()
+                && (run.jokers.len() >= 2)
                 && (run.jokers.len() as i32) <= run.joker_slots
                 && !run.jokers.iter().any(|j| j.face_down)
             {
@@ -392,7 +395,8 @@ pub fn run_auto_premoves(
                     let _ = exec(run, MoveKind::SellJoker, inv_idx as u64);
                 }
             }
-            if crate::learner::has_copy_joker(run)
+            if crate::learner::rules_on()
+                && crate::learner::has_copy_joker(run)
                 && !run.consumables.is_empty()
                 && run.jokers.iter().any(|j| j.kind == J::Perkeo && !j.debuffed && !j.face_down)
             {
@@ -402,7 +406,8 @@ pub fn run_auto_premoves(
         }
         Action::OpenBooster(_) if run.phase == Phase::Shop => {
             use crate::joker_data::JokerKind as J;
-            if crate::learner::has_copy_joker(run)
+            if crate::learner::rules_on()
+                && crate::learner::has_copy_joker(run)
                 && run.consumable_room_now()
                 && !run.jokers.iter().any(|j| j.face_down)
                 && run.jokers.iter().any(|j| j.kind == J::Hallucination && !j.debuffed && !j.face_down)
@@ -418,7 +423,10 @@ pub fn run_auto_premoves(
                 && mask.count_ones() <= 5 =>
         {
             use crate::joker_data::JokerKind as J;
-            if crate::learner::has_copy_joker(run) && !run.jokers.iter().any(|j| j.face_down) {
+            if crate::learner::rules_on()
+                && crate::learner::has_copy_joker(run)
+                && !run.jokers.iter().any(|j| j.face_down)
+            {
                 let has_active = |k: J| run.jokers.iter().any(|j| j.kind == k && !j.debuffed && !j.face_down);
                 let target = if run.discards_used_round == 0 && has_active(J::BurntJoker) {
                     Some(J::BurntJoker)
@@ -886,9 +894,9 @@ const AUTO_MAX: usize = 32;
 /// where the run stands, the high-water mark less the position, in antes (after Hieroglyph or Petroglyph the
 /// potential pays nothing until the run gets back: B). Columns 1 to 13: `learner::fast_capacity` (ln capacity, and
 /// against each of six asks, this ante's next blind and boss, the next ante's three, the boss two antes on, the log
-/// margin and the share of deals that clear it). Columns 14 and 15: this ante's boss with its effect (margin, share
-/// cleared), kept for that reading and 0 until it is built (S, lab #38, ruling 6). The rest are kept for later
-/// inputs and are 0; a token input added later widens its part at the end (`train_policy.load_widened`).
+/// margin and the share of deals that clear it). The boss margin and clear share are columns 4 and 5.
+/// Columns 14 through 23 hold five pairs of shop preview deltas. Column 24 marks a legal boss reroll
+/// and columns 25 through 31 encode the stake rules.
 pub const LEARNER_FEATURES: usize = 32;
 /// Where the play candidates' block starts (`learner::play_candidates`): after the learner's block.
 pub const CANDS_START: usize = OBS_LEN + LEARNER_FEATURES;
@@ -1034,44 +1042,7 @@ impl Env {
         }
         let mut made = 0;
         while made < AUTO_MAX && self.run.phase != Phase::GameOver && !self.run.won {
-            let m = if self.run.phase == Phase::RoundEval {
-                Some((MoveKind::CashOut, 0))
-            } else if let Some(m) = (self.run.phase != Phase::Round)
-                .then(|| crate::teacher::reorder(&self.run))
-                .flatten()
-                .filter(|m| m.0 == MoveKind::MoveJoker)
-            {
-                // Between hands only: the order set before a round holds through it. (In a round the exchange
-                // evaluation's teacher sets its own per-hand order; reordering back after every move made the two
-                // undo each other until the move limit: 88% of its runs.)
-                Some(m)
-            } else if let Some(idx) = crate::learner::smart_luchador_sale(&self.run) {
-                Some((MoveKind::SellJoker, idx as u64))
-            } else if let Some(idx) = crate::learner::smart_verdant_sale(&self.run) {
-                Some((MoveKind::SellJoker, idx as u64))
-            } else if let Some(idx) = crate::learner::smart_diet_cola_sale(&self.run) {
-                Some((MoveKind::SellJoker, idx as u64))
-            } else if let Some(idx) = crate::learner::dead_rental_perishable_sale(&self.run) {
-                Some((MoveKind::SellJoker, idx as u64))
-            } else {
-                let k = self.learner_kinds();
-                let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();
-                match open.as_slice() {
-                    [i] if matches!(
-                        MoveKind::from_index(*i as i64),
-                        Some(
-                            MoveKind::SelectBlind
-                                | MoveKind::LeaveShop
-                                | MoveKind::PackSkip
-                                | MoveKind::CashOut
-                        )
-                    ) =>
-                    {
-                        MoveKind::from_index(*i as i64).map(|m| (m, 0))
-                    }
-                    _ => None,
-                }
-            };
+            let m = next_auto_move_full(&self.run, self.skips, self.full_actions);
             let Some((kind, arg)) = m else { break };
             // The engine's own moves count in the run's tally like the learner's (blinds beaten are counted at the
             // cash-out: S, lab #38, the smoke run's report read 0 blinds beaten a run).
@@ -1196,10 +1167,7 @@ impl Env {
         } else {
             None
         };
-        let restore_jokers = self.auto
-            && matches!(action, Action::SelectBlind | Action::Discard(_) | Action::Play(_))
-            && (crate::learner::has_copy_joker(&self.run)
-                || crate::learner::has_ceremonial_dagger(&self.run));
+        let restore_jokers = self.auto && needs_restore(&self.run, action);
         let applied = apply(&mut self.run, k, arg).is_ok();
         let mut refused = !applied;
         if self.auto && !refused {
@@ -1224,25 +1192,16 @@ impl Env {
         self.tally.after(&self.run, pending, refused);
         if applied {
             self.log.push((k as i64, arg));
-            if restore_jokers
-                && self.run.phase == Phase::Round
-                && !self.run.won
-                && !self.run.jokers.iter().any(|j| j.face_down)
-            {
-                for _ in 0..AUTO_MAX {
-                    let Some(m) = crate::teacher::reorder(&self.run) else {
-                        break;
-                    };
-                    if m.0 != MoveKind::MoveJoker {
-                        break;
+            if restore_jokers {
+                restore_order(&mut self.run, |r, k, arg| {
+                    let pending = Tally::before(r, k, arg);
+                    if apply(r, k, arg).is_err() {
+                        return false;
                     }
-                    let p = Tally::before(&self.run, m.0, m.1);
-                    if apply(&mut self.run, m.0, m.1).is_err() {
-                        break;
-                    }
-                    self.tally.after(&self.run, p, false);
-                    self.log.push((m.0 as i64, m.1));
-                }
+                    self.tally.after(r, pending, false);
+                    self.log.push((k as i64, arg));
+                    true
+                });
             }
         }
         let won = self.run.won;
@@ -1315,7 +1274,8 @@ pub fn learner_kinds_full(
         // Skipping a Celestial Pack without Red Card is 100% strictly dominated (a free Planet level has zero downside).
         // Skipping a Buffoon Pack without Red Card or Joker Stencil when an open slot (or Negative joker) can take a
         // non-Eternal, non-Rental joker is also strictly dominated (even selling it in Shop yields +$2-$5 free cash).
-        if run.phase == Phase::Pack
+        if crate::learner::rules_on()
+            && run.phase == Phase::Pack
             && k[MoveKind::PackChoose as usize]
             && !run.has_joker(crate::joker_data::JokerKind::RedCard)
         {
@@ -1344,7 +1304,8 @@ pub fn learner_kinds_full(
         // In Shop without Campfire, selling a consumable while a consumable slot is already open and no shop
         // purchase (row item, booster, voucher, or reroll) lies within selling reach is strictly wasteful: keep
         // the Tarot/Planet/Spectral for the next round (or buy/use) instead of dumping it for $1.
-        if run.phase == Phase::Shop
+        if crate::learner::rules_on()
+            && run.phase == Phase::Shop
             && k[MoveKind::SellConsumable as usize]
             && run.consumables.len() < run.consumable_slots.max(0) as usize
             && !run
@@ -1380,6 +1341,27 @@ pub fn next_auto_move(run: &Run, skips: bool) -> Option<(MoveKind, u64)> {
     next_auto_move_full(run, skips, false)
 }
 
+/// Check before applying a move that might consume a joker or change the phase.
+pub fn needs_restore(run: &Run, action: Action) -> bool {
+    matches!(action, Action::SelectBlind | Action::Discard(_) | Action::Play(_))
+        && (crate::learner::has_copy_joker(run) || crate::learner::has_ceremonial_dagger(run))
+}
+
+/// Play and search restore scoring order with the same sequence of legal moves.
+pub fn restore_order(run: &mut Run, mut exec: impl FnMut(&mut Run, MoveKind, u64) -> bool) {
+    if run.phase != Phase::Round || run.won || run.jokers.iter().any(|j| j.face_down) {
+        return;
+    }
+    for _ in 0..AUTO_MAX {
+        let Some((MoveKind::MoveJoker, arg)) = crate::teacher::reorder(run) else {
+            break;
+        };
+        if !exec(run, MoveKind::MoveJoker, arg) {
+            break;
+        }
+    }
+}
+
 /// Like `next_auto_move`, respecting `full_actions` (`BuyAndUse` / `RerollBoss`).
 pub fn next_auto_move_full(run: &Run, skips: bool, full_actions: bool) -> Option<(MoveKind, u64)> {
     if run.phase == Phase::GameOver || run.won {
@@ -1395,8 +1377,15 @@ pub fn next_auto_move_full(run: &Run, skips: bool, full_actions: bool) -> Option
     {
         return Some(m);
     }
-    if let Some(idx) = crate::learner::smart_diet_cola_sale(run) {
-        return Some((MoveKind::SellJoker, idx as u64));
+    if crate::learner::rules_on() {
+        use crate::learner as rules;
+        let sale = rules::smart_luchador_sale(run)
+            .or_else(|| rules::smart_verdant_sale(run))
+            .or_else(|| rules::smart_diet_cola_sale(run))
+            .or_else(|| rules::dead_rental_perishable_sale(run));
+        if let Some(idx) = sale {
+            return Some((MoveKind::SellJoker, idx as u64));
+        }
     }
     let k = learner_kinds_full(run, true, skips, full_actions);
     let open: Vec<usize> = (0..N_MOVE_KINDS).filter(|&i| k[i]).collect();
@@ -1898,6 +1887,11 @@ mod learner_tests {
         obs.clear();
         gold.observe(&mut obs);
         assert_eq!(obs[OBS_LEN + LEARNER_CAN_REROLL_BOSS], 1.0);
+        let salt = crate::learner::screen_salt(&obs[..OBS_LEN]);
+        let cap = crate::learner::fast_capacity(&gold.run, salt, crate::learner::DEALS).unwrap();
+        // The Python reroll guard reads policy_schema.LEARNER_BOSS_CLEAR.
+        assert_eq!(obs[OBS_LEN + 5], cap.clear[1] as f32);
+        assert_eq!(obs[OBS_LEN + 4], (cap.margin[1] / 4.0).clamp(-1.0, 1.0) as f32);
         assert_eq!(
             &obs[OBS_LEN + LEARNER_STAKE_START..OBS_LEN + LEARNER_STAKE_START + 7],
             &[1.0; 7]

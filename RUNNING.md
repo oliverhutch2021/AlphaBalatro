@@ -2083,6 +2083,176 @@ The spend test runs on smoke-4's u400, its best evaluation (B). Two readouts tha
 
 Smoke-5 picks both up by a stop and resume: Ctrl-C, `make sync`, `make smoke-learner-5`.
 
+## Step 80. Gold control and last-hand search (11 December)
+
+The Red Deck control uses v23 update 60, Gold Stake, greedy moves and the same 10,000 evaluator
+seeds in both arms. The evaluator now records the stake it actually passed to the engine, the model,
+engine and ordered seed hashes, and the action settings. The old standalone reports always said
+White. Their win counts are still usable when the original settings are known. Do not compare their
+depth figures directly with `lost_blind_v2`, which records the actual loss slot even after skips.
+
+The boss reroll guard and the example collector read the boss clear fraction from learner column 5.
+Column 4 is its score margin. Ordinary play and fair rollouts now share the automatic sale choices
+and the restoration of scoring order after a copy joker or Ceremonial Dagger was repositioned.
+
+To repeat with the rebuilt Python extension and the local checkpoint, run from the repo in WSL.
+
+```bash
+mkdir -p .sync/gold-check
+gold_eval() {
+    env -u BM_WATCH_DIR BM_RULES=1 python scripts/train_policy.py eval \
+        --model models/policy/gold-w256-v23/eval-000060.pt \
+        --evaluator --runs 10000 --stake 8 --threads 14 --envs 512 \
+        --skips --full-actions --no-move-card --no-order "$@"
+}
+gold_eval --out .sync/gold-check/control.json
+gold_eval --last-hand-from 8 --out .sync/gold-check/final8.json
+gold_eval --last-hand-from 1 --out .sync/gold-check/final1.json
+python scripts/compare_runs.py .sync/gold-check/control.json .sync/gold-check/final8.json
+python scripts/compare_runs.py .sync/gold-check/control.json .sync/gold-check/final1.json
+```
+
+The optional search runs only when the policy commits to a play on its last hand. For hands of up to
+ten cards it checks the chosen play on four fair deals. If any fail, it tests every other legal card
+subset of up to five on those same deals, with the usual automatic ordering. Only a better-scoring
+challenger advances, measured by clears. It must beat the original on 32 fresh deals with a one-sided
+paired sign test at 5%. Ties keep the original. This test does not search discards or consumable use.
+The final comparison is over whole runs. The search is off by default.
+
+The installed and rebuilt engines agreed on every ending stage and all telemetry for the control.
+The 10,000 Red Deck Gold games used seed base 9001. The reference won 1,844 games. The two
+comparisons below each use that same reference. Their gains overlap.
+
+| Search starts | Changed games | Wins | Gained | Lost | Paired change in percentage points (approximate 95% interval) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ante 8 | 17 | 1,852 | 8 | 0 | +0.08 (+0.02 to +0.14) |
+| Ante 1 | 186 | 1,861 | 17 | 0 | +0.17 (+0.09 to +0.25) |
+
+All four completed evaluations had zero refused moves. The all-ante trial searched 8,356
+decisions and overrode 189. No ending changed in a game without an override. These results use
+the regular evaluation set. They need independent confirmation. The next tactical question is how
+much can be gained while discards or a second hand are still available. See
+`results/bench/gold-v23-last-hand-ante8.json` and `results/bench/gold-v23-last-hand-ante1.json`.
+One partial all-ante evaluation was discarded after a Windows reader blocked a viewer update.
+The final trial ran from scratch. Live progress now tolerates a blocked update. Saving a checkpoint
+or final result still reports persistent errors.
+
+For future PPO runs, `--eval-reference .sync/gold-check/control.json --eval-drop-pp 1` adds a
+checkpoint stop after two consecutive evaluations at least one percentage point below the reference
+on the evaluation stake. Each must have its paired 95% interval below zero and exact two-sided
+p < 0.05. This is a compute safeguard on reused seeds. Confirm improvements on untouched seeds.
+The older `--rollback-drop` measures a fall in mean final ante on recent training games.
+
+## Step 81. Gold-only training from v23 (12 December)
+
+Starting at gold-w256-v23 update 60, train on Red Deck Gold with no discount per blind
+and zero weight on depth in the policy objective. Keep the auxiliary critic and increase
+sampling from saved positions in antes 5–8. Several settings changed together, so this
+tests the combination. The four-hour timer allowed the current update to finish.
+After 42 updates and 110,773 runs, the learning rate was 0.00000682 and snapshot
+probability was 0.1962, partway through the 80-update schedule. No rollbacks occurred.
+
+Each checkpoint played the same 10,000 development seeds as Step 80 without tactical
+search. The reference won 1,844. Intervals are approximate paired 95% intervals.
+
+| Update | Wins | Gained | Lost | Change in percentage points |
+| --- | ---: | ---: | ---: | ---: |
+| 15 | 1,836 | 604 | 612 | −0.08 (−0.76 to +0.60) |
+| 30 | 1,849 | 646 | 641 | +0.05 (−0.65 to +0.75) |
+| 42 | 1,870 | 685 | 659 | +0.26 (−0.46 to +0.98) |
+
+At update 42, both policies reached ante 5 on 5,309 seeds. The candidate gained
+478 wins and lost 480 there. On seeds where only one reached ante 5, it gained
+207 and lost 179. This split describes different paths through the game. It cannot
+isolate late play because the policies entered ante 5 with different builds.
+The final evaluation recorded three refused moves in the block ending at 7,000
+completions and zero cut runs. The log lacks individual action details.
+Keep v23 as the reference. The paired win test gave p = 0.495.
+
+Separately, v23 with `--round-search-from 8` and its CPU control each won 52 of
+256 games. Search tried 55 decisions on 4,884 fair copies with zero invalid copies.
+Two overrides each cleared one more blind. Neither changed a loss into a win.
+This checks the mechanics only. See `results/bench/gold-focus-v1-summary.json`
+for settings, checkpoint comparisons and pilot counters.
+
+## Step 82. Five days of paired Gold trials (12–17 December)
+
+Primary question: does extra practice from fair copies of ante 5–8 starts improve
+the chance of winning from the beginning? Start every training arm from v23 update 60.
+Use Step 81's win objective and learning rates, now scheduled over 240 updates.
+For each training seed, compare snapshot restarts (30% falling to 10%) with
+fresh starts only. Match the number of moves, not the number of completed games.
+Both arms use Red Deck Gold, the existing rules and no tactical search.
+Try the late practice arm first for training seed 271, fresh first for 619.
+If time permits, add paired repetitions at 883 and 1171. A partial pair is exploratory.
+
+Every 30 updates, play the 10,000 development seeds and apply Step 80's safety stop.
+Limit each arm to 26 hours. Only the fixed update 240 checkpoint qualifies for
+the main comparison. An arm stopped early remains in the study record.
+The new 50,000-game set (base 912121) was checked for duplicates and overlap with
+the evaluator and exam. All new training arms exclude it using
+`--reserve-base 912121 --reserve-runs 50000`. The exam stays unused.
+Compare each completed arm with v23 and within its pair, using the same 50,000
+seeds. Report every pair. The repeated use of these seeds means that averaging
+over training seeds does not multiply the number of independent test games.
+Separately check Step 80's all-ante last-hand search on v23 and Step 81's update 42.
+No automatic promotion. Evaluation reports now keep up to 32 refused actions
+with zero-based game index, move number, ante, action kind and encoded argument.
+
+Local queue, settings, status, logs and comparisons live in `.sync/holiday12/`.
+Models live under `models/policy/gold-h12-*`. The outer timer is 120 hours
+from the start of the control. Stop at a checkpoint if requested or if free
+space falls below 20 GiB. Allow up to 15 minutes for graceful shutdown.
+
+Control completed in 1,337 seconds with 9,035 wins (18.07%). This is the baseline
+for the 50,000 games. The 18.44% from Step 80 is for the development seeds.
+One refusal at index 26814, move 306, ante 8. In a CPU replay, Death copied
+a Cerulean Bell mark, leaving positions 6 and 7 marked (zero-based).
+The Devil on position 6 succeeded. The same action on 7 (kind 17, argument
+32768) reproduced the refusal. Both replays won. The simulator uses the first
+marked card, while the policy sees both. Check this against the real game
+before changing the simulator (see `rules/consumables.md` section 3.14).
+This diagnosis applies to the one control example. Step 81's three refusals
+were recorded without action details.
+
+## Step 83. Director's Cut on the development set (12 December)
+
+Run a separate, low-priority CPU screen alongside Step 82. Use the v23 checkpoint
+and the ordinary 10,000 Gold development seeds. When leaving a shop, buy Director's
+Cut if the legal purchase leaves at least $25. On ante 8 require a targeted boss.
+When about to select the boss, spend $10 to reroll The Wall, Violet Vessel,
+The Eye, The Mouth or The Needle if allowed and the visible boss clear estimate
+is below 0.85. Intervene at most once per ante for rerolls. This tests the
+combined purchase and reroll policy. Actions come from the visible screen and
+legal action mask. The first 64 games were a smoke test within this set.
+
+Play the CPU control while recording where the intervention would first apply.
+Until that decision, both policies are identical. Only replay the affected games,
+requiring their first intervention to match. Keep the full denominator, including
+unchanged games. Report paired gains and losses. Counts of vouchers followed by
+rerolls are descriptive because the purchase itself can affect survival.
+
+Run from the project root with the project environment active:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 BM_RULES=1 CUDA_VISIBLE_DEVICES="" \
+nice -n 15 python -u scripts/gold_directors_cut.py \
+  --model models/policy/gold-w256-v23/eval-000060.pt --runs 10000 --block 500 \
+  --out .sync/holiday12/dc-study.json
+```
+
+## Step 84. Breaking 20%+ Gold Stake zero-search, PolicyV2 w384, and Fair-Play Neural Search (17–18 December)
+
+`gold-h12-late-271` (Step 82's late-practice arm: `gamma_blind=1`, `beta=0`, Ante 5–8 fair-copy snapshots `0.30 -> 0.10`, `envs=256 x steps=2048`, `BM_RULES=1`) completed all 240 updates (`641,806` runs, `125.8M` moves, `0` brakes, `0` rollbacks):
+- 10,000 Gold `EVAL_BASE` (base `9001`): monotonic climb `u30: 18.09%` -> `u60: 18.94%` -> `u120: 19.35%` -> `u180: 19.54%` -> `u210: 19.88%` -> `u240: 19.84%` (`+1.40 pp` paired over `v23 u60`).
+- **50,000 untouched Gold `reserve` seeds (base `912121`, zero search):** **`10,099 / 50,000 = 20.20%`** (`95% CI 19.85%–20.55%`, mean ante `5.48`) vs `v23 u60`'s `9,035 / 50,000 = 18.07%` (**`+2.13 pp` paired**, `4,379` gained / `3,315` lost, `p = 6.64 x 10^-34`).
+- Continuation `gold-h12-late-271-p2` reached **`20.33%`** (`95% CI 19.55%–21.13%`, `+1.89 pp` paired, mean ante `5.49`, vouchers `1.73`, packs `18.86`, hand lvl `5.7`, enhanced `6.2`, seals `2.2`) on 10,000 Gold `EVAL_BASE` at `u60` before plateauing.
+- **PolicyV2 w384 (`13.4M` weights):** online DAgger-KL distillation from the `h12` ensemble (`p2 u60`, `h12 u240`, `h12 u210`) reached `19.40%` (`ante 5.455`) on 2,000 unseen Gold `EXAM_BASE` seeds before PPO; PPO `gold-v2-w384-h12` reached `19.66%` (`ante 5.42`) at `u30` on 10,000 `EVAL_BASE` (`-0.67 pp` vs `p2 u60`), stopped at `u30` to test inference-time search.
+- **Fair-Play Neural Search (`scripts/az_search.py`):** GPU-batched CRN fair-copy lookahead (`VecEnv.fork_fair` + `RolloutPool` + `beta=0` Disjoint Critic) on 500 paired unseen Gold `EXAM_BASE` seeds (`p2 u60` greedy baseline `20.40%`, ante `5.50`):
+  - `phases=both`, 1-blind + critic (`M=8`, `min_margin=0.02`): `21.20%` (`+0.80 pp`, `+33 / -29`, `p=0.70`), **mean ante `5.80` (`+0.30`)**.
+  - `phases=round`, 1-blind + critic (`M=12`, `min_margin=0.025`): `21.20%` (`+0.80 pp`, `+22 / -18`, `p=0.64`), mean ante `5.63` (`+0.13`).
+  - `phases=both`, CRN paired t-gated (`M=12`, `min_t=2.2`): `20.80%` (`+0.40 pp`, `+25 / -23`, `p=0.89`), mean ante `5.57` (`+0.07`).
+
 ## Later steps
 
 New steps are added here when ready. Next: a screen that can be extended (`baseline --skip`, so seeds 2,001

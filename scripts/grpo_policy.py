@@ -369,6 +369,68 @@ def main() -> None:
                 out.append(sd)
         return out
 
+    evals_jsonl = folder / "evals.jsonl"
+
+    def evaluate_and_record(eval_model, u: int, steps: int) -> None:
+        """The 10,000 unseen Gold seeds, greedy; recorded in the state, in <dir>/evals.jsonl (what the viewer reads)
+        and printed. Telemetry is written after the record and can never stop the run."""
+        eval_model.eval()
+        t_ev = time.time()
+        ev_seeds = tp.eval_seeds(e, tp.EVAL_BASE, a.eval_runs)
+        st_ev, stages_ev, book_ev = tp.play_seeds(
+            torch, tp.Parts(torch, eval_model, value_detached=True), device, e, ev_seeds, n_envs=a.eval_envs,
+            threads=a.threads, skips=True, shop_cap=tp.SHOP_CAP, greedy=True, measure_order=False,
+            stake=a.stake, full_actions=True, no_move_card=True,
+        )
+        wins_ev, runs_ev = st_ev["wins"], st_ev["runs"]
+        lo, hi = tp.wilson(wins_ev, runs_ev)
+        ante_ev = sum((i + 1) * k for i, k in enumerate(st_ev["ante_hist"])) / max(runs_ev, 1)
+        ev_rec = {
+            "update": u,
+            "updates": u,
+            "steps": steps,
+            "runs": runs_ev,
+            "wins": wins_ev,
+            "win_rate": round(wins_ev / max(runs_ev, 1), 5),
+            "win_ci": [round(lo, 5), round(hi, 5)],
+            "mean_ante": round(ante_ev, 4),
+            "eval_stake": a.stake,
+            "survival": tp.survival(st_ev["ante_hist"]),
+        }
+        state.setdefault("evals", []).append(dict(ev_rec))
+        state["evals"].sort(key=lambda r: r.get("update", 0))
+        append_jsonl(evals_jsonl, {**ev_rec, "run_stages": "".join(stages_ev)})  # stage letters, for pairing
+        print(
+            f"eval at update {u} ({steps:,} moves): won {100*wins_ev/max(runs_ev, 1):.2f}% "
+            f"({100*lo:.2f}% to {100*hi:.2f}%) of {runs_ev:,}, mean final ante {ante_ev:.2f}, "
+            f"alive {ev_rec['survival']} ({time.time()-t_ev:.0f} s)",
+            flush=True,
+        )
+        try:
+            tel = book_ev.telemetry
+            if tel.jokers or tel.stacks:
+                (folder / f"telemetry-u{u:06d}.json").write_text(json.dumps(tel.summarize(min_offered=10), indent=2))
+        except Exception as exc:  # noqa: BLE001 - telemetry is a readout, never a reason to stop
+            print(f"telemetry for update {u} not written: {type(exc).__name__}: {exc}", flush=True)
+
+    # Evaluations lost to a crash: every eval-<u>.pt in the folder up to the resumed update without a record is
+    # evaluated now, from that checkpoint (before 10 Dec the run crashed after each evaluation, before saving it).
+    if a.eval_every > 0:
+        done_u = {int(r.get("update", r.get("updates", -1))) for r in state.get("evals", [])}
+        for ckp in sorted(folder.glob("eval-*.pt")):
+            try:
+                cu = int(ckp.stem.split("-")[1])
+            except (IndexError, ValueError):
+                continue
+            if cu in done_u or cu > state["updates"]:
+                continue
+            ck_model, ck_ck = tp.load_model(torch, ckp, device)
+            ck_steps = int(((ck_ck.get("state") or {}).get("steps")) or 0)
+            print(f"evaluating update {cu} again from {ckp.name} (its evaluation was not saved)", flush=True)
+            evaluate_and_record(ck_model, cu, ck_steps)
+            del ck_model
+            tp.save(torch, latest, model, {"opt": opt.state_dict(), "state": state, "kind": "grpo"})
+
     t_start = time.time()
     seconds0 = float(state.get("seconds", 0.0))
 
@@ -550,39 +612,9 @@ def main() -> None:
         if a.eval_every > 0 and u % a.eval_every == 0:
             eval_path = folder / f"eval-{u:06d}.pt"
             tp.save(torch, eval_path, model, {"state": state, "kind": "grpo"})
-            model.eval()
-            t_ev = time.time()
-            ev_seeds = tp.eval_seeds(e, tp.EVAL_BASE, a.eval_runs)
-            st_ev, _, book_ev = tp.play_seeds(
-                torch, pp, device, e, ev_seeds, n_envs=a.eval_envs, threads=a.threads,
-                skips=True, shop_cap=tp.SHOP_CAP, greedy=True, measure_order=False,
-                stake=a.stake, full_actions=True, no_move_card=True,
-            )
-            wins_ev, runs_ev = st_ev["wins"], st_ev["runs"]
-            lo, hi = tp.wilson(wins_ev, runs_ev)
-            ante_ev = sum((i + 1) * k for i, k in enumerate(st_ev["ante_hist"])) / max(runs_ev, 1)
-            ev_rec = {
-                "update": u,
-                "steps": state["steps"],
-                "runs": runs_ev,
-                "wins": wins_ev,
-                "win_rate": round(wins_ev / max(runs_ev, 1), 5),
-                "win_ci": [round(lo, 5), round(hi, 5)],
-                "mean_ante": round(ante_ev, 4),
-                "eval_stake": a.stake,
-                "survival": tp.survival(st_ev["ante_hist"]),
-            }
-            state.setdefault("evals", []).append(ev_rec)
-            # Save telemetry in exact viewer format
-            tel_path = folder / f"telemetry-u{u:06d}.json"
-            tel_path.write_text(json.dumps(book_ev.telemetry.report(), indent=2))
+            evaluate_and_record(model, u, state["steps"])
+            model.train()
             tp.save(torch, latest, model, {"opt": opt.state_dict(), "state": state, "kind": "grpo"})
-            print(
-                f"eval at update {u} ({state['steps']:,} moves): won {100*wins_ev/runs_ev:.2f}% "
-                f"({100*lo:.2f}% to {100*hi:.2f}%) of {runs_ev:,}, mean final ante {ante_ev:.2f}, "
-                f"alive {ev_rec['survival']} ({time.time()-t_ev:.0f} s)",
-                flush=True,
-            )
 
     if a.report:
         rp = Path(a.report)

@@ -110,6 +110,27 @@ class VecEnv:
             self._ante.copy(),
         )
 
+    def step_range(self, lo: int, hi: int, kinds: np.ndarray, args: np.ndarray):
+        """Step envs `lo..hi` only, exactly as `step` steps them; `kinds`/`args` hold `hi - lo` moves. Stepping
+        `0..h` then `h..n` equals one `step` (the trainer steps one half while the GPU chooses the other half's
+        moves). Returns (reward, done, won, refused, ante) for `lo..hi`; `cleared`, `position` and `progress` are
+        updated for those envs."""
+        kinds = np.ascontiguousarray(kinds, dtype=np.int64)
+        args = np.ascontiguousarray(args, dtype=np.uint64)
+        self._env.step_range(int(lo), int(hi), kinds, args, self._reward[lo:hi], self._done[lo:hi],
+                             self._won[lo:hi], self._refused[lo:hi], self._ante[lo:hi], self._cleared[lo:hi],
+                             self._position[lo:hi], self._progress[lo:hi])
+        self.cleared = self._cleared.astype(bool)
+        self.position = self._position.copy()
+        self.progress = self._progress.copy()
+        return (
+            self._reward[lo:hi].copy(),
+            self._done[lo:hi].astype(bool),
+            self._won[lo:hi].astype(bool),
+            self._refused[lo:hi].astype(bool),
+            self._ante[lo:hi].copy(),
+        )
+
     def round_moves(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The teacher's move for each run now in a round: (kinds, args, in_round)."""
         kinds = np.zeros(self.n, np.int64)

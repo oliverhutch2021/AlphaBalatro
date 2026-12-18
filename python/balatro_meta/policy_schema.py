@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 # ---------------------------------------------------------------------------- Global feature offsets (observe.rs)
 GLOBAL_MONEY_DIV25: int = 9
+GLOBAL_HANDS_LEFT_DIV4: int = 10
 GLOBAL_JOKER_SLOTS_DIV5: int = 13
 GLOBAL_CONS_SLOTS_DIV2: int = 14
 GLOBAL_HAND_LEN_DIV8: int = 16
@@ -18,6 +19,10 @@ GLOBAL_BOSS_EYE: int = 26
 GLOBAL_BOSS_MOUTH: int = 35
 GLOBAL_BOSS_PSYCHIC: int = 40
 GLOBAL_BOSS_DISABLED: int = 53
+
+# env::observe_run reserves column 0, then learner::write_capacity writes
+# ln power, next margin, next clear, boss margin, boss clear.
+LEARNER_BOSS_CLEAR: int = 5
 
 # ---------------------------------------------------------------------------- Per-token feature offsets
 JOKER_PRESENT: int = 0

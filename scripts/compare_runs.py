@@ -62,21 +62,23 @@ def compare(a: dict, b: dict) -> dict:
     base_a, base_b = a.get("seed_base", 1), b.get("seed_base", 1)
     if base_a != base_b:
         raise ValueError(f"the reports differ in seed_base: {base_a!r} and {base_b!r}, so their runs don't pair")
-    for key in ("deck", "stake"):
+    for key in ("deck", "stake", "eval_stake"):
         if key in a and key in b and a[key] != b[key]:
             raise ValueError(f"the reports differ in {key}: {a[key]!r} and {b[key]!r}, so their runs don't pair")
+    if len(sa) == len(sb) and a.get("seed_sha256") and b.get("seed_sha256") and a["seed_sha256"] != b["seed_sha256"]:
+        raise ValueError("the reports use different ordered seeds")
     n = min(len(sa), len(sb))
     sa, sb = sa[:n], sb[:n]
     wa = [c == WIN for c in sa]
     wb = [c == WIN for c in sb]
-    only_a = sum(x and not y for x, y in zip(wa, wb))
-    only_b = sum(y and not x for x, y in zip(wa, wb))
+    only_a = sum(x and not y for x, y in zip(wa, wb, strict=True))
+    only_b = sum(y and not x for x, y in zip(wa, wb, strict=True))
     diff = (only_b - only_a) / n
     # Each seed's difference is -1, 0 or 1: its variance is the share of seeds that differ, less diff squared.
     se = math.sqrt(max((only_a + only_b) / n - diff * diff, 0.0) / n)
     ba = [LETTERS.index(c) for c in sa]
     bb = [LETTERS.index(c) for c in sb]
-    d = [y - x for x, y in zip(ba, bb)]
+    d = [y - x for x, y in zip(ba, bb, strict=True)]
     md = sum(d) / n
     sd = math.sqrt(sum((x - md) ** 2 for x in d) / (n - 1)) if n > 1 else 0.0
     return {
