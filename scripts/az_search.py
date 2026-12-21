@@ -300,6 +300,7 @@ def propose_batch_candidates(
     round_samples: int,
     shop_depth: int = 1,
     parts_out: dict[tuple[int, int, int], int] | None = None,
+    shop_unlock: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, list[tuple[int, bool, list[tuple[int, int, float]]]]]:
     """Single-encode greedy action + uncertainty-gated top-K candidates for `active_idx`.
     Works identically for both `PolicyV2` (`is_flat=True`) and `PolicyV1` (`is_flat=False`).
@@ -405,6 +406,14 @@ def propose_batch_candidates(
             rk_kinds: list[int] = []
             rk_probs: list[float] = []
             rk_rounds: list[bool] = []
+            rk_unlocked: list[bool] = []
+            x_np_unlock = None
+            leg_ref_np_unlock = None
+            gs_unlock = 0
+            if shop_unlock:
+                x_np_unlock = x_t.cpu().numpy()
+                leg_ref_np_unlock = leg_ref.cpu().numpy()
+                gs_unlock = int(tp.layout()["global"][0])
 
             for b in active_idx:
                 bi = int(b)
@@ -433,7 +442,7 @@ def propose_batch_candidates(
                             alt_is_round.append(is_round)
                 # Runner-up kinds
                 order_k = np.argsort(-k_probs_np[bi])
-                added_sell = dk == tp.SELL_JOKER
+                added_kinds_bi: set[int] = {dk}
                 for kk in order_k:
                     kk_i = int(kk)
                     if kk_i == dk:
@@ -445,24 +454,59 @@ def propose_batch_candidates(
                     rk_kinds.append(kk_i)
                     rk_probs.append(pr_k)
                     rk_rounds.append(is_round)
-                    if kk_i == tp.SELL_JOKER:
-                        added_sell = True
+                    rk_unlocked.append(False)
+                    added_kinds_bi.add(kk_i)
                 # In 2-ply+ shop search, unlock SELL_JOKER (0.015) and USE_CONSUMABLE (0.02) so combos are searched
                 if shop_depth >= 2 and ph == PHASE_SHOP:
-                    if not added_sell:
+                    if tp.SELL_JOKER not in added_kinds_bi:
                         pr_sell = float(k_probs_np[bi, tp.SELL_JOKER])
                         if pr_sell >= 0.015:
                             rk_envs.append(bi)
                             rk_kinds.append(tp.SELL_JOKER)
                             rk_probs.append(max(pr_sell, min_prob))
                             rk_rounds.append(False)
-                    if dk != tp.USE_CONSUMABLE and tp.USE_CONSUMABLE not in [rk_kinds[idx_r] for idx_r in range(len(rk_envs) - 1, -1, -1) if rk_envs[idx_r] == bi]:
+                            rk_unlocked.append(False)
+                            added_kinds_bi.add(tp.SELL_JOKER)
+                    if tp.USE_CONSUMABLE not in added_kinds_bi:
                         pr_use = float(k_probs_np[bi, tp.USE_CONSUMABLE])
                         if pr_use >= 0.02:
                             rk_envs.append(bi)
                             rk_kinds.append(tp.USE_CONSUMABLE)
                             rk_probs.append(max(pr_use, min_prob))
                             rk_rounds.append(False)
+                            rk_unlocked.append(False)
+                            added_kinds_bi.add(tp.USE_CONSUMABLE)
+                    # Autopsy-driven fix: in Ante 8 (where leftover money after Finisher Boss is worth $0),
+                    # unlock legal REROLL / PACK / BUY when leaving shop with >=$5 so exact rollouts test spending!
+                    if shop_unlock and dk == tp.LEAVE_SHOP and x_np_unlock is not None:
+                        money_b = float(x_np_unlock[bi, gs_unlock + 9]) * 25.0
+                        ante_b = float(x_np_unlock[bi, gs_unlock + 6]) * 8.0
+                        if ante_b >= 7.5 and money_b >= 5.0:
+                            if tp.REROLL not in added_kinds_bi and bool(leg_ref_np_unlock[bi, tp.REROLL]):
+                                pr_rr = float(k_probs_np[bi, tp.REROLL])
+                                rk_envs.append(bi)
+                                rk_kinds.append(tp.REROLL)
+                                rk_probs.append(max(pr_rr, min_prob + 1e-4))
+                                rk_rounds.append(False)
+                                rk_unlocked.append(True)
+                                added_kinds_bi.add(tp.REROLL)
+                            if tp.OPEN_BOOSTER not in added_kinds_bi and bool(leg_ref_np_unlock[bi, tp.OPEN_BOOSTER]):
+                                pr_pk = float(k_probs_np[bi, tp.OPEN_BOOSTER])
+                                rk_envs.append(bi)
+                                rk_kinds.append(tp.OPEN_BOOSTER)
+                                rk_probs.append(max(pr_pk, min_prob))
+                                rk_rounds.append(False)
+                                rk_unlocked.append(True)
+                                added_kinds_bi.add(tp.OPEN_BOOSTER)
+                            for k_buy in (tp.BUY, tp.BUY_AND_USE):
+                                if k_buy not in added_kinds_bi and bool(leg_ref_np_unlock[bi, k_buy]):
+                                    pr_b = float(k_probs_np[bi, k_buy])
+                                    rk_envs.append(bi)
+                                    rk_kinds.append(k_buy)
+                                    rk_probs.append(max(pr_b, min_prob))
+                                    rk_rounds.append(False)
+                                    rk_unlocked.append(True)
+                                    added_kinds_bi.add(k_buy)
 
             if rk_envs:
                 idx_t = torch.tensor(rk_envs, dtype=torch.long, device=x_t.device)
@@ -480,8 +524,8 @@ def propose_batch_candidates(
                     kk_i = rk_kinds[j]
                     if hs2_np[j]:
                         s_i = int(best_tok2_np[j]) - int(span_start_np[kk_i])
-                        pr = rk_probs[j] * float(best_p2_np[j])
-                        if s_i >= 0 and pr >= min_prob:
+                        pr = rk_probs[j] if rk_unlocked[j] else (rk_probs[j] * float(best_p2_np[j]))
+                        if s_i >= 0 and (rk_unlocked[j] or pr >= min_prob):
                             alt_env.append(bi)
                             alt_k.append(kk_i)
                             alt_s.append(s_i)
@@ -795,6 +839,7 @@ def run_search(
     shop_depth: int = 1,
     ply2_k: int = 2,
     stoch_expectimax: str = "none",
+    shop_unlock: bool = False,
     watch_dir: str = "",
 ) -> dict:
     """Run GPU-saturated batch-synchronized Fair-Play Neural Search on `seeds`."""
@@ -958,6 +1003,7 @@ def run_search(
                 min_prob=min_prob,
                 round_samples=round_samples,
                 shop_depth=shop_depth,
+                shop_unlock=shop_unlock,
             )
 
             contested_local: set[int] = set()
@@ -1585,6 +1631,8 @@ def main() -> None:
     p.add_argument("--ply2-k", type=int, default=2, help="Max Ply-2 shop candidates per deterministic Ply-1 branch (default 2)")
     p.add_argument("--stoch-expectimax", default="none", choices=("none", "macro", "both"),
                    help="True per-copy Stochastic Expectimax via Rust clone_and_step (macro=OpenBooster/Reroll, both=+Round)")
+    p.add_argument("--shop-unlock", action="store_true",
+                   help="Unlock REROLL/OPEN_BOOSTER/BUY candidates when leaving shop rich (>=$15) or in Ante 8 (>=$5)")
     p.add_argument("--out", default="", help="Optional JSON report path")
     a = p.parse_args()
 
@@ -1671,6 +1719,7 @@ def main() -> None:
         shop_depth=a.shop_depth,
         ply2_k=a.ply2_k,
         stoch_expectimax=a.stoch_expectimax,
+        shop_unlock=a.shop_unlock,
         watch_dir=a.watch_dir,
     )
     lo, hi = wilson_ci95(search_res["wins"], search_res["n"])
