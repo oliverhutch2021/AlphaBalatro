@@ -166,7 +166,7 @@ def collect_online_batch(
     salt_counter = seed_salt * 100_000 + 1
     t0 = time.time()
 
-    def _step_and_recycle(idxs: list[int], kinds_arr: np.ndarray, args_arr: np.ndarray):
+    def _step_and_recycle(idxs: list[int], kinds_arr: np.ndarray, args_arr: np.ndarray, leg_sub_arr: np.ndarray):
         nonlocal finished, next_i
         if not idxs:
             return
@@ -177,7 +177,7 @@ def collect_online_batch(
         done_b = d_buf[:m].astype(bool)
         won_b = w_buf[:m].astype(bool)
         ref_b = r_buf[:m].astype(bool)
-        az._guard_after_subset(guard, idxs, k_c, ref_b, done_b)
+        az._guard_after_subset(guard, idxs, k_c, ref_b, done_b, leg_sub_arr)
         for j, b in enumerate(idxs):
             if done_b[j]:
                 si = int(slot_seed_idx[b])
@@ -204,29 +204,6 @@ def collect_online_batch(
             env._env.phases_into(phases_buf)
             env._env.antes_into(antes_buf)
 
-            # Exact LastHand check
-            lh_idxs: list[int] = []
-            lh_kinds: list[int] = []
-            lh_args: list[int] = []
-            if last_hand is not None:
-                rem = []
-                lh_res = az._last_hand_check_subset(last_hand, env, obs_np, not_ready)
-                for idx_loc, b in enumerate(not_ready):
-                    if int(b) in lh_res:
-                        ck, ca = lh_res[int(b)]
-                        lh_idxs.append(int(b))
-                        lh_kinds.append(ck)
-                        lh_args.append(ca)
-                    else:
-                        rem.append(idx_loc)
-                if lh_idxs:
-                    _step_and_recycle(lh_idxs, np.asarray(lh_kinds, np.int64), np.asarray(lh_args, np.uint64))
-                    total_decisions += len(lh_idxs)
-                    if not rem:
-                        continue
-                    not_ready = not_ready[rem]
-                    leg_np = leg_np[rem]
-
             x_sub = torch.from_numpy(obs_np[not_ready]).to(device, non_blocking=True)
             leg_sub = torch.from_numpy(leg_np).to(device, non_blocking=True)
             ph_sub = phases_buf[not_ready]
@@ -249,6 +226,7 @@ def collect_online_batch(
             job_by_loc = {loc: (is_r, clist) for loc, is_r, clist in jobs}
 
             fast_idxs: list[int] = []
+            fast_locs: list[int] = []
             fast_k: list[int] = []
             fast_a: list[int] = []
             for loc, b in enumerate(not_ready):
@@ -270,6 +248,7 @@ def collect_online_batch(
                     queued_branches += len(clist) * m_copies
                 else:
                     fast_idxs.append(int(b))
+                    fast_locs.append(loc)
                     fast_k.append(int(def_k[loc]))
                     fast_a.append(int(def_a[loc]))
                     if anchor_frac > 0.0 and rng.random() < anchor_frac:
@@ -283,7 +262,11 @@ def collect_online_batch(
                         ))
 
             if fast_idxs:
-                _step_and_recycle(fast_idxs, np.asarray(fast_k, np.int64), np.asarray(fast_a, np.uint64))
+                fk_arr = np.asarray(fast_k, np.int64)
+                fa_arr = np.asarray(fast_a, np.uint64)
+                if last_hand is not None:
+                    az._last_hand_check_subset(last_hand, env, fast_idxs, obs_np[fast_idxs], fk_arr, fa_arr, slot_seed_idx)
+                _step_and_recycle(fast_idxs, fk_arr, fa_arr, leg_np[fast_locs])
 
             still_not_ready = int((active & ~is_queued).sum())
             if still_not_ready > 0 and queued_branches < max_pool:
@@ -445,6 +428,7 @@ def collect_online_batch(
             chosen_a[qi] = clist[best_j][1]
 
         step_envs = list(q_envs)
+        step_legs = np.stack(q_leg_snap, axis=0)
         for b in step_envs:
             is_queued[b] = False
         q_envs.clear()
@@ -454,7 +438,7 @@ def collect_online_batch(
         q_parts_snap.clear()
         queued_branches = 0
 
-        _step_and_recycle(step_envs, chosen_k, chosen_a)
+        _step_and_recycle(step_envs, chosen_k, chosen_a, step_legs)
 
     sec = time.time() - t0
     return {
@@ -514,11 +498,11 @@ def _eval_candidates_logp(torch, pp: tp.Parts, x_t, leg_t, cand_k, cand_sl, cand
     # Cards head
     forced = pp.forced(x_v)
     cl_logits, here = pp.m.card_logits(h_v, p_v, cls_v, fk, slot_tok, forced)
-    cl_logits = pp.refine_card_logits(x_v, fk, fs, cl_logits, here)
+    cl_logits, here = pp.refine_card_logits(x_v, fk, fs, cl_logits, here)
     lo, hi = pp.lo_hi(fk, x_v, fs)
     need_cards = (hi > 0) & here.any(1)
     if need_cards.any():
-        clp = pp._cards_logp(cl_logits, here, fc, lo, hi)
+        clp = tp.cards_logp(torch, cl_logits, here, fc, lo, hi)
         lp = lp + torch.where(need_cards, clp, torch.zeros_like(lp))
 
     out_lp = torch.full((B * K,), -1e9, dtype=torch.float32, device=x_t.device)
@@ -806,9 +790,7 @@ def main():
     )
 
     # Baseline greedy eval (iter 0)
-    base_ev = az.run_greedy_baseline(
-        torch, pp, device, eval_seeds_list, a.stake, min(2048, a.eval_runs), a.threads, a.seed
-    )
+    base_ev = az.run_greedy_baseline(torch, pp, eval_seeds_list, a.stake, a.threads, device)
     best_wr = base_ev["win_rate"]
     print(
         f"[iter 0 BASELINE] GREEDY EXAM({a.eval_runs}): {base_ev['wins']}/{a.eval_runs} = "
@@ -867,9 +849,7 @@ def main():
         )
 
         if a.eval_every > 0 and it % a.eval_every == 0:
-            ev = az.run_greedy_baseline(
-                torch, pp, device, eval_seeds_list, a.stake, min(2048, a.eval_runs), a.threads, a.seed
-            )
+            ev = az.run_greedy_baseline(torch, pp, eval_seeds_list, a.stake, a.threads, device)
             gained = int((ev["won"] & ~base_ev["won"]).sum())
             lost = int((~ev["won"] & base_ev["won"]).sum())
             pval = binom_p_two_sided(gained, lost)
