@@ -151,6 +151,10 @@ def collect_online_batch(
     searched_records: list[tuple[np.ndarray, np.ndarray, list[tuple[int, int, int, np.ndarray, float, float]]]] = []
     # Anchor unsearched states: list of (obs_f16, legal_bool, def_k, def_sl, def_to, def_cards)
     anchor_records: list[tuple[np.ndarray, np.ndarray, int, int, int, np.ndarray]] = []
+    # Full-trajectory critic co-training records: (obs_f16, y_win_popart, ended_stage)
+    critic_records: list[tuple[np.ndarray, float, int]] = []
+    ep_obs: list[list[tuple[np.ndarray, int]]] = [[] for _ in range(B)]
+    ep_blinds = np.zeros(B, dtype=np.int32)
 
     q_envs: list[int] = []
     q_jobs: list[tuple[bool, list[tuple[int, int, float]]]] = []
@@ -179,10 +183,18 @@ def collect_online_batch(
         ref_b = r_buf[:m].astype(bool)
         az._guard_after_subset(guard, idxs, k_c, ref_b, done_b, leg_sub_arr)
         for j, b in enumerate(idxs):
+            ep_blinds[b] += int(c_buf[j])
             if done_b[j]:
                 si = int(slot_seed_idx[b])
-                won_out[si] = bool(won_b[j])
-                ante_out[si] = 9 if won_b[j] else min(max(int(a_buf[j]), 1), 8)
+                won_flag = bool(won_b[j])
+                won_out[si] = won_flag
+                ante_out[si] = 9 if won_flag else min(max(int(a_buf[j]), 1), 8)
+                estage = 24 if won_flag else min(max(int(ep_blinds[b]), 0), 23)
+                for o_f16, b_pos in ep_obs[b]:
+                    y_win = ((0.98 ** max(0, 24 - b_pos)) / max(sig_win, 1e-4)) if won_flag else 0.0
+                    critic_records.append((o_f16, float(y_win), int(estage)))
+                ep_obs[b].clear()
+                ep_blinds[b] = 0
                 finished += 1
                 if next_i < n_runs:
                     env.set_seed(b, seeds[next_i])
@@ -231,9 +243,11 @@ def collect_online_batch(
             fast_a: list[int] = []
             for loc, b in enumerate(not_ready):
                 total_decisions += 1
+                b_int = int(b)
+                if rng.random() < 0.35:
+                    ep_obs[b_int].append((obs_np[b_int].astype(np.float16).copy(), int(ep_blinds[b_int])))
                 if loc in job_by_loc:
                     is_r, clist = job_by_loc[loc]
-                    b_int = int(b)
                     is_queued[b_int] = True
                     q_envs.append(b_int)
                     q_jobs.append((is_r, clist))
@@ -452,6 +466,7 @@ def collect_online_batch(
         "overridden_decisions": overridden_decisions,
         "searched_records": searched_records,
         "anchor_records": anchor_records,
+        "critic_records": critic_records,
     }
 
 
@@ -723,6 +738,76 @@ def online_mirror_descent_step(
     }
 
 
+def online_critic_step(
+    torch,
+    critic,
+    critic_opt,
+    init_params: list,
+    device,
+    replay_chunks: list[list[tuple[np.ndarray, float, int]]],
+    stage_coef: float = 0.20,
+    l2_anchor: float = 1e-4,
+    max_samples: int = 65536,
+    batch_size: int = 512,
+    max_grad: float = 0.5,
+) -> dict:
+    """Gentle BF16 co-training update for the fair-play Disjoint Critic on a rolling search replay buffer."""
+    flat = [rec for ch in replay_chunks for rec in ch]
+    n_tot = len(flat)
+    if n_tot == 0:
+        return {"n_critic": 0, "v_mse": 0.0, "st_ce": 0.0}
+    rng = np.random.default_rng()
+    if n_tot > max_samples:
+        pick = rng.choice(n_tot, size=max_samples, replace=False)
+        flat = [flat[int(i)] for i in pick]
+    else:
+        rng.shuffle(flat)
+    n = len(flat)
+    obs_arr = np.stack([r[0] for r in flat], axis=0)
+    yw_arr = np.array([r[1] for r in flat], dtype=np.float32)
+    st_arr = np.array([r[2] for r in flat], dtype=np.int64)
+
+    critic.train()
+    mse_sum = 0.0
+    ce_sum = 0.0
+    steps = 0
+    for s in range(0, n, batch_size):
+        e = min(s + batch_size, n)
+        x_t = torch.from_numpy(obs_arr[s:e]).to(device).float()
+        yw_t = torch.from_numpy(yw_arr[s:e]).to(device)
+        st_t = torch.from_numpy(st_arr[s:e]).to(device)
+
+        critic_opt.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            _, _, cls = critic.encode(x_t)
+            v_win = critic.value(cls).float()[:, 0]
+            mse = ((v_win - yw_t) ** 2).mean()
+            loss = mse
+            st_ce_val = 0.0
+            if stage_coef > 0.0 and getattr(critic, "has_stage_head", False):
+                st_logits = critic.stage_logits(cls).float()
+                st_ce = torch.nn.functional.cross_entropy(st_logits, st_t)
+                loss = loss + stage_coef * st_ce
+                st_ce_val = float(st_ce.detach().cpu())
+        if l2_anchor > 0.0 and init_params:
+            l2 = sum(((p - p0) ** 2).sum() for p, p0 in zip(critic.parameters(), init_params, strict=True))
+            loss = loss + l2_anchor * l2
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(critic.parameters(), max_grad)
+        critic_opt.step()
+
+        mse_sum += float(mse.detach().cpu())
+        ce_sum += st_ce_val
+        steps += 1
+
+    critic.eval()
+    return {
+        "n_critic": n,
+        "v_mse": mse_sum / max(steps, 1),
+        "st_ce": ce_sum / max(steps, 1),
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description="Online Gumbel-AlphaZero Policy Iteration (Fair Play)")
     p.add_argument("--init", required=True, help="Starting Actor + fair-play Disjoint Critic checkpoint")
@@ -753,6 +838,11 @@ def main():
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--anchor-frac", type=float, default=0.15)
+    p.add_argument("--train-critic", action="store_true", help="Co-train the fair-play Disjoint Critic online on search rollouts")
+    p.add_argument("--critic-lr", type=float, default=1.5e-5)
+    p.add_argument("--critic-replay-iters", type=int, default=4, help="Rolling replay buffer window (iterations) for critic co-training")
+    p.add_argument("--critic-l2", type=float, default=1e-4, help="L2 weight anchor toward init critic to prevent calibration drift")
+    p.add_argument("--stage-coef", type=float, default=0.20)
     p.add_argument("--eval-every", type=int, default=2)
     p.add_argument("--eval-runs", type=int, default=2000)
     p.add_argument("--eval-base", type=int, default=5003, help="Dev eval seed base (EXAM=5003; never EVAL=9001)")
@@ -768,11 +858,20 @@ def main():
     torch.manual_seed(a.seed)
     device = tp.device_of(torch, False)
 
-    # Load Actor (trainable) and frozen fair-play Critic (kept constant so Q-targets stay calibrated)
+    # Load Actor (trainable) and fair-play Disjoint Critic (frozen unless --train-critic)
     model, pp, critic, sig_win = az.load_policy_and_critic(torch, Path(a.init), device)
     assert critic is not None, "init checkpoint must have a fair-play Disjoint Critic"
-    for param in critic.parameters():
-        param.requires_grad_(False)
+    critic_opt = None
+    critic_init_params: list = []
+    critic_replay: list[list[tuple[np.ndarray, float, int]]] = []
+    if a.train_critic:
+        for param in critic.parameters():
+            param.requires_grad_(True)
+        critic_init_params = [p.detach().clone() for p in critic.parameters()]
+        critic_opt = torch.optim.Adam(critic.parameters(), lr=a.critic_lr, eps=1e-5)
+    else:
+        for param in critic.parameters():
+            param.requires_grad_(False)
     critic.eval()
 
     # Keep original init extra metadata for clean checkpoint saving
@@ -800,7 +899,7 @@ def main():
 
     def save_ckpt(path: Path, meta: dict):
         extra = {
-            "critic": init_ck["critic"],
+            "critic": critic.state_dict() if a.train_critic else init_ck["critic"],
             "critic_cfg": init_ck["critic_cfg"],
             "state": init_ck.get("state", {}),
             "az_online": meta,
@@ -826,6 +925,15 @@ def main():
             tau=a.tau, t_floor=a.t_floor, kl_coef=a.kl_coef,
             target_kl=a.target_kl, epochs=a.epochs, batch_size=a.batch_size,
         )
+        c_upd = None
+        if a.train_critic and critic_opt is not None:
+            critic_replay.append(col["critic_records"])
+            if len(critic_replay) > max(1, a.critic_replay_iters):
+                critic_replay.pop(0)
+            c_upd = online_critic_step(
+                torch, critic, critic_opt, critic_init_params, device,
+                critic_replay, stage_coef=a.stage_coef, l2_anchor=a.critic_l2,
+            )
         row = {
             "iter": it,
             "search_wr": round(col["win_rate"], 5),
@@ -841,10 +949,16 @@ def main():
             "braked": upd.get("braked", False),
             "iter_s": round(time.time() - t_it, 1),
         }
+        c_msg = ""
+        if c_upd is not None:
+            row["critic_n"] = c_upd["n_critic"]
+            row["critic_mse"] = round(c_upd["v_mse"], 5)
+            row["critic_st_ce"] = round(c_upd["st_ce"], 5)
+            c_msg = f" | V(n={c_upd['n_critic']} mse={c_upd['v_mse']:.4f} st={c_upd['st_ce']:.3f})"
         print(
             f"[iter {it:2d}/{a.iters}] search={100*col['win_rate']:5.2f}% (ante {col['mean_ante']:.2f}, {col['seconds']:.0f}s) | "
             f"n={upd['n_searched']} (drop={upd.get('dropped',0)}, act={100*upd['active_frac']:.1f}%) | "
-            f"md={upd['md_loss']:.5f} kl={upd['kl_loss']:.5f}{' BRAKE' if upd.get('braked') else ''}",
+            f"md={upd['md_loss']:.5f} kl={upd['kl_loss']:.5f}{' BRAKE' if upd.get('braked') else ''}{c_msg}",
             flush=True,
         )
 

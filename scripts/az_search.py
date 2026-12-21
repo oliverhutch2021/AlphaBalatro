@@ -794,6 +794,7 @@ def run_search(
     value_source: str = "blend",
     shop_depth: int = 1,
     ply2_k: int = 2,
+    stoch_expectimax: str = "none",
     watch_dir: str = "",
 ) -> dict:
     """Run GPU-saturated batch-synchronized Fair-Play Neural Search on `seeds`."""
@@ -1028,8 +1029,12 @@ def run_search(
 
             # Optional 2-Ply Deterministic-Macro Expectimax Tree inside Shop:
             # Inspect post-Ply-1 shop states BEFORE evaluate_pool advances `pool`.
+            # Optional Ply-2 / Stochastic Expectimax planning BEFORE evaluate_pool mutates `pool`
             ply2_plan: list[tuple[int, int, int, int, list[int], int, int, int]] = []
-            if shop_depth >= 2:
+            pool_stoch2 = None
+            stoch_cloned_slots: list[int] = []
+            stoch_cloned_antes: list[int] = []
+            if shop_depth >= 2 or stoch_expectimax != "none":
                 pn = pool.n
                 p_done = np.zeros(pn, dtype=np.uint8)
                 p_won = np.zeros(pn, dtype=np.uint8)
@@ -1040,59 +1045,133 @@ def run_search(
                 p_ref = np.zeros(pn, dtype=np.uint8)
                 pool.status_into(p_done, p_won, p_phase, p_ante, p_pos, p_blinds, p_ref)
 
-                det_shop_kinds = (
-                    tp.SELL_JOKER,
-                    tp.BUY,
-                    tp.BUY_AND_USE,
-                    tp.REDEEM_VOUCHER,
-                    tp.USE_CONSUMABLE,
-                    tp.SELL_CONSUMABLE,
-                )
-                rep_slots: list[int] = []
-                rep_meta: list[tuple[int, int, int, int, int]] = []  # (bi, k1, a1, s0, ante_b)
-                for qi, is_round, clist, start in job_spans:
-                    if is_round:
-                        continue
-                    bi = q_envs[qi]
-                    ante_b = int(f_antes[start])
-                    for j, (ck, carg, _) in enumerate(clist):
-                        if ck not in det_shop_kinds:
-                            continue
-                        s0 = start + j * m_copies
-                        if p_done[s0] == 0 and p_ref[s0] == 0 and int(p_phase[s0]) == PHASE_SHOP:
-                            rep_slots.append(s0)
-                            rep_meta.append((bi, int(ck), int(carg), s0, ante_b))
-
-                if rep_slots:
-                    m_rep = len(rep_slots)
-                    obs_rep = np.empty((m_rep, tp.engine().OBS_LEN), dtype=np.float32)
-                    leg_rep = np.empty((m_rep, tp.N_KINDS), dtype=np.uint8)
-                    pool.obs_into_active(rep_slots, obs_rep)
-                    pool.legal_kinds_into_active(rep_slots, leg_rep)
-                    leg_rep_b = leg_rep.astype(bool)
-                    leg_rep_b[:, tp.MOVE_CARD] = False
-                    ph_rep = np.full(m_rep, PHASE_SHOP, dtype=np.uint8)
-                    x_rep_t = torch.from_numpy(obs_rep).to(device, non_blocking=True)
-                    leg_rep_t = torch.from_numpy(leg_rep_b).to(device, non_blocking=True)
-                    _, _, jobs2 = propose_batch_candidates(
-                        torch,
-                        pp,
-                        x_rep_t,
-                        leg_rep_t,
-                        ph_rep,
-                        np.arange(m_rep, dtype=np.int64),
-                        phases_mode="macro",
-                        top_k=max(2, int(ply2_k)),
-                        min_prob=min_prob,
-                        round_samples=0,
-                        shop_depth=2 if int(ply2_k) > 2 else 1,
+                if shop_depth >= 2:
+                    det_shop_kinds = (
+                        tp.SELL_JOKER,
+                        tp.BUY,
+                        tp.BUY_AND_USE,
+                        tp.REDEEM_VOUCHER,
+                        tp.USE_CONSUMABLE,
+                        tp.SELL_CONSUMABLE,
                     )
-                    for loc_r, _, clist2 in jobs2:
-                        if len(clist2) >= 2:
-                            bi, k1, a1, s0, ante_b = rep_meta[loc_r]
-                            salts_s0 = f_salts[s0 : s0 + m_copies]
-                            for k2, a2, _ in clist2[1:]:
-                                ply2_plan.append((bi, k1, a1, s0, salts_s0, int(k2), int(a2), ante_b))
+                    rep_slots: list[int] = []
+                    rep_meta: list[tuple[int, int, int, int, int]] = []  # (bi, k1, a1, s0, ante_b)
+                    for qi, is_round, clist, start in job_spans:
+                        if is_round:
+                            continue
+                        bi = q_envs[qi]
+                        ante_b = int(f_antes[start])
+                        for j, (ck, carg, _) in enumerate(clist):
+                            if ck not in det_shop_kinds:
+                                continue
+                            s0 = start + j * m_copies
+                            if p_done[s0] == 0 and p_ref[s0] == 0 and int(p_phase[s0]) == PHASE_SHOP:
+                                rep_slots.append(s0)
+                                rep_meta.append((bi, int(ck), int(carg), s0, ante_b))
+
+                    if rep_slots:
+                        m_rep = len(rep_slots)
+                        obs_rep = np.empty((m_rep, tp.engine().OBS_LEN), dtype=np.float32)
+                        leg_rep = np.empty((m_rep, tp.N_KINDS), dtype=np.uint8)
+                        pool.obs_into_active(rep_slots, obs_rep)
+                        pool.legal_kinds_into_active(rep_slots, leg_rep)
+                        leg_rep_b = leg_rep.astype(bool)
+                        leg_rep_b[:, tp.MOVE_CARD] = False
+                        ph_rep = np.full(m_rep, PHASE_SHOP, dtype=np.uint8)
+                        x_rep_t = torch.from_numpy(obs_rep).to(device, non_blocking=True)
+                        leg_rep_t = torch.from_numpy(leg_rep_b).to(device, non_blocking=True)
+                        _, _, jobs2 = propose_batch_candidates(
+                            torch,
+                            pp,
+                            x_rep_t,
+                            leg_rep_t,
+                            ph_rep,
+                            np.arange(m_rep, dtype=np.int64),
+                            phases_mode="macro",
+                            top_k=max(2, int(ply2_k)),
+                            min_prob=min_prob,
+                            round_samples=0,
+                            shop_depth=2 if int(ply2_k) > 2 else 1,
+                        )
+                        for loc_r, _, clist2 in jobs2:
+                            if len(clist2) >= 2:
+                                bi, k1, a1, s0, ante_b = rep_meta[loc_r]
+                                salts_s0 = f_salts[s0 : s0 + m_copies]
+                                for k2, a2, _ in clist2[1:]:
+                                    ply2_plan.append((bi, k1, a1, s0, salts_s0, int(k2), int(a2), ante_b))
+
+                # True Stochastic Expectimax via Rust RolloutPool.clone_and_step:
+                # Expands OpenBooster->PackChoose, Reroll->Buy, and (if 'both') Round->NextHand per fair copy!
+                if stoch_expectimax != "none":
+                    cand_s_slots: list[int] = []
+                    cand_s_phases: list[int] = []
+                    cand_s_antes: list[int] = []
+                    for qi, is_round, clist, start in job_spans:
+                        ante_b = int(f_antes[start])
+                        for j, (ck, carg, _) in enumerate(clist):
+                            want_this = (
+                                (ck == tp.OPEN_BOOSTER)
+                                or (ck == tp.REROLL)
+                                or (stoch_expectimax == "both" and is_round)
+                            )
+                            if not want_this:
+                                continue
+                            s0 = start + j * m_copies
+                            for m_i in range(m_copies):
+                                s_idx = s0 + m_i
+                                if p_done[s_idx] != 0 or p_ref[s_idx] != 0:
+                                    continue
+                                ph_s = int(p_phase[s_idx])
+                                if (ck == tp.OPEN_BOOSTER and ph_s == PHASE_PACK) or (
+                                    ck == tp.REROLL and ph_s == PHASE_SHOP
+                                ) or (stoch_expectimax == "both" and is_round and ph_s == PHASE_ROUND):
+                                    cand_s_slots.append(s_idx)
+                                    cand_s_phases.append(ph_s)
+                                    cand_s_antes.append(ante_b)
+
+                    if cand_s_slots:
+                        ns = len(cand_s_slots)
+                        obs_s = np.empty((ns, tp.engine().OBS_LEN), dtype=np.float32)
+                        leg_s = np.empty((ns, tp.N_KINDS), dtype=np.uint8)
+                        pool.obs_into_active(cand_s_slots, obs_s)
+                        pool.legal_kinds_into_active(cand_s_slots, leg_s)
+                        leg_sb = leg_s.astype(bool)
+                        leg_sb[:, tp.MOVE_CARD] = False
+                        ph_s_arr = np.asarray(cand_s_phases, dtype=np.uint8)
+                        stoch_k2: list[int] = []
+                        stoch_a2: list[int] = []
+                        p_thr = max(min_prob, 0.12)
+                        for st in range(0, ns, micro):
+                            ed = min(st + micro, ns)
+                            _, _, jobs_s = propose_batch_candidates(
+                                torch,
+                                pp,
+                                torch.from_numpy(obs_s[st:ed]).to(device, non_blocking=True),
+                                torch.from_numpy(leg_sb[st:ed]).to(device, non_blocking=True),
+                                ph_s_arr[st:ed],
+                                np.arange(ed - st, dtype=np.int64),
+                                phases_mode="both" if stoch_expectimax == "both" else "macro",
+                                top_k=2,
+                                min_prob=p_thr,
+                                round_samples=1 if stoch_expectimax == "both" else 0,
+                                shop_depth=1,
+                            )
+                            for loc_s, _, clist_s in jobs_s:
+                                if len(clist_s) >= 2:
+                                    g_i = st + loc_s
+                                    k2_s, a2_s, _ = clist_s[1]
+                                    stoch_cloned_slots.append(cand_s_slots[g_i])
+                                    stoch_cloned_antes.append(cand_s_antes[g_i])
+                                    stoch_k2.append(int(k2_s))
+                                    stoch_a2.append(int(a2_s))
+                        if stoch_cloned_slots:
+                            pool_stoch2 = pool.clone_and_step(
+                                stoch_cloned_slots,
+                                np.asarray(stoch_k2, dtype=np.int64),
+                                np.asarray(stoch_a2, dtype=np.uint64),
+                            )
+                            total_rollouts += len(stoch_cloned_slots)
+                            pool_batches += 1
 
             scores, _, refused_init = evaluate_pool(
                 torch,
@@ -1266,6 +1345,32 @@ def run_search(
                         continue
                     if float(sc2.mean()) > float(scores[s0 : s0 + m_copies].mean()):
                         scores[s0 : s0 + m_copies] = sc2
+                        ply2_improved += 1
+
+            # Back up per-copy Stochastic Expectimax values: scores[s] = max(V_greedy(s), V_alt2(s))
+            if pool_stoch2 is not None:
+                sc_s2, _, ref_s2 = evaluate_pool(
+                    torch,
+                    pp,
+                    model,
+                    critic,
+                    pool_stoch2,
+                    device,
+                    eval_mode=eval_mode,
+                    slot_antes=np.asarray(stoch_cloned_antes, dtype=np.int32),
+                    full_from_ante=full_from_ante,
+                    lookahead_blinds=lookahead_blinds,
+                    lookahead_steps=lookahead_steps,
+                    max_steps=max_rollout_steps,
+                    micro=micro,
+                    blinds_tiebreak=blinds_tiebreak,
+                    rollout_sample=rollout_sample,
+                    sig_win=sig_win,
+                    value_source=value_source,
+                )
+                for i_s, s_idx in enumerate(stoch_cloned_slots):
+                    if not ref_s2[i_s] and sc_s2[i_s] > scores[s_idx]:
+                        scores[s_idx] = sc_s2[i_s]
                         ply2_improved += 1
 
             confirm_jobs: list[tuple[int, int, bool, int, int, int, int, int]] = []
@@ -1478,6 +1583,8 @@ def main() -> None:
     p.add_argument("--extra-critics", default="", help="Comma-separated extra checkpoints whose Disjoint Critics are ensembled")
     p.add_argument("--critic-model", default="", help="Optional separate checkpoint to supply the primary fair-play Disjoint Critic")
     p.add_argument("--ply2-k", type=int, default=2, help="Max Ply-2 shop candidates per deterministic Ply-1 branch (default 2)")
+    p.add_argument("--stoch-expectimax", default="none", choices=("none", "macro", "both"),
+                   help="True per-copy Stochastic Expectimax via Rust clone_and_step (macro=OpenBooster/Reroll, both=+Round)")
     p.add_argument("--out", default="", help="Optional JSON report path")
     a = p.parse_args()
 
@@ -1563,6 +1670,7 @@ def main() -> None:
         value_source=a.value_source,
         shop_depth=a.shop_depth,
         ply2_k=a.ply2_k,
+        stoch_expectimax=a.stoch_expectimax,
         watch_dir=a.watch_dir,
     )
     lo, hi = wilson_ci95(search_res["wins"], search_res["n"])

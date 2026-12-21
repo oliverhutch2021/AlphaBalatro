@@ -1032,6 +1032,7 @@ fn phase_code(p: Phase) -> u8 {
     }
 }
 
+#[derive(Clone)]
 struct RolloutSlot {
     run: Run,
     high: i32,
@@ -1114,6 +1115,43 @@ impl RolloutPool {
     #[getter]
     fn n(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Clone a list of slot indices in parallel and immediately apply `(kinds[i], args[i])` to each clone.
+    /// Enables true stochastic Expectimax / MCTS branching after ANY move (OpenBooster, Reroll, Play, Discard, Shop).
+    fn clone_and_step(
+        &self,
+        py: Python<'_>,
+        indices: Vec<usize>,
+        kinds: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyAny>,
+    ) -> PyResult<RolloutPool> {
+        let m = indices.len();
+        let n = self.slots.len();
+        for &idx in &indices {
+            if idx >= n {
+                return Err(PyValueError::new_err(format!("slot index {idx} out of range (n={n})")));
+            }
+        }
+        let k_vec = buffer::<i64>(kinds, m, "kinds")?.to_vec(py)?;
+        let a_vec = buffer::<u64>(args, m, "args")?.to_vec(py)?;
+        let src = &self.slots;
+        let pool = std::sync::Arc::clone(&self.pool);
+        let slots = py.detach(|| {
+            pool.install(|| {
+                indices
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i, &idx)| {
+                        let mut s = src[idx].clone();
+                        s.refused = false;
+                        s.apply_step(k_vec[i], a_vec[i], false);
+                        s
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        Ok(RolloutPool { slots, pool })
     }
 
     /// Write status arrays for all `n` slots: done/won/phase/refused (uint8), ante/pos/blinds_cleared (int32).
