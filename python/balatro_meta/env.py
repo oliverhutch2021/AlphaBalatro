@@ -18,6 +18,7 @@ import numpy as np
 from balatro_meta import _engine
 
 OBS_LEN: int = _engine.OBS_LEN
+PRIV_OBS_LEN: int = getattr(_engine, "PRIV_OBS_LEN", 128)
 MOVE_KINDS = (
     "select_blind",
     "skip_blind",
@@ -58,6 +59,7 @@ class VecEnv:
                 raise RuntimeError("installed balatro_meta._engine predates full_actions: rebuild (make build)") from None
             self._env = _engine.VecEnv(n, seed, stake, threads, auto, skips)
         self._obs = np.zeros((n, OBS_LEN), np.float32)
+        self._priv = np.zeros((n, PRIV_OBS_LEN), np.float32)
         self._legal = np.zeros((n, len(MOVE_KINDS)), np.uint8)
         self._reward = np.zeros(n, np.float32)
         self._done = np.zeros(n, np.uint8)
@@ -78,6 +80,11 @@ class VecEnv:
         """The bot's input for every run (a view reused by the next call)."""
         self._env.obs_into(self._obs)
         return self._obs
+
+    def priv_observe(self) -> np.ndarray:
+        """Training-only privileged critic input (never pass to any actor or eval policy)."""
+        self._env.priv_obs_into(self._priv)
+        return self._priv
 
     def legal_kinds(self) -> np.ndarray:
         """bool (n, len(MOVE_KINDS)): which kinds of move each run allows now."""

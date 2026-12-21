@@ -92,10 +92,11 @@ def _warmup_disjoint_step(
     weight: float,
     device: Any,
     acc: Any,
+    priv_f: Any = None,
 ) -> None:
     critic_model = critic_spec.model
     with critic_autocast(torch, device, critic_spec.bf16, autocast_fn):
-        _, _, c_cls = critic_model.encode(x_f)
+        _, _, c_cls = critic_model.encode(x_f, priv=priv_f) if priv_f is not None else critic_model.encode(x_f)
         v = critic_model.value(c_cls).float()
     vl = ((v - fret_sub) ** 2).sum(-1).mean()
     loss = cfg.value_coef * vl
@@ -198,6 +199,7 @@ def ppo_grads(
     fx, fl, fk, fs, ft, fc, flp, fadv, fret, *rest = batch
     fsh = rest[0] if len(rest) >= 1 else None
     fstage = rest[1] if len(rest) >= 2 else None
+    fpriv = rest[2] if len(rest) >= 3 else None
     n = len(mb)
     acc = torch.zeros(len(_METRIC_KEYS), dtype=torch.float32, device=device)
 
@@ -206,10 +208,11 @@ def ppo_grads(
         w = len(sub) / n
         x_f = fx[sub].float()
         fstage_sub = fstage[sub] if fstage is not None else None
+        priv_f = fpriv[sub].float() if fpriv is not None else None
 
         if isinstance(critic_spec, DisjointCritic) and cfg.warm:
             _warmup_disjoint_step(
-                torch, autocast_fn, critic_spec, x_f, fret[sub], fstage_sub, cfg, w, device, acc
+                torch, autocast_fn, critic_spec, x_f, fret[sub], fstage_sub, cfg, w, device, acc, priv_f=priv_f
             )
             continue
 
@@ -217,7 +220,11 @@ def ppo_grads(
             lp, ent, v_actor = pp.evaluate(x_f, fl[sub], fk[sub], fs[sub], ft[sub], fc[sub])
         if isinstance(critic_spec, DisjointCritic):
             with critic_autocast(torch, device, critic_spec.bf16, autocast_fn):
-                _, _, c_cls = critic_spec.model.encode(x_f)
+                _, _, c_cls = (
+                    critic_spec.model.encode(x_f, priv=priv_f)
+                    if priv_f is not None
+                    else critic_spec.model.encode(x_f)
+                )
                 v = critic_spec.model.value(c_cls).float()
         else:
             c_cls = pp.last_cls

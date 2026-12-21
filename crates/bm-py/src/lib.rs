@@ -11,7 +11,7 @@ use bm_core::env::{
     apply, learner_kinds_full, legal_kinds, next_auto_move_full, observe_run, policy_layout,
     position, random_move, safe_move, Env, MoveKind, XorShift, N_MOVE_KINDS, POLICY_OBS_LEN,
 };
-use bm_core::observe::{encode_value, screen, OBS_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
+use bm_core::observe::{encode_priv, encode_value, screen, OBS_LEN, PRIV_LEN, VALUE_INPUT_VERSION, VALUE_LEN};
 use bm_core::packs::PackCard;
 use bm_core::shop::RowItem;
 use bm_core::state::{Phase, Run, RunConfig};
@@ -213,6 +213,31 @@ impl VecEnv {
                             o.copy_from_slice(v);
                         },
                     )
+            })
+        });
+        drop(buf);
+        Ok(())
+    }
+
+    /// Encode training-only privileged critic features (`bm_core::observe::encode_priv`) in parallel
+    /// into a contiguous float32 array `(n, PRIV_OBS_LEN)`. Never pass to any actor or evaluation policy.
+    fn priv_obs_into(&mut self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let n = self.envs.len();
+        let buf = buffer::<f32>(out, n * PRIV_LEN, "out")?;
+        if buf.readonly() {
+            return Err(PyValueError::new_err("out: the array must be writable"));
+        }
+        let ptr = buf.buf_ptr() as usize;
+        let (envs, pool) = (&self.envs, &self.pool);
+        py.detach(|| {
+            pool.install(|| {
+                let dst =
+                    unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, n * PRIV_LEN) };
+                dst.par_chunks_mut(PRIV_LEN)
+                    .zip(envs.par_iter())
+                    .for_each(|(o, e)| {
+                        encode_priv(&e.run, o);
+                    })
             })
         });
         drop(buf);
@@ -1902,6 +1927,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     // The learner's input (env::POLICY_OBS_LEN: the screen, then its own block); SCREEN_LEN is the screen's alone.
     m.add("OBS_LEN", POLICY_OBS_LEN)?;
+    m.add("PRIV_OBS_LEN", PRIV_LEN)?;
     m.add("SCREEN_LEN", OBS_LEN)?;
     m.add("N_MOVE_KINDS", N_MOVE_KINDS)?;
     m.add(

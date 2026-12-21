@@ -219,7 +219,7 @@ def hand_features(torch, raw):
 
 def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 384, discards: bool = True,
                 effects: bool = True, full_actions: bool = False, no_move_card: bool = False,
-                stage_head: bool = False, arch: str = "v1"):
+                stage_head: bool = False, arch: str = "v1", priv_dim: int = 0):
     nn = torch.nn
     lay = layout()
     e = engine()
@@ -268,6 +268,9 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             self.cfg = {"d": d, "layers": layers, "heads": heads, "ff": ff, "discards": discards,
                         "effects": use_effects, "full_actions": bool(full_actions),
                         "no_move_card": bool(no_move_card), "stage_head": bool(stage_head)}
+            self.priv_dim = int(priv_dim)
+            if self.priv_dim > 0:
+                self.cfg["priv_dim"] = self.priv_dim
             # With discards off (S, lab #38: smoke-2's recipe on the layout-4 code, `--no-discard-cands`), the discard
             # candidates' tokens are never present: a discard picks its cards with the card head, as before them.
             self.discards = discards
@@ -299,6 +302,11 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
                                                activation="gelu")
             self.enc = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
             self.norm_out = nn.LayerNorm(d)
+            if self.priv_dim > 0:
+                # Asymmetric PPO training-only privileged residual (zero-initialized for bit-identical warm-start).
+                self.priv_mlp = nn.Sequential(nn.Linear(self.priv_dim, d), nn.GELU(), nn.Linear(d, d))
+                nn.init.zeros_(self.priv_mlp[-1].weight)
+                nn.init.zeros_(self.priv_mlp[-1].bias)
             self.kind_head = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_KINDS))
             # Two values (lab #38, S's ruling 1): the win-only return and the depth (the potential's) return, each in
             # units of its own running spread (`Spread`).
@@ -348,7 +356,7 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             self.cfg["no_move_card"] = self.no_move_card
             self._refresh_allowed()
 
-        def encode(self, x):
+        def encode(self, x, priv=None):
             """Tokens (B, T, d), their presence (B, T) and the global token's output (B, d)."""
             B = x.shape[0]
             if x.shape[1] < self.n_in:
@@ -414,7 +422,10 @@ def build_model(torch, d: int = 128, layers: int = 4, heads: int = 4, ff: int = 
             t = self.norm_in(torch.cat(toks, 1))
             present = torch.cat(present, 1)
             h = self.norm_out(self.enc(t, src_key_padding_mask=~present))
-            return h, present, h[:, 0]
+            cls = h[:, 0]
+            if priv is not None and self.priv_dim > 0:
+                cls = cls + self.priv_mlp(priv.to(dtype=cls.dtype))
+            return h, present, cls
 
         @staticmethod
         def _joker_ids(scalar, has):
@@ -1457,7 +1468,7 @@ def load_widened(torch, model, saved: dict) -> list[str]:
             widened.append(k)
     # Zero-initialized residual projections added in newer code (e.g. per-token shop_prev_proj)
     # load seamlessly into older checkpoints with bit-identical initial outputs.
-    for k in ("shop_prev_proj.weight",):
+    for k in ("shop_prev_proj.weight", "priv_mlp.0.weight", "priv_mlp.0.bias", "priv_mlp.2.weight", "priv_mlp.2.bias"):
         if k in own and k not in saved:
             saved = {**saved, k: own[k].clone()}
             widened.append(k)
@@ -2487,7 +2498,7 @@ def explain(a) -> dict:
     return out
 
 
-def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False, greedy: bool = False):
+def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False, greedy: bool = False, priv=None):
     """The network's moves for positions `x` (and the critic's value, with a separate critic), left on the GPU:
     ((kind, slot, to, cards, logp, v), packed), `packed` holding (kind, slot, to, card bits) for one copy to the CPU.
     Nothing here waits for the GPU, so a second call can be queued behind the first."""
@@ -2496,7 +2507,7 @@ def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False,
             kind, slot, to, cards, logp, v = pp.act(x, legal, greedy=greedy, skip_value=(critic is not None))
         if critic is not None:
             with ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
-                _, _, c_cls = critic.encode(x)
+                _, _, c_cls = critic.encode(x, priv=priv) if priv is not None else critic.encode(x)
                 v = critic.value(c_cls).float()
     shifts = torch.arange(MAX_HAND, dtype=torch.int64, device=x.device)[None, :]
     card_bits = (cards.to(torch.int64) << shifts).sum(1)
@@ -2504,7 +2515,7 @@ def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False,
 
 
 def act_and_step(torch, pp, critic, env, x, legal, device, critic_bf16: bool = False, split: int = 0,
-                 greedy: bool = False):
+                 greedy: bool = False, priv=None):
     """Choose every game's move and play it. With `split` (0 < split < n) the work is overlapped: the first half's
     moves (games `:split`) are chosen and copied back, the second half's are queued on the GPU, and the first half
     is played on the CPU (`env.step_range`, which lets go of Python's lock) while the GPU works on the second; then
@@ -2515,16 +2526,18 @@ def act_and_step(torch, pp, critic, env, x, legal, device, critic_bf16: bool = F
     if split and not hasattr(getattr(env, "_env", None), "step_range"):
         split = 0  # an engine built before step_range: play in one piece
     if split <= 0 or split >= n:
-        parts, packed = choose_moves(torch, pp, critic, x, legal, device, critic_bf16, greedy)
+        parts, packed = choose_moves(torch, pp, critic, x, legal, device, critic_bf16, greedy, priv=priv)
         k = packed.cpu().numpy()
         args = to_moves(k[:, 0], k[:, 1], k[:, 2], k[:, 3])
         _, done, won, refused, ante = env.step(k[:, 0], args)
         return parts, k[:, 0], args, done, won, refused, ante
-    pa, ka_t = choose_moves(torch, pp, critic, x[:split], legal[:split], device, critic_bf16, greedy)
+    priv_a = priv[:split] if priv is not None else None
+    priv_b = priv[split:] if priv is not None else None
+    pa, ka_t = choose_moves(torch, pp, critic, x[:split], legal[:split], device, critic_bf16, greedy, priv=priv_a)
     # The copy back goes before the second half is queued: the GPU runs its work in order, so a copy queued after
     # the second half would wait for it too.
     ka = ka_t.cpu().numpy()
-    pb, kb_t = choose_moves(torch, pp, critic, x[split:], legal[split:], device, critic_bf16, greedy)
+    pb, kb_t = choose_moves(torch, pp, critic, x[split:], legal[split:], device, critic_bf16, greedy, priv=priv_b)
     args_a = to_moves(ka[:, 0], ka[:, 1], ka[:, 2], ka[:, 3])
     _, da, wa, ra, aa = env.step_range(0, split, ka[:, 0], args_a)
     kb = kb_t.cpu().numpy()
@@ -2645,16 +2658,25 @@ def compile_encode(torch, model, device, x, micro: int, use_bf16: bool = False) 
     (a missing compiler or header on this machine, say), `encode` stays plain PyTorch. Says which."""
     eager = model.encode
     was = model.training
+    pdim = int(getattr(model, "priv_dim", 0))
     try:
         fn = torch.compile(eager, dynamic=False)
         model.train()
         with ppo_mod.critic_autocast(torch, device, use_bf16, autocast):
-            h, _, cls = fn(x[:micro])
+            if pdim > 0:
+                p_sub = torch.zeros(x[:micro].shape[0], pdim, device=device, dtype=torch.float32)
+                h, _, cls = fn(x[:micro], priv=p_sub)
+            else:
+                h, _, cls = fn(x[:micro])
             (h.float().mean() + cls.float().mean()).backward()
         model.zero_grad(set_to_none=True)
         model.eval()
         with torch.no_grad(), ppo_mod.critic_autocast(torch, device, use_bf16, autocast):
-            fn(x)
+            if pdim > 0:
+                p_all = torch.zeros(x.shape[0], pdim, device=device, dtype=torch.float32)
+                fn(x, priv=p_all)
+            else:
+                fn(x)
     except Exception as exc:  # noqa: BLE001 - any failure: train as before
         model.encode = eager
         model.zero_grad(set_to_none=True)
@@ -2854,6 +2876,13 @@ def ppo(a) -> dict:
     critic = None
     critic_opt = None
     use_sep_critic = bool(getattr(a, "separate_critic", False) or (ck and "critic" in ck))
+    use_priv_critic = bool(
+        use_sep_critic and (
+            getattr(a, "priv_critic", False)
+            or (ck and int((ck.get("critic_cfg") or {}).get("priv_dim", 0)) > 0)
+        )
+    )
+    priv_dim = int(getattr(e, "PRIV_OBS_LEN", 128)) if use_priv_critic else 0
     if use_sep_critic:
         c_arch = str(model.cfg.get("arch", "v1"))
         c_w = int(getattr(a, "critic_width", 256))
@@ -2877,6 +2906,8 @@ def ppo(a) -> dict:
             "stage_head": True,
         }
         ccfg.setdefault("arch", "v1")
+        if use_priv_critic:
+            ccfg["priv_dim"] = priv_dim
         critic = build_model(torch, **ccfg).to(device)
         if ck and "critic" in ck:
             load_widened(torch, critic, ck["critic"])
@@ -2892,7 +2923,8 @@ def ppo(a) -> dict:
         critic_opt = torch.optim.Adam(critic.parameters(), lr=float(getattr(a, "critic_lr", 1.5e-4)), eps=1e-5)
         if ck and "critic_opt" in ck:
             critic_opt.load_state_dict(ck["critic_opt"])
-        print(f"Separate critic: w={ccfg['d']}, L={ccfg['layers']}, H={ccfg['heads']}, stage_head=True "
+        priv_tag = f", priv_dim={priv_dim} (Asymmetric PPO: Actor stays 100% fair-play)" if use_priv_critic else ""
+        print(f"Separate critic: w={ccfg['d']}, L={ccfg['layers']}, H={ccfg['heads']}, stage_head=True{priv_tag} "
               f"({sum(p.numel() for p in critic.parameters()):,} weights, lr={getattr(a, 'critic_lr', 1.5e-4):.1e}).",
               flush=True)
     pp = Parts(torch, model, value_detached=True)
@@ -2943,6 +2975,7 @@ def ppo(a) -> dict:
     buf_cards = torch.zeros(T, N, MAX_HAND, dtype=torch.bool, device=device)
     buf_logp = torch.zeros(T, N, device=device)
     buf_v = torch.zeros(T, N, N_VALUES, device=device)  # the heads' values, each in units of its spread
+    buf_priv = torch.zeros(T, N, priv_dim, dtype=torch.float16, device=device) if use_priv_critic else None
     # Small scalar rollout buffers live in CPU NumPy during play and upload ONCE after T steps (avoids ~10k tiny H2D ops).
     buf_r_np = np.zeros((T, N, N_VALUES), dtype=np.float32)
     buf_done_np = np.zeros((T, N), dtype=np.float32)
@@ -3041,6 +3074,7 @@ def ppo(a) -> dict:
                 "win_rate": won / max(len(last), 1), "win_ci": [lo, hi], "mean_ante": mean}
 
     x_np = env.observe()
+    priv_np = env.priv_observe() if use_priv_critic else None
     first = True
     while not stop["now"]:
         if seconds0 + time.time() - t_start >= a.hours * 3600:
@@ -3062,13 +3096,15 @@ def ppo(a) -> dict:
             if stop["now"]:
                 break
             x = torch.from_numpy(x_np).to(device)
+            priv = torch.from_numpy(priv_np).to(device) if use_priv_critic else None
             legal_np = guard.mask(env.legal_kinds())
             legal = torch.from_numpy(legal_np).to(device)
             was_snap = env.is_snapshot() if snap_active else np.zeros(N, dtype=bool)
             # --overlap: the GPU chooses the second half's moves while the CPU steps the first half (same moves,
             # same games; only the order of the work changes).
             (kind, slot, to, cards, logp, v), kind_np, args, done, won, refused, ante = act_and_step(
-                torch, pp, critic, env, x, legal, device, critic_bf16, split=(N // 2 if overlap else 0))
+                torch, pp, critic, env, x, legal, device, critic_bf16, split=(N // 2 if overlap else 0),
+                greedy=bool(getattr(a, "greedy_play", False)), priv=priv)
             cleared = env.cleared
             moves += 1
             blinds += cleared
@@ -3085,10 +3121,15 @@ def ppo(a) -> dict:
                 # A run cut short isn't lost: its last transition is bootstrapped with the value of where it stood
                 # (B, lab #38: a cut valued at 0 is the time-limit-as-terminal error).
                 after = torch.from_numpy(env.observe().copy()).to(device)
+                after_priv = torch.from_numpy(env.priv_observe().copy()).to(device) if use_priv_critic else None
                 idx = np.flatnonzero(cut)
                 with torch.no_grad(), ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
                     v_mod = critic if critic is not None else model
-                    _, _, cls_cut = v_mod.encode(after[idx])
+                    _, _, cls_cut = (
+                        v_mod.encode(after[idx], priv=after_priv[idx])
+                        if after_priv is not None
+                        else v_mod.encode(after[idx])
+                    )
                     v_cut = v_mod.value(cls_cut).float().cpu().numpy() * np.array(spread.sigma())
                 r_win = r_win.astype(np.float64)
                 r_win[idx] += g[idx] * v_cut[:, WIN]
@@ -3146,6 +3187,8 @@ def ppo(a) -> dict:
                     for i in fresh:
                         rec[i] = (seeds[i], [])
             buf_x[t] = x.half()
+            if buf_priv is not None:
+                buf_priv[t] = priv.half()
             buf_legal[t] = legal
             buf_kind[t], buf_slot[t], buf_to[t], buf_cards[t] = kind, slot, to, cards
             buf_logp[t], buf_v[t] = logp.float(), v.float()
@@ -3155,6 +3198,8 @@ def ppo(a) -> dict:
             buf_gamma_np[t] = g
             buf_shop_np[t] = Guard.in_shop(legal_np)
             x_np = env.observe()
+            if use_priv_critic:
+                priv_np = env.priv_observe()
             if ended.any():
                 stats["elapsed"] = seconds
                 stats["rate"] = stats["runs"] / max(seconds, 1e-9)
@@ -3170,7 +3215,12 @@ def ppo(a) -> dict:
         # Advantages (GAE) from the value of where the runs are now.
         with torch.no_grad(), ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
             v_mod = critic if critic is not None else model
-            _, _, last_cls = v_mod.encode(torch.from_numpy(x_np).to(device))
+            last_x = torch.from_numpy(x_np).to(device)
+            if use_priv_critic:
+                last_priv = torch.from_numpy(priv_np).to(device)
+                _, _, last_cls = v_mod.encode(last_x, priv=last_priv)
+            else:
+                _, _, last_cls = v_mod.encode(last_x)
             last_v = v_mod.value(last_cls).float()
         # Each head's GAE in returns (its values times its spread), discounted by each transition's own discount.
         sig = torch.tensor(spread.sigma(), device=device)
@@ -3203,6 +3253,7 @@ def ppo(a) -> dict:
                                   flat(buf_cards))
         fsh = flat(buf_shop)
         fstage = flat(buf_stage)
+        fpriv = flat(buf_priv) if buf_priv is not None else None
         flp, fadv, fret = flat(buf_logp), flat(adv), ret.reshape(T * N, N_VALUES)
         fadv = (fadv - fadv.mean()) / (fadv.std() + 1e-8)
         losses = {"policy": 0.0, "value": 0.0, "entropy": 0.0, "clip": 0.0, "kl": 0.0, "kl_brake": 0.0,
@@ -3223,7 +3274,9 @@ def ppo(a) -> dict:
         warm = state["updates"] < state.setdefault("warm_until", a.value_warmup if a.init else 0)
         # With --separate-critic, Actor NEVER gets value gradients; with --joint-value, shared backbone does after warmup.
         pp.value_detached = True if (critic is not None or warm or not getattr(a, "joint_value", False)) else False
-        batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh, fstage)
+        batch = (fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh, fstage, fpriv) if fpriv is not None else (
+            fx, fl, fk, fs, ft, fc, flp, fadv, fret, fsh, fstage
+        )
         braked = False
         brake_at = None
         breaches = 0
@@ -3712,6 +3765,10 @@ def main() -> None:
                    help="backpropagate value-head gradients into the transformer backbone after value warmup")
     p.add_argument("--separate-critic", action="store_true",
                    help="use a disjoint Critic Transformer (zero value-gradient interference with Actor)")
+    p.add_argument("--priv-critic", action="store_true",
+                   help="Asymmetric PPO: feed hidden run state (deck order, face-down, voucher, future bosses) to the training Critic only; Actor stays 100%% fair-play")
+    p.add_argument("--greedy-play", action="store_true",
+                   help="collect PPO/critic rollouts using greedy actions (for training an exact V^{pi_greedy} search critic)")
     p.add_argument("--critic-width", type=int, default=256)
     p.add_argument("--critic-layers", type=int, default=4)
     p.add_argument("--critic-heads", type=int, default=4)

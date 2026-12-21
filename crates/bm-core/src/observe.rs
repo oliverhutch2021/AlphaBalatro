@@ -958,3 +958,177 @@ pub fn fair_copy(run: &Run, salt: u64) -> Run {
     }
     c
 }
+
+/// Length of the training-only privileged critic vector (`encode_priv`).
+/// NEVER passed to any actor or evaluation policy (strictly for asymmetric PPO training critics).
+pub const PRIV_LEN: usize = 128;
+
+/// Encode hidden run state into a fixed-length vector for an Asymmetric PPO training critic.
+/// Pure read-only (`&Run`): never mutates `run` or its RNG streams.
+///
+/// Layout (128 floats):
+/// - `[0..56]`   Top 8 cards to be drawn from `run.deck` (8 x 7 floats)
+/// - `[56..68]`  Top-8 draw-pile aggregate poker/synergy stats (12 floats)
+/// - `[68..76]`  Face-down hand cards summary (8 floats)
+/// - `[76..108]` Current ante's `shop_voucher` one-hot (32 floats, even before shop reveal)
+/// - `[108..128]` Upcoming bosses peek (Ante 8 finisher one-hot [5], next-ante hazards [8], future hazards [7])
+pub fn encode_priv(run: &Run, out: &mut [f32]) {
+    debug_assert_eq!(out.len(), PRIV_LEN);
+    out.fill(0.0);
+
+    // 1. Top 8 cards in draw pile (drawn from the end of `run.deck`).
+    let mut top_suits = [0u32; 4];
+    let mut top_ranks = [0u32; 13];
+    let mut top_face = 0u32;
+    let mut top_ace = 0u32;
+    let mut top_seals = [0u32; 4]; // Gold, Red, Blue, Purple
+    let mut top_steel_glass = 0u32;
+
+    for (i, &id) in run.deck.iter().rev().take(8).enumerate() {
+        let c = run.card(id);
+        let r = rank_index(c.rank);
+        let s = suit_index(c.suit);
+        let base = i * 7;
+        out[base] = 1.0;
+        out[base + 1] = (r + 1) as f32 / 13.0;
+        out[base + 2] = (s + 1) as f32 / 4.0;
+        out[base + 3] = if c.enhancement != Enhancement::None { 1.0 } else { 0.0 };
+        let sg = matches!(c.enhancement, Enhancement::Steel | Enhancement::Glass);
+        out[base + 4] = if sg { 1.0 } else { 0.0 };
+        out[base + 5] = if c.edition != Edition::None { 1.0 } else { 0.0 };
+        out[base + 6] = if c.seal != Seal::None { 1.0 } else { 0.0 };
+
+        top_suits[s] += 1;
+        top_ranks[r] += 1;
+        if matches!(c.rank, Rank::Jack | Rank::Queen | Rank::King) {
+            top_face += 1;
+        }
+        if c.rank == Rank::Ace {
+            top_ace += 1;
+        }
+        match c.seal {
+            Seal::Gold => top_seals[0] += 1,
+            Seal::Red => top_seals[1] += 1,
+            Seal::Blue => top_seals[2] += 1,
+            Seal::Purple => top_seals[3] += 1,
+            Seal::None => {}
+        }
+        if sg {
+            top_steel_glass += 1;
+        }
+    }
+
+    // 2. Top-8 draw-pile aggregate stats [56..68].
+    for s in 0..4 {
+        out[56 + s] = top_suits[s] as f32 / 8.0;
+    }
+    out[60] = top_face as f32 / 8.0;
+    out[61] = top_ace as f32 / 8.0;
+    let pairs: u32 = top_ranks.iter().filter(|&&cnt| cnt >= 2).count() as u32;
+    out[62] = (pairs as f32 / 4.0).min(1.0);
+    for k in 0..4 {
+        out[63 + k] = (top_seals[k] as f32 / 4.0).min(1.0);
+    }
+    out[67] = (top_steel_glass as f32 / 4.0).min(1.0);
+
+    // 3. Face-down cards currently in hand [68..76].
+    let mut fd_cnt = 0u32;
+    let mut fd_suits = [0u32; 4];
+    let mut fd_face = 0u32;
+    let mut fd_enh = 0u32;
+    let mut fd_special = 0u32;
+    for &id in &run.hand {
+        let c = run.card(id);
+        if c.face_down {
+            fd_cnt += 1;
+            fd_suits[suit_index(c.suit)] += 1;
+            if matches!(c.rank, Rank::Jack | Rank::Queen | Rank::King) {
+                fd_face += 1;
+            }
+            if c.enhancement != Enhancement::None {
+                fd_enh += 1;
+            }
+            if matches!(c.enhancement, Enhancement::Steel | Enhancement::Glass)
+                || c.edition != Edition::None
+                || c.seal != Seal::None
+            {
+                fd_special += 1;
+            }
+        }
+    }
+    out[68] = (fd_cnt as f32 / 8.0).min(1.0);
+    for s in 0..4 {
+        out[69 + s] = (fd_suits[s] as f32 / 8.0).min(1.0);
+    }
+    out[73] = (fd_face as f32 / 8.0).min(1.0);
+    out[74] = (fd_enh as f32 / 8.0).min(1.0);
+    out[75] = (fd_special as f32 / 8.0).min(1.0);
+
+    // 4. Current ante's shop_voucher one-hot [76..108].
+    if let Some(v) = run.shop_voucher {
+        let idx = v.index();
+        if idx < N_VOUCHERS {
+            out[76 + idx] = 1.0;
+        }
+    }
+
+    // 5. Upcoming bosses peek [108..128] on cloned BossPool + Streams (read-only).
+    let mut bpool = run.bosses.clone();
+    let mut brng = run.rng.clone();
+    let win_ante = run.win_ante;
+    let mut finisher = if run.ante >= win_ante { Some(run.boss) } else { None };
+    let mut next_boss = None;
+    let mut future_bosses = [false; 7]; // Wall, Needle, Water, Flint, Plant, SuitDebuff, FaceDown
+
+    if run.ante < win_ante {
+        for a in (run.ante + 1)..=win_ante {
+            let b = bpool.draw(&mut brng, a, win_ante);
+            if a == run.ante + 1 {
+                next_boss = Some(b);
+            }
+            if a == win_ante {
+                finisher = Some(b);
+            } else {
+                match b {
+                    Boss::Wall => future_bosses[0] = true,
+                    Boss::Needle => future_bosses[1] = true,
+                    Boss::Water => future_bosses[2] = true,
+                    Boss::Flint => future_bosses[3] = true,
+                    Boss::Plant => future_bosses[4] = true,
+                    Boss::Club | Boss::Goad | Boss::Head | Boss::Window => future_bosses[5] = true,
+                    Boss::Fish | Boss::House | Boss::Mark | Boss::Wheel => future_bosses[6] = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(fb) = finisher {
+        match fb {
+            Boss::AmberAcorn => out[108] = 1.0,
+            Boss::CeruleanBell => out[109] = 1.0,
+            Boss::CrimsonHeart => out[110] = 1.0,
+            Boss::VerdantLeaf => out[111] = 1.0,
+            Boss::VioletVessel => out[112] = 1.0,
+            _ => {}
+        }
+    }
+    if let Some(nb) = next_boss {
+        match nb {
+            Boss::Wall => out[113] = 1.0,
+            Boss::Needle => out[114] = 1.0,
+            Boss::Water => out[115] = 1.0,
+            Boss::Flint => out[116] = 1.0,
+            Boss::Plant => out[117] = 1.0,
+            Boss::Eye | Boss::Mouth => out[118] = 1.0,
+            Boss::Club | Boss::Goad | Boss::Head | Boss::Window => out[119] = 1.0,
+            Boss::Fish | Boss::House | Boss::Mark | Boss::Wheel => out[120] = 1.0,
+            _ => {}
+        }
+    }
+    for k in 0..7 {
+        if future_bosses[k] {
+            out[121 + k] = 1.0;
+        }
+    }
+}
