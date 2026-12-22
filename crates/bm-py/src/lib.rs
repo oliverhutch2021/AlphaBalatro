@@ -969,6 +969,53 @@ impl VecEnv {
         Ok(out)
     }
 
+    /// The end of a round, searched wide (`bm_core::round_solver`): for each env index and the move `(kind, arg)` its
+    /// policy would make, `(verdict, kind, arg, before, after)`, where verdict 0 is outside (not a play or discard
+    /// with at most `max_hands` hands left), 1 sure already, 2 kept, 3 changed, and before/after are the chances of
+    /// beating the blind on the same fair copies.
+    fn solve_rounds(
+        &self,
+        py: Python<'_>,
+        env_indices: Vec<usize>,
+        kinds: Vec<i64>,
+        args: Vec<u64>,
+        max_hands: i64,
+    ) -> PyResult<Vec<(u8, i64, u64, f64, f64)>> {
+        use bm_core::round_solver::{solve, Verdict};
+        let n = env_indices.len();
+        if kinds.len() != n || args.len() != n {
+            return Err(PyValueError::new_err(
+                "env_indices, kinds, args must have equal length",
+            ));
+        }
+        if env_indices.iter().any(|&i| i >= self.envs.len()) {
+            return Err(PyValueError::new_err("env_index out of range"));
+        }
+        let envs = &self.envs;
+        let pool = self.pool.clone();
+        Ok(py.detach(|| {
+            pool.install(|| {
+                (0..n)
+                    .into_par_iter()
+                    .with_max_len(1)
+                    .map(|b| {
+                        let Some(k) = MoveKind::from_index(kinds[b]) else {
+                            return (0, kinds[b], args[b], 0.0, 0.0);
+                        };
+                        let s = solve(&envs[env_indices[b]].run, (k, args[b]), max_hands);
+                        let verdict = match s.verdict {
+                            Verdict::Outside => 0,
+                            Verdict::Sure => 1,
+                            Verdict::Kept => 2,
+                            Verdict::Changed => 3,
+                        };
+                        (verdict, s.mv.0 as i64, s.mv.1, s.before, s.after)
+                    })
+                    .collect()
+            })
+        }))
+    }
+
     /// Fork `M` 100% fair-play copies (`bm_core::observe::fair_copy`) in parallel, apply each branch's
     /// first move `(kind, arg)` + `auto_steps`, and return a non-resetting `RolloutPool` for batched search.
     fn fork_fair(

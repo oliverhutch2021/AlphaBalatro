@@ -301,6 +301,8 @@ def propose_batch_candidates(
     shop_depth: int = 1,
     parts_out: dict[tuple[int, int, int], int] | None = None,
     shop_unlock: bool = False,
+    late_top_k: int = 0,
+    late_from_ante: int = 7,
 ) -> tuple[np.ndarray, np.ndarray, list[tuple[int, bool, list[tuple[int, int, float]]]]]:
     """Single-encode greedy action + uncertainty-gated top-K candidates for `active_idx`.
     Works identically for both `PolicyV2` (`is_flat=True`) and `PolicyV1` (`is_flat=False`).
@@ -410,7 +412,7 @@ def propose_batch_candidates(
             x_np_unlock = None
             leg_ref_np_unlock = None
             gs_unlock = 0
-            if shop_unlock:
+            if shop_unlock or late_top_k > top_k:
                 x_np_unlock = x_t.cpu().numpy()
                 leg_ref_np_unlock = leg_ref.cpu().numpy()
                 gs_unlock = int(tp.layout()["global"][0])
@@ -592,8 +594,12 @@ def propose_batch_candidates(
                 if pr > best_by_move.get(key, -1.0):
                     best_by_move[key] = pr
             ranked = sorted(best_by_move.items(), key=lambda kv: kv[1], reverse=True)
+            eff_k = top_k
+            if late_top_k > top_k and x_np_unlock is not None:
+                if float(x_np_unlock[bi, gs_unlock + 6]) * 8.0 >= float(late_from_ante) - 0.5:
+                    eff_k = late_top_k
             chosen: list[tuple[int, int, float]] = [(int(def_k_np[bi]), int(def_args_np[bi]), 1.0)]
-            for (ck, ca), pr in ranked[: max(0, top_k - 1)]:
+            for (ck, ca), pr in ranked[: max(0, eff_k - 1)]:
                 chosen.append((ck, ca, pr))
             if len(chosen) >= 2:
                 search_jobs.append((bi, is_round, chosen))
@@ -833,6 +839,7 @@ def run_search(
     max_pool: int = 6144,
     blinds_tiebreak: float = 0.002,
     last_hand_from: int = 0,
+    round_solver_hands: int = 0,
     rollout_sample: bool = False,
     sig_win: float = 1.0,
     value_source: str = "blend",
@@ -840,6 +847,8 @@ def run_search(
     ply2_k: int = 2,
     stoch_expectimax: str = "none",
     shop_unlock: bool = False,
+    late_m: int = 0,
+    late_top_k: int = 0,
     watch_dir: str = "",
 ) -> dict:
     """Run GPU-saturated batch-synchronized Fair-Play Neural Search on `seeds`."""
@@ -854,6 +863,11 @@ def run_search(
         from balatro_meta.last_hand import LastHand
 
         last_hand = LastHand(tp.layout(), last_hand_from)
+    round_solver = None
+    if round_solver_hands > 0:
+        from balatro_meta.round_solver import RoundSolver
+
+        round_solver = RoundSolver(round_solver_hands)
 
     next_i = 0
     slot_seed_idx = np.full(B, -1, dtype=np.int64)
@@ -978,6 +992,8 @@ def run_search(
                 leg_sub = _guard_mask_subset(guard, fast_idx, env.legal_kinds_subset(fast_idx))
                 k_sub, a_sub = _batched_greedy_act(torch, pp, device, x_sub, leg_sub, micro=micro, greedy=True)
                 _last_hand_check_subset(last_hand, env, fast_idx, x_sub, k_sub, a_sub, slot_seed_idx)
+                if round_solver is not None:
+                    round_solver.check_subset(env, fast_idx, k_sub, a_sub, slot_seed_idx)
                 handle_step_subset(fast_idx, k_sub, a_sub, leg_sub)
                 total_decisions += len(fast_idx)
                 continue
@@ -1004,21 +1020,25 @@ def run_search(
                 round_samples=round_samples,
                 shop_depth=shop_depth,
                 shop_unlock=shop_unlock,
+                late_top_k=late_top_k,
+                late_from_ante=full_from_ante,
             )
 
             contested_local: set[int] = set()
             for loc_b, is_round, clist in local_jobs:
                 contested_local.add(loc_b)
                 bi = cand_idx[loc_b]
+                ante_bi = int(antes_buf[bi])
+                m_job = late_m if (late_m > 0 and ante_bi >= full_from_ante) else m_copies
                 queued_search[bi] = (
                     int(k_sub[loc_b]),
                     int(a_sub[loc_b]),
                     is_round,
                     clist,
                     leg_sub[loc_b].copy(),
-                    int(antes_buf[bi]),
+                    ante_bi,
                 )
-                queued_branches += len(clist) * m_copies
+                queued_branches += len(clist) * m_job
 
             step_pos = [j for j in range(len(cand_idx)) if j not in contested_local]
             if step_pos:
@@ -1028,6 +1048,8 @@ def run_search(
                 k_step = k_sub[step_pos]
                 a_step = a_sub[step_pos]
                 _last_hand_check_subset(last_hand, env, step_idx, x_step, k_step, a_step, slot_seed_idx)
+                if round_solver is not None:
+                    round_solver.check_subset(env, step_idx, k_step, a_step, slot_seed_idx)
                 handle_step_subset(step_idx, k_step, a_step, leg_step)
                 total_decisions += len(step_idx)
                 if queued_branches < max_pool:
@@ -1045,15 +1067,16 @@ def run_search(
             f_args: list[int] = []
             f_salts: list[int] = []
             f_antes: list[int] = []
-            job_spans: list[tuple[int, bool, list[tuple[int, int, float]], int]] = []
+            job_spans: list[tuple[int, bool, list[tuple[int, int, float]], int, int]] = []
 
             for qi, bi in enumerate(q_envs):
                 def_k, def_arg, is_round, clist, leg_row, ante_b = queued_search[bi]
                 q_kinds[qi] = def_k
                 q_args[qi] = np.uint64(def_arg)
                 q_leg[qi] = leg_row
-                salts = [salt_counter + m for m in range(m_copies)]
-                salt_counter += m_copies
+                m_job = late_m if (late_m > 0 and ante_b >= full_from_ante) else m_copies
+                salts = [salt_counter + m for m in range(m_job)]
+                salt_counter += m_job
                 start = len(f_envs)
                 for ck, carg, _ in clist:
                     for s in salts:
@@ -1062,7 +1085,7 @@ def run_search(
                         f_args.append(carg)
                         f_salts.append(s)
                         f_antes.append(ante_b)
-                job_spans.append((qi, is_round, clist, start))
+                job_spans.append((qi, is_round, clist, start, m_job))
 
             queued_search.clear()
             queued_branches = 0
@@ -1101,8 +1124,8 @@ def run_search(
                         tp.SELL_CONSUMABLE,
                     )
                     rep_slots: list[int] = []
-                    rep_meta: list[tuple[int, int, int, int, int]] = []  # (bi, k1, a1, s0, ante_b)
-                    for qi, is_round, clist, start in job_spans:
+                    rep_meta: list[tuple[int, int, int, int, int, int]] = []  # (bi, k1, a1, s0, ante_b, m_job)
+                    for qi, is_round, clist, start, m_job in job_spans:
                         if is_round:
                             continue
                         bi = q_envs[qi]
@@ -1110,10 +1133,10 @@ def run_search(
                         for j, (ck, carg, _) in enumerate(clist):
                             if ck not in det_shop_kinds:
                                 continue
-                            s0 = start + j * m_copies
+                            s0 = start + j * m_job
                             if p_done[s0] == 0 and p_ref[s0] == 0 and int(p_phase[s0]) == PHASE_SHOP:
                                 rep_slots.append(s0)
-                                rep_meta.append((bi, int(ck), int(carg), s0, ante_b))
+                                rep_meta.append((bi, int(ck), int(carg), s0, ante_b, m_job))
 
                     if rep_slots:
                         m_rep = len(rep_slots)
@@ -1141,8 +1164,8 @@ def run_search(
                         )
                         for loc_r, _, clist2 in jobs2:
                             if len(clist2) >= 2:
-                                bi, k1, a1, s0, ante_b = rep_meta[loc_r]
-                                salts_s0 = f_salts[s0 : s0 + m_copies]
+                                bi, k1, a1, s0, ante_b, m_job = rep_meta[loc_r]
+                                salts_s0 = f_salts[s0 : s0 + m_job]
                                 for k2, a2, _ in clist2[1:]:
                                     ply2_plan.append((bi, k1, a1, s0, salts_s0, int(k2), int(a2), ante_b))
 
@@ -1152,7 +1175,7 @@ def run_search(
                     cand_s_slots: list[int] = []
                     cand_s_phases: list[int] = []
                     cand_s_antes: list[int] = []
-                    for qi, is_round, clist, start in job_spans:
+                    for qi, is_round, clist, start, m_job in job_spans:
                         ante_b = int(f_antes[start])
                         for j, (ck, carg, _) in enumerate(clist):
                             want_this = (
@@ -1162,8 +1185,8 @@ def run_search(
                             )
                             if not want_this:
                                 continue
-                            s0 = start + j * m_copies
-                            for m_i in range(m_copies):
+                            s0 = start + j * m_job
+                            for m_i in range(m_job):
                                 s_idx = s0 + m_i
                                 if p_done[s_idx] != 0 or p_ref[s_idx] != 0:
                                     continue
@@ -1248,7 +1271,9 @@ def run_search(
                 f2_antes: list[int] = []
                 k2_step: list[int] = []
                 a2_step: list[int] = []
+                ply2_offsets: list[int] = []
                 for bi, k1, a1, s0, salts_s0, k2, a2, ante_b in ply2_plan:
+                    ply2_offsets.append(len(f2_envs))
                     for s in salts_s0:
                         f2_envs.append(bi)
                         f2_kinds.append(k1)
@@ -1286,7 +1311,7 @@ def run_search(
                     for p_i, (bi, k1, a1, s0, salts_s0, k2, a2, ante_b) in enumerate(ply2_plan):
                         if k2 not in det_shop_kinds:
                             continue
-                        off = p_i * m_copies
+                        off = ply2_offsets[p_i]
                         if p2_done[off] == 0 and p2_ref[off] == 0 and int(p2_phase[off]) == PHASE_SHOP:
                             rep3_slots.append(off)
                             rep3_meta.append((p_i, bi, k1, a1, k2, a2, salts_s0, ante_b))
@@ -1341,7 +1366,9 @@ def run_search(
                 if ply3_plan:
                     f3_envs, f3_kinds, f3_args, f3_salts, f3_antes = [], [], [], [], []
                     k3_2, a3_2, k3_3, a3_3 = [], [], [], []
+                    ply3_offsets: list[int] = []
                     for _, bi, k1, a1, k2, a2, salts_s0, k3, a3, ante_b in ply3_plan:
+                        ply3_offsets.append(len(f3_envs))
                         for s in salts_s0:
                             f3_envs.append(bi)
                             f3_kinds.append(k1)
@@ -1377,21 +1404,27 @@ def run_search(
                         sig_win=sig_win,
                         value_source=value_source,
                     )
-                    for j3, (p_i, _, _, _, _, _, _, _, _, _) in enumerate(ply3_plan):
-                        o3 = j3 * m_copies
-                        o2 = p_i * m_copies
-                        sc3 = scores3[o3 : o3 + m_copies]
-                        if not ref3[o3 : o3 + m_copies].any() and float(sc3.mean()) > float(scores2[o2 : o2 + m_copies].mean()):
-                            scores2[o2 : o2 + m_copies] = sc3
+                    for j3, (p_i, _, _, _, _, _, salts_s0, _, _, _) in enumerate(ply3_plan):
+                        m_p = len(salts_s0)
+                        o3 = ply3_offsets[j3]
+                        o2 = ply2_offsets[p_i]
+                        sc3 = scores3[o3 : o3 + m_p]
+                        if not ref3[o3 : o3 + m_p].any() and float(sc3.mean()) > float(scores2[o2 : o2 + m_p].mean()):
+                            scores2[o2 : o2 + m_p] = sc3
                             ply2_improved += 1
-                for p_i, (_, _, _, s0, _, _, _, _) in enumerate(ply2_plan):
-                    off = p_i * m_copies
-                    sc2 = scores2[off : off + m_copies]
-                    if ref2[off : off + m_copies].any():
+                boosted_s0: set[int] = set()
+                for p_i, (_, _, _, s0, salts_s0, _, _, _) in enumerate(ply2_plan):
+                    m_p = len(salts_s0)
+                    off = ply2_offsets[p_i]
+                    sc2 = scores2[off : off + m_p]
+                    if ref2[off : off + m_p].any():
                         continue
-                    if float(sc2.mean()) > float(scores[s0 : s0 + m_copies].mean()):
-                        scores[s0 : s0 + m_copies] = sc2
+                    if float(sc2.mean()) > float(scores[s0 : s0 + m_p].mean()):
+                        scores[s0 : s0 + m_p] = sc2
                         ply2_improved += 1
+                        boosted_s0.add(s0)
+            else:
+                boosted_s0 = set()
 
             # Back up per-copy Stochastic Expectimax values: scores[s] = max(V_greedy(s), V_alt2(s))
             if pool_stoch2 is not None:
@@ -1420,25 +1453,25 @@ def run_search(
                         ply2_improved += 1
 
             confirm_jobs: list[tuple[int, int, bool, int, int, int, int, int]] = []
-            for qi, is_round, clist, start in job_spans:
-                def_scores = scores[start : start + m_copies]
-                def_ref = refused_init[start : start + m_copies].any()
+            for qi, is_round, clist, start, m_job in job_spans:
+                def_scores = scores[start : start + m_job]
+                def_ref = refused_init[start : start + m_job].any()
                 best_j = 0
                 best_mean = float(def_scores.mean()) if not def_ref else -1e9
                 def_mean = best_mean
                 best_t = 0.0
 
                 for j in range(1, len(clist)):
-                    s0 = start + j * m_copies
-                    c_scores = scores[s0 : s0 + m_copies]
-                    if refused_init[s0 : s0 + m_copies].any():
+                    s0 = start + j * m_job
+                    c_scores = scores[s0 : s0 + m_job]
+                    if refused_init[s0 : s0 + m_job].any():
                         continue
                     c_mean = float(c_scores.mean())
                     if c_mean > best_mean:
                         diff = c_scores - def_scores
-                        sd = float(diff.std(ddof=1)) if m_copies > 1 else 0.0
+                        sd = float(diff.std(ddof=1)) if m_job > 1 else 0.0
                         t_stat = (
-                            (float(diff.mean()) / (sd / math.sqrt(m_copies)))
+                            (float(diff.mean()) / (sd / math.sqrt(m_job)))
                             if sd > 1e-9
                             else (1e9 if c_mean > def_mean else 0.0)
                         )
@@ -1449,7 +1482,8 @@ def run_search(
 
                 if best_j != 0 and (best_mean - def_mean) >= min_margin and best_t >= min_t:
                     stage1_passed += 1
-                    if confirm_m > 0:
+                    best_s0 = start + best_j * m_job
+                    if confirm_m > 0 and best_s0 not in boosted_s0:
                         bi = q_envs[qi]
                         ante_b = int(f_antes[start])
                         confirm_jobs.append(
@@ -1516,7 +1550,7 @@ def run_search(
                     d_mean = float(diff.mean())
                     sd = float(diff.std(ddof=1)) if confirm_m > 1 else 0.0
                     t_stat = (d_mean / (sd / math.sqrt(confirm_m))) if sd > 1e-9 else (1e9 if d_mean > 0 else 0.0)
-                    if d_mean >= min_margin and t_stat >= confirm_t:
+                    if d_mean >= 0.5 * min_margin and t_stat >= confirm_t:
                         q_kinds[qi] = ck
                         q_args[qi] = np.uint64(ca)
                         overridden_decisions += 1
@@ -1528,6 +1562,8 @@ def run_search(
             if last_hand is not None:
                 x_q = env.observe_subset(q_envs)
                 _last_hand_check_subset(last_hand, env, q_envs, x_q, q_kinds, q_args, slot_seed_idx)
+            if round_solver is not None:
+                round_solver.check_subset(env, q_envs, q_kinds, q_args, slot_seed_idx)
 
             handle_step_subset(q_envs, q_kinds, q_args, q_leg)
             total_decisions += len(q_envs)
@@ -1590,6 +1626,10 @@ def run_search(
             "counts": dict(last_hand.counts),
             "games_changed": len(last_hand.changed),
         }
+    if round_solver is not None:
+        res["round_solver"] = round_solver.summary()
+    # Each seed's ending in seed order, so two reports on the same seeds can be set against each other run by run.
+    res["won_by_seed"] = "".join("Y" if w else "N" for w in won_arr)
     return res
 
 
@@ -1622,6 +1662,8 @@ def main() -> None:
     p.add_argument("--max-rollout-steps", type=int, default=350, help="Max steps for full-run rollouts")
     p.add_argument("--round-samples", type=int, default=2, help="Extra stochastic samples to propose round alts")
     p.add_argument("--last-hand-from", type=int, default=0, help="Enable exact LastHand solver from this ante (0=off)")
+    p.add_argument("--round-solver", type=int, default=0,
+                   help="Search every play and discard on fair copies with at most this many hands left (0=off)")
     p.add_argument("--rollout-sample", action="store_true", help="Sample rollout policy instead of greedy")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--compare-greedy", action="store_true", help="Run paired greedy zero-search baseline on same seeds")
@@ -1632,7 +1674,11 @@ def main() -> None:
     p.add_argument("--stoch-expectimax", default="none", choices=("none", "macro", "both"),
                    help="True per-copy Stochastic Expectimax via Rust clone_and_step (macro=OpenBooster/Reroll, both=+Round)")
     p.add_argument("--shop-unlock", action="store_true",
-                   help="Unlock REROLL/OPEN_BOOSTER/BUY candidates when leaving shop rich (>=$15) or in Ante 8 (>=$5)")
+                   help="Unlock REROLL/OPEN_BOOSTER/BUY candidates when leaving shop in Ante 8 (>=$5)")
+    p.add_argument("--late-m", type=int, default=0,
+                   help="Optional higher M copies for exact full-run rollouts at ante >= full_from_ante (e.g. 128)")
+    p.add_argument("--late-top-k", type=int, default=0,
+                   help="Optional wider top_k at ante >= full_from_ante (e.g. 4)")
     p.add_argument("--out", default="", help="Optional JSON report path")
     a = p.parse_args()
 
@@ -1713,6 +1759,7 @@ def main() -> None:
         max_pool=a.max_pool,
         blinds_tiebreak=a.blinds_tiebreak,
         last_hand_from=a.last_hand_from,
+        round_solver_hands=a.round_solver,
         rollout_sample=a.rollout_sample,
         sig_win=sig_win,
         value_source=a.value_source,
@@ -1720,6 +1767,8 @@ def main() -> None:
         ply2_k=a.ply2_k,
         stoch_expectimax=a.stoch_expectimax,
         shop_unlock=a.shop_unlock,
+        late_m=a.late_m,
+        late_top_k=a.late_top_k,
         watch_dir=a.watch_dir,
     )
     lo, hi = wilson_ci95(search_res["wins"], search_res["n"])

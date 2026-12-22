@@ -25,6 +25,7 @@ pub mod observe;
 pub mod packs;
 pub mod planner;
 pub mod poker;
+pub mod round_solver;
 pub mod run;
 pub mod scenario;
 pub mod scoring;
