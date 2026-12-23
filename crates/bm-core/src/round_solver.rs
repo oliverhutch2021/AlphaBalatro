@@ -220,8 +220,56 @@ fn chance(r: &Run, m: Move, from: u64, n: u64, inner: u64) -> Option<f64> {
     Some(wins as f64 / n as f64)
 }
 
+/// Search budget for `solve_with`.
+#[derive(Clone, Copy, Debug)]
+struct Budget {
+    sure: u64,
+    screen: u64,
+    kept: usize,
+    look: u64,
+    final_k: usize,
+    confirm: u64,
+    inner: u64,
+    margin: f64,
+    z: f64,
+}
+
+const FULL_BUDGET: Budget = Budget {
+    sure: SURE,
+    screen: SCREEN,
+    kept: KEPT,
+    look: LOOK,
+    final_k: FINAL,
+    confirm: CONFIRM,
+    inner: INNER,
+    margin: MARGIN,
+    z: Z,
+};
+
+/// Fast budget (~7x faster) for PPO rollout assistance and imitation.
+const FAST_BUDGET: Budget = Budget {
+    sure: 8,
+    screen: 6,
+    kept: 5,
+    look: 8,
+    final_k: 3,
+    confirm: 24,
+    inner: 2,
+    margin: 0.05,
+    z: 1.8,
+};
+
 /// The move to make instead of the policy's `made`, with at most `max_hands` hands left.
 pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
+    solve_with(run, made, max_hands, FULL_BUDGET)
+}
+
+/// Faster fair-play solver for PPO rollout assistance (~7x faster than `solve`).
+pub fn solve_fast(run: &Run, made: Move, max_hands: i64) -> Solved {
+    solve_with(run, made, max_hands, FAST_BUDGET)
+}
+
+fn solve_with(run: &Run, made: Move, max_hands: i64, b: Budget) -> Solved {
     let keep = |verdict, p| Solved {
         verdict,
         mv: made,
@@ -238,7 +286,7 @@ pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
     let mut x = Vec::new();
     encode(&screen(run), &mut x);
     let salt = crate::learner::screen_salt(&x) ^ 0x2A4D_501E;
-    match chance(run, made, salt, SURE, 0) {
+    match chance(run, made, salt, b.sure, 0) {
         None => return keep(Verdict::Outside, 0.0),
         Some(p) if p >= 1.0 => return keep(Verdict::Sure, 1.0),
         _ => {}
@@ -251,14 +299,14 @@ pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
                 if (k, m) == made || (k == MoveKind::Discard && run.discards_left <= 0) {
                     continue;
                 }
-                if let Some(p) = chance(run, (k, m), salt, SCREEN, 0) {
+                if let Some(p) = chance(run, (k, m), salt, b.screen, 0) {
                     wide.push((p, (k, m)));
                 }
             }
         }
         wide.sort_by(|a, b| b.0.total_cmp(&a.0));
     }
-    let mut tried: Vec<Move> = wide.into_iter().take(KEPT).map(|w| w.1).collect();
+    let mut tried: Vec<Move> = wide.into_iter().take(b.kept).map(|w| w.1).collect();
     let best = quick_best(&look);
     for p in options_for(&look) {
         let m = plan_move(&look, p, best);
@@ -277,7 +325,7 @@ pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
         }
     }
     let second = (salt >> 1).wrapping_add(1 << 20);
-    let look_at = |m: Move, half: u64| chance(run, m, second + half * LOOK, LOOK, INNER);
+    let look_at = |m: Move, half: u64| chance(run, m, second + half * b.look, b.look, b.inner);
     let mut looked: Vec<(f64, Move)> = tried
         .into_iter()
         .filter_map(|m| Some((look_at(m, 0)?, m)))
@@ -285,7 +333,7 @@ pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
     looked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let own = (look_at(made, 0).unwrap_or(0.0) + look_at(made, 1).unwrap_or(0.0)) / 2.0;
     let mut top = (own, made);
-    for (first, m) in looked.into_iter().take(FINAL) {
+    for (first, m) in looked.into_iter().take(b.final_k) {
         let p = (first + look_at(m, 1).unwrap_or(0.0)) / 2.0;
         if p > top.0 {
             top = (p, m);
@@ -295,18 +343,18 @@ pub fn solve(run: &Run, made: Move, max_hands: i64) -> Solved {
         return keep(Verdict::Kept, own);
     }
     let third = salt.wrapping_add(1 << 21);
-    let (mut a, mut b, mut gained, mut lost) = (0u64, 0u64, 0u64, 0u64);
-    for s in 0..CONFIRM {
-        let x = try_on(run, made, third.wrapping_add(s), INNER) == Some(true);
-        let y = try_on(run, top.1, third.wrapping_add(s), INNER) == Some(true);
+    let (mut a, mut b_wins, mut gained, mut lost) = (0u64, 0u64, 0u64, 0u64);
+    for s in 0..b.confirm {
+        let x = try_on(run, made, third.wrapping_add(s), b.inner) == Some(true);
+        let y = try_on(run, top.1, third.wrapping_add(s), b.inner) == Some(true);
         a += u64::from(x);
-        b += u64::from(y);
+        b_wins += u64::from(y);
         gained += u64::from(y && !x);
         lost += u64::from(x && !y);
     }
-    let (before, after) = (a as f64 / CONFIRM as f64, b as f64 / CONFIRM as f64);
+    let (before, after) = (a as f64 / b.confirm as f64, b_wins as f64 / b.confirm as f64);
     let net = gained as f64 - lost as f64;
-    if after - before >= MARGIN && net >= Z * ((gained + lost) as f64).sqrt() {
+    if after - before >= b.margin && net >= b.z * ((gained + lost) as f64).sqrt() {
         Solved {
             verdict: Verdict::Changed,
             mv: top.1,

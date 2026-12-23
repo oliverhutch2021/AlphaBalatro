@@ -176,6 +176,8 @@ def ppo_grads(
     autocast_fn: Any = None,
     critic_bf16: bool = False,
     shop_uni_coef: float = 0.0,
+    fovr: Any = None,
+    solver_bc_coef: float = 0.0,
 ) -> dict[str, float]:
     """Accumulate PPO gradients over minibatch `mb` in `micro`-sized chunks with ONE GPU->CPU sync."""
     if autocast_fn is None:
@@ -191,6 +193,7 @@ def ppo_grads(
         dual_clip=dual_clip,
         stage_coef=stage_coef,
         shop_uni_coef=shop_uni_coef,
+        solver_bc_coef=solver_bc_coef,
     )
     critic_spec: CriticSpec = (
         DisjointCritic(critic, bf16=critic_bf16) if critic is not None else SharedCritic(detached=pp.value_detached)
@@ -230,13 +233,20 @@ def ppo_grads(
             c_cls = pp.last_cls
             v = v_actor
 
+        ovr_sub = fovr[sub] if fovr is not None else None
         log_ratio = (lp - flp[sub]).clamp(-20.0, 20.0)
+        if ovr_sub is not None:
+            log_ratio = torch.where(ovr_sub, torch.zeros_like(log_ratio), log_ratio)
         ratio = torch.exp(log_ratio)
         adv = fadv[sub]
         surr = torch.min(ratio * adv, ratio.clamp(1.0 - cfg.clip, 1.0 + cfg.clip) * adv)
         if cfg.dual_clip > 0.0:
             surr = torch.where(adv < 0, torch.max(surr, cfg.dual_clip * adv), surr)
-        pg = -surr.mean()
+        if ovr_sub is not None:
+            keep_f = (~ovr_sub).float()
+            pg = -(surr * keep_f).sum() / keep_f.sum().clamp_min(1.0)
+        else:
+            pg = -surr.mean()
         vl = ((v - fret[sub]) ** 2).sum(-1).mean()
         el = ent.mean()
 
@@ -245,7 +255,14 @@ def ppo_grads(
         fk_sub = fk[sub]
         is_free = (fk_sub == MOVE_CARD) | (fk_sub == MOVE_JOKER)
         ew = torch.where(is_free, torch.zeros_like(ew), ew)
+        if ovr_sub is not None:
+            ew = torch.where(ovr_sub, torch.zeros_like(ew), ew)
         loss = cfg.value_coef * vl if cfg.warm else pg + cfg.value_coef * vl - cfg.ent_coef * ew.mean()
+        if not cfg.warm and cfg.solver_bc_coef > 0.0 and ovr_sub is not None:
+            ovr_f = ovr_sub.float()
+            ovr_n = ovr_f.sum()
+            bc_loss = -(lp.clamp_min(-15.0) * ovr_f).sum() / ovr_n.clamp_min(1.0)
+            loss = loss + cfg.solver_bc_coef * bc_loss * (ovr_n > 0).float()
         if not cfg.warm and cfg.shop_uni_coef > 0.0 and fsh_sub is not None:
             uni_ce = getattr(pp, "last_uni_ce", None)
             if uni_ce is not None:

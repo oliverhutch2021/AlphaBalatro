@@ -2515,7 +2515,7 @@ def choose_moves(torch, pp, critic, x, legal, device, critic_bf16: bool = False,
 
 
 def act_and_step(torch, pp, critic, env, x, legal, device, critic_bf16: bool = False, split: int = 0,
-                 greedy: bool = False, priv=None):
+                 greedy: bool = False, priv=None, round_solver_hands: int = 0, ovr_out: np.ndarray | None = None):
     """Choose every game's move and play it. With `split` (0 < split < n) the work is overlapped: the first half's
     moves (games `:split`) are chosen and copied back, the second half's are queued on the GPU, and the first half
     is played on the CPU (`env.step_range`, which lets go of Python's lock) while the GPU works on the second; then
@@ -2523,12 +2523,45 @@ def act_and_step(torch, pp, critic, env, x, legal, device, critic_bf16: bool = F
     changes. Returns ((kind, slot, to, cards, logp, v) on the device for all n, kind_np, args, done, won, refused,
     ante)."""
     n = x.shape[0]
+    if ovr_out is not None:
+        ovr_out.fill(False)
+    if round_solver_hands > 0:
+        split = 0
     if split and not hasattr(getattr(env, "_env", None), "step_range"):
         split = 0  # an engine built before step_range: play in one piece
     if split <= 0 or split >= n:
         parts, packed = choose_moves(torch, pp, critic, x, legal, device, critic_bf16, greedy, priv=priv)
         k = packed.cpu().numpy()
         args = to_moves(k[:, 0], k[:, 1], k[:, 2], k[:, 3])
+        if round_solver_hands > 0:
+            rows = [int(i) for i in range(n) if k[i, 0] in (PLAY, DISCARD)]
+            if rows:
+                solved = env._env.solve_rounds_fast(
+                    rows, [int(k[i, 0]) for i in rows], [int(args[i]) for i in rows], round_solver_hands
+                )
+                chg_i, chg_k, chg_a = [], [], []
+                for idx_r, (verdict, nk, na, _b, _a) in zip(rows, solved, strict=True):
+                    if verdict == 3:
+                        k[idx_r, 0] = nk
+                        args[idx_r] = np.uint64(na)
+                        chg_i.append(idx_r)
+                        chg_k.append(nk)
+                        chg_a.append(na)
+                if chg_i:
+                    if ovr_out is not None:
+                        ovr_out[chg_i] = True
+                    tp_chg = to_parts(np.asarray(chg_k, dtype=np.int64), np.asarray(chg_a, dtype=np.uint64))
+                    idx_t = torch.tensor(chg_i, dtype=torch.long, device=device)
+                    kind_t, slot_t, to_t, cards_t, logp_t, v_t = parts
+                    kind_t = kind_t.clone()
+                    slot_t = slot_t.clone()
+                    to_t = to_t.clone()
+                    cards_t = cards_t.clone()
+                    kind_t[idx_t] = torch.from_numpy(tp_chg["kind"]).to(device)
+                    slot_t[idx_t] = torch.from_numpy(tp_chg["slot"]).to(device)
+                    to_t[idx_t] = torch.from_numpy(tp_chg["to"]).to(device)
+                    cards_t[idx_t] = torch.from_numpy(tp_chg["cards"]).to(device)
+                    parts = (kind_t, slot_t, to_t, cards_t, logp_t, v_t)
         _, done, won, refused, ante = env.step(k[:, 0], args)
         return parts, k[:, 0], args, done, won, refused, ante
     priv_a = priv[:split] if priv is not None else None
@@ -2560,11 +2593,12 @@ parse_stakes = ppo_mod.parse_stakes
 
 def ppo_grads(torch, pp, batch, mb, micro: int, device, clip: float, value_coef: float, ent_coef: float,
               warm: bool, shop_ent_mult: float = 1.0, dual_clip: float = 0.0, stage_coef: float = 0.0,
-              critic=None, critic_bf16: bool = False, shop_uni_coef: float = 0.0) -> dict:
+              critic=None, critic_bf16: bool = False, shop_uni_coef: float = 0.0,
+              fovr=None, solver_bc_coef: float = 0.0) -> dict:
     return ppo_mod.ppo_grads(
         torch, pp, batch, mb, micro, device, clip, value_coef, ent_coef,
         warm, shop_ent_mult, dual_clip, stage_coef, critic=critic, autocast_fn=autocast,
-        critic_bf16=critic_bf16, shop_uni_coef=shop_uni_coef,
+        critic_bf16=critic_bf16, shop_uni_coef=shop_uni_coef, fovr=fovr, solver_bc_coef=solver_bc_coef,
     )
 
 
@@ -2982,6 +3016,11 @@ def ppo(a) -> dict:
     buf_gamma_np = np.ones((T, N), dtype=np.float32)
     buf_shop_np = np.zeros((T, N), dtype=np.bool_)
     buf_stage_np = np.full((T, N), -1, dtype=np.int8)
+    rs_rollout = int(getattr(a, "round_solver_rollout", 0))
+    buf_ovr_np = np.zeros((T, N), dtype=np.bool_) if rs_rollout > 0 else None
+    ovr_step_np = np.zeros(N, dtype=np.bool_) if rs_rollout > 0 else None
+    if rs_rollout > 0:
+        print(f"Round-Solver-Assisted PPO enabled: max_hands={rs_rollout}, solver_bc_coef={float(getattr(a, 'solver_bc_coef', 0.15))}", flush=True)
     overlap = bool(getattr(a, "overlap", False)) and N >= 2
     if overlap and not hasattr(env._env, "step_range"):
         overlap = False
@@ -3104,7 +3143,8 @@ def ppo(a) -> dict:
             # same games; only the order of the work changes).
             (kind, slot, to, cards, logp, v), kind_np, args, done, won, refused, ante = act_and_step(
                 torch, pp, critic, env, x, legal, device, critic_bf16, split=(N // 2 if overlap else 0),
-                greedy=bool(getattr(a, "greedy_play", False)), priv=priv)
+                greedy=bool(getattr(a, "greedy_play", False)), priv=priv,
+                round_solver_hands=rs_rollout, ovr_out=ovr_step_np)
             cleared = env.cleared
             moves += 1
             blinds += cleared
@@ -3197,6 +3237,8 @@ def ppo(a) -> dict:
             buf_done_np[t] = ended
             buf_gamma_np[t] = g
             buf_shop_np[t] = Guard.in_shop(legal_np)
+            if buf_ovr_np is not None and ovr_step_np is not None:
+                buf_ovr_np[t] = ovr_step_np
             x_np = env.observe()
             if use_priv_critic:
                 priv_np = env.priv_observe()
@@ -3212,6 +3254,7 @@ def ppo(a) -> dict:
         buf_gamma = torch.from_numpy(buf_gamma_np).to(device)
         buf_shop = torch.from_numpy(buf_shop_np).to(device)
         buf_stage = torch.from_numpy(buf_stage_np).to(device)
+        buf_ovr = torch.from_numpy(buf_ovr_np).to(device) if buf_ovr_np is not None else None
         # Advantages (GAE) from the value of where the runs are now.
         with torch.no_grad(), ppo_mod.critic_autocast(torch, device, critic_bf16, autocast):
             v_mod = critic if critic is not None else model
@@ -3253,6 +3296,7 @@ def ppo(a) -> dict:
                                   flat(buf_cards))
         fsh = flat(buf_shop)
         fstage = flat(buf_stage)
+        fovr = flat(buf_ovr) if buf_ovr is not None else None
         fpriv = flat(buf_priv) if buf_priv is not None else None
         flp, fadv, fret = flat(buf_logp), flat(adv), ret.reshape(T * N, N_VALUES)
         fadv = (fadv - fadv.mean()) / (fadv.std() + 1e-8)
@@ -3309,7 +3353,8 @@ def ppo(a) -> dict:
                         got = ppo_grads(torch, pp, batch, perm[k:k + a.minibatch], a.micro, device, a.clip,
                                         a.value_coef, cur_ent_coef, warm, a.shop_ent_mult, a.dual_clip,
                                         float(getattr(a, "stage_coef", 0.0)), critic=critic, critic_bf16=critic_bf16,
-                                        shop_uni_coef=float(getattr(a, "shop_uni_coef", 0.0)))
+                                        shop_uni_coef=float(getattr(a, "shop_uni_coef", 0.0)),
+                                        fovr=fovr, solver_bc_coef=float(getattr(a, "solver_bc_coef", 0.15)))
                         if device.type == "cuda" and a.micro > 256:
                             # Clear of the card's memory (lab #38): what the allocator holds is checked after every
                             # minibatch, and past 85% of the card the micro-batch halves at once. Past the card WSL
@@ -3769,6 +3814,10 @@ def main() -> None:
                    help="Asymmetric PPO: feed hidden run state (deck order, face-down, voucher, future bosses) to the training Critic only; Actor stays 100%% fair-play")
     p.add_argument("--greedy-play", action="store_true",
                    help="collect PPO/critic rollouts using greedy actions (for training an exact V^{pi_greedy} search critic)")
+    p.add_argument("--round-solver-rollout", type=int, default=0,
+                   help="assist PPO rollouts with fast fair-play round_solver for hands_left <= N (0=off)")
+    p.add_argument("--solver-bc-coef", type=float, default=0.15,
+                   help="auxiliary supervised BC loss weight on round_solver-overridden rollout steps")
     p.add_argument("--critic-width", type=int, default=256)
     p.add_argument("--critic-layers", type=int, default=4)
     p.add_argument("--critic-heads", type=int, default=4)

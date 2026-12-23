@@ -112,3 +112,4 @@ class PpoStepConfig:
     dual_clip: float = 0.0
     stage_coef: float = 0.0
     shop_uni_coef: float = 0.0
+    solver_bc_coef: float = 0.0
