@@ -776,3 +776,16 @@ def test_az_search_eos_lockstep_runs_cleanly(tmp_path):
     d = np.load(shards[0])
     assert d["obs"].shape[0] == res["total_decisions"]
     assert d["obs"].dtype == np.float16
+
+    # 3. End-to-end AlphaZero Iteration-1 PolicyV2 trainer loads recorded shards & saves loadable checkpoint
+    import train_az_iter as tai
+
+    out_dir = tmp_path / "az_iter_out"
+    tr_res = tai.train_az_iteration(
+        torch, rec_dir, out_dir, dev, arch="v2", width=32, layers=1, heads=2, ff=64,
+        epochs=1, batch=64, micro=32, lr=1e-3, eval_runs=2, eval_base=123456, threads=2, seed=7,
+    )
+    assert (out_dir / "best.pt").exists()
+    assert len(tr_res["history"]) == 1
+    m_loaded, pp_loaded, _, _ = az.load_policy_and_critic(torch, out_dir / "best.pt", dev)
+    assert m_loaded.arch == "v2" and pp_loaded is not None
