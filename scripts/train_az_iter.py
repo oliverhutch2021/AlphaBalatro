@@ -148,25 +148,30 @@ def train_az_iteration(
 
                     with torch.amp.autocast("cuda" if use_bf16 else "cpu", dtype=torch.bfloat16, enabled=use_bf16):
                         lp, _, _ = pp.evaluate(x, leg, ki, si_m, ti, ci)
+                        if getattr(model, "has_stage_head", False):
+                            st_ce = F.cross_entropy(model.stage_logits(pp.last_cls).float(), yst, reduction="sum")
+                        else:
+                            st_ce = torch.zeros((), device=device)
                         gk, gs_p, gt, gc, _, _ = pp.act(x, leg, greedy=True, skip_value=True)
-                        _, _, cls = model.encode(x)
-                        st_ce = F.cross_entropy(model.stage_logits(cls).float(), yst, reduction="sum")
 
                     same = (gk == ki) & (gs_p == si_m) & (gt == ti) & (gc == ci).all(1)
-                    neg_lp = -lp.float()
-                    m_mac = ~ir
-                    n_all += e - s
+                    lp_f = lp.float()
+                    valid_pi = lp_f > -50.0
+                    neg_lp = torch.where(valid_pi, -lp_f, torch.zeros_like(lp_f))
+                    m_mac = (~ir) & valid_pi
+                    m_rnd = ir & valid_pi
+                    n_all += int(valid_pi.sum().item())
                     nll_all += float(neg_lp.sum().item())
-                    acc_all += float(same.sum().item())
+                    acc_all += float((same & valid_pi).sum().item())
                     st_ce_sum += float(st_ce.item())
                     if m_mac.any():
                         n_mac += int(m_mac.sum().item())
                         nll_mac += float(neg_lp[m_mac].sum().item())
                         acc_mac += float(same[m_mac].sum().item())
-                    if ir.any():
-                        n_rnd += int(ir.sum().item())
-                        nll_rnd += float(neg_lp[ir].sum().item())
-                        acc_rnd += float(same[ir].sum().item())
+                    if m_rnd.any():
+                        n_rnd += int(m_rnd.sum().item())
+                        nll_rnd += float(neg_lp[m_rnd].sum().item())
+                        acc_rnd += float(same[m_rnd].sum().item())
         model.train()
         return {
             "n": n_all,
@@ -231,13 +236,19 @@ def train_az_iteration(
 
                     with torch.amp.autocast("cuda" if use_bf16 else "cpu", dtype=torch.bfloat16, enabled=use_bf16):
                         lp, _, v_pred = pp.evaluate(x, leg, ki, si_m, ti, ci)
-                        pi_loss = -(sw * lp.float()).mean()
-                        _, _, cls = model.encode(x)
-                        st_loss = F.cross_entropy(model.stage_logits(cls).float(), yst)
-                        v_win = v_pred[:, 0].float() if v_pred.dim() == 2 else v_pred.float()
-                        v_dep = v_pred[:, 1].float() if v_pred.dim() == 2 else (yst.float() / 24.0)
-                        v_loss = st_loss + 2.0 * F.mse_loss(v_win, yw) + 0.5 * F.mse_loss(v_dep, yst.float() / 24.0)
-                        loss = (pi_loss + val_coef * v_loss) * w_scale
+                        lp_f = lp.float()
+                        valid_pi = lp_f > -50.0
+                        w_eff = torch.where(valid_pi, sw, torch.zeros_like(sw))
+                        pi_loss = -(w_eff * torch.where(valid_pi, lp_f, torch.zeros_like(lp_f))).sum() / w_eff.sum().clamp(min=1e-6)
+                        if val_coef > 0.0 and getattr(model, "has_stage_head", False):
+                            st_loss = F.cross_entropy(model.stage_logits(pp.last_cls).float(), yst)
+                            v_win = v_pred[:, 0].float() if v_pred.dim() == 2 else v_pred.float()
+                            v_dep = v_pred[:, 1].float() if v_pred.dim() == 2 else (yst.float() / 24.0)
+                            v_loss = st_loss + 2.0 * F.mse_loss(v_win, yw) + 0.5 * F.mse_loss(v_dep, yst.float() / 24.0)
+                            loss = (pi_loss + val_coef * v_loss) * w_scale
+                        else:
+                            v_loss = torch.zeros((), device=device)
+                            loss = pi_loss * w_scale
 
                     loss.backward()
                     tr_pi_sum += float(pi_loss.item()) * len(idx)
