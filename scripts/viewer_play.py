@@ -689,7 +689,7 @@ class PolicyRuns:
 
             for d in subdirs:
                 tl = d / "train_log.jsonl"
-                if not tl.exists():  # trainers that log beside their report (grpo_policy.py) are shown too
+                if not tl.exists():  # trainers that log beside their report are shown too
                     alt = DEFAULT_RESULTS_DIR / f"{d.name}-log.jsonl"
                     if alt.exists():
                         tl = alt

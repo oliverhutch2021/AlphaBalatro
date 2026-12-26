@@ -729,3 +729,50 @@ def test_distill_teacher_flat_probs_exact():
     assert pf.shape == (8, s_m.n_flat)
     assert float((pf.sum(dim=-1) - 1.0).abs().max().item()) < 1e-5
     assert float((pf * (~fok).float()).abs().max().item()) == 0.0
+
+
+def test_az_search_eos_lockstep_runs_cleanly(tmp_path):
+    import az_search as az
+
+    # 1. Exact deterministic top-K card-subset enumeration (1-card Seals and 2-card Death/Hanged Man)
+    cl = np.array([2.5, 1.0, -0.5, 0.2, -3.0], dtype=np.float32)
+    ok = np.array([True, True, True, True, False])
+    fo = np.zeros(5, dtype=bool)
+    top1 = az._exact_top_k_card_masks(cl, ok, fo, lo_i=1, hi_i=1, k_max=4)
+    assert [m for m, _ in top1] == [1 << 0, 1 << 1, 1 << 3, 1 << 2]
+    top2 = az._exact_top_k_card_masks(cl, ok, fo, lo_i=1, hi_i=2, k_max=4)
+    # Best subset is {0,1} (3.5), then {0,3} (2.7), then {0} (2.5), then {0,2} (2.0)
+    assert [m for m, _ in top2] == [(1 << 0) | (1 << 1), (1 << 0) | (1 << 3), 1 << 0, (1 << 0) | (1 << 2)]
+
+    # 2. Full-legal wide macro Sequential Halving + EOS lockstep search
+    torch = tp.need_torch()
+    torch.manual_seed(11)
+    dev = torch.device("cpu")
+    actor = tp.build_model(
+        torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+        full_actions=True, no_move_card=True, arch="v1",
+    ).to(dev)
+    critic = tp.build_model(
+        torch, d=32, layers=1, heads=2, ff=64, discards=True, effects=True,
+        full_actions=True, no_move_card=True, stage_head=True, arch="v1",
+    ).to(dev)
+    actor.eval()
+    critic.eval()
+    pp = tp.Parts(torch, actor)
+    seeds = tp.eval_seeds(tp.engine(), 123456, 4)
+    rec_dir = tmp_path / "rec"
+    res = az.run_search(
+        torch, actor, pp, critic, seeds, stake=8, threads=2, device=dev,
+        envs_n=4, eval_mode="eos", phases="macro", wide_macro=True,
+        max_wide_cands=8, screen_m=2, halve_k=3, top_k=3, target_k=4,
+        m_copies=2, m_det=1, min_prob=0.05, min_margin=0.01, prior_coef=0.005,
+        min_t=0.0, full_from_ante=0, shop_depth=2, round_solver_hands=0,
+        sig_win=0.5, value_source="blend", micro=64, record_dir=str(rec_dir),
+    )
+    assert res["n"] == 4
+    assert len(res["won_by_seed"]) == 4
+    shards = list(rec_dir.glob("shard_*.npz"))
+    assert len(shards) == 1
+    d = np.load(shards[0])
+    assert d["obs"].shape[0] == res["total_decisions"]
+    assert d["obs"].dtype == np.float16

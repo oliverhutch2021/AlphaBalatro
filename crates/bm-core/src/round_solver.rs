@@ -246,17 +246,17 @@ const FULL_BUDGET: Budget = Budget {
     z: Z,
 };
 
-/// Fast budget (~7x faster) for PPO rollout assistance and imitation.
+/// Fast budget (~3.5x faster than `FULL_BUDGET`) tuned to preserve ~90% of round-solver saves.
 const FAST_BUDGET: Budget = Budget {
     sure: 8,
-    screen: 6,
-    kept: 5,
-    look: 8,
-    final_k: 3,
-    confirm: 24,
+    screen: 8,
+    kept: 6,
+    look: 10,
+    final_k: 4,
+    confirm: 48,
     inner: 2,
-    margin: 0.05,
-    z: 1.8,
+    margin: 0.03,
+    z: 1.6,
 };
 
 /// The move to make instead of the policy's `made`, with at most `max_hands` hands left.
