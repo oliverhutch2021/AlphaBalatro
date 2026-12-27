@@ -36,9 +36,11 @@ def _load_shard(path: Path) -> dict[str, np.ndarray]:
         return {k: d[k] for k in ("obs", "legal", "kind", "arg", "ante", "is_round", "won", "stage")}
 
 
-def _filter_and_decode(sh: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+def _filter_and_decode(sh: dict[str, np.ndarray], wins_only: bool = False) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     kind = sh["kind"].astype(np.int64)
     keep = (~np.isin(kind, tp.NEVER)) & (kind != tp.CASH_OUT)
+    if wins_only:
+        keep &= sh["won"].astype(np.int64) > 0
     out = {k: v[keep] for k, v in sh.items()}
     parts = tp.to_parts(out["kind"].astype(np.int64), out["arg"].astype(np.uint64))
     return out, parts
@@ -64,6 +66,8 @@ def train_az_iteration(
     macro_weight: float = 1.5,
     late_weight: float = 1.25,
     val_coef: float = 0.25,
+    wins_only: bool = False,
+    kl_coef: float = 0.0,
     val_shards: int = 1,
     eval_runs: int = 500,
     eval_base: int = tp.EXAM_BASE,
@@ -83,8 +87,15 @@ def train_az_iteration(
     tr_shards = shards[:-n_val] if n_val > 0 else shards
     va_shards = shards[-n_val:] if n_val > 0 else shards[:1]
 
+    ref_pp = None
     if init_path:
         model, _ = tp.load_model(torch, Path(init_path), device)
+        if kl_coef > 0.0:
+            ref_m, _ = tp.load_model(torch, Path(init_path), device)
+            ref_m.eval()
+            for p_r in ref_m.parameters():
+                p_r.requires_grad_(False)
+            ref_pp = tp.Parts(torch, ref_m)
     else:
         model = tp.build_model(
             torch,
@@ -103,7 +114,7 @@ def train_az_iteration(
     n_params = sum(p.numel() for p in model.parameters())
     cfg = getattr(model, "cfg", {})
     print(
-        f"AZ Iter Trainer: arch={model.arch} d={cfg.get('d', width)} L={cfg.get('layers', layers)} "
+        f"AZ Iter Trainer: arch={getattr(model, 'arch', 'v1')} d={cfg.get('d', width)} L={cfg.get('layers', layers)} "
         f"H={cfg.get('heads', heads)} ff={cfg.get('ff', ff)} "
         f"({n_params:,} params) | shards={len(tr_shards)} train, {len(va_shards)} val | "
         f"batch={batch} micro={micro} lr={lr:.1e} win_w={win_weight} macro_w={macro_weight}",
@@ -114,7 +125,10 @@ def train_az_iteration(
     total_tr_rows = 0
     for sp in tr_shards:
         with np.load(sp) as d:
-            total_tr_rows += int(d["kind"].shape[0])
+            if wins_only:
+                total_tr_rows += int((d["won"] > 0).sum())
+            else:
+                total_tr_rows += int(d["kind"].shape[0])
     steps_per_ep = max(1, math.ceil(total_tr_rows / batch))
     total_steps = max(1, epochs * steps_per_ep)
 
@@ -198,7 +212,7 @@ def train_az_iteration(
         tr_n = 0
 
         for sp in order:
-            sh, parts = _filter_and_decode(_load_shard(sp))
+            sh, parts = _filter_and_decode(_load_shard(sp), wins_only=wins_only)
             n = len(sh["kind"])
             if n == 0:
                 continue
@@ -240,6 +254,13 @@ def train_az_iteration(
                         valid_pi = lp_f > -50.0
                         w_eff = torch.where(valid_pi, sw, torch.zeros_like(sw))
                         pi_loss = -(w_eff * torch.where(valid_pi, lp_f, torch.zeros_like(lp_f))).sum() / w_eff.sum().clamp(min=1e-6)
+                        if ref_pp is not None and kl_coef > 0.0:
+                            with torch.no_grad():
+                                lp_ref, _, _ = ref_pp.evaluate(x, leg, ki, si_m, ti, ci)
+                            lp_ref_f = lp_ref.float()
+                            v_both = valid_pi & (lp_ref_f > -50.0)
+                            kl_pen = torch.where(v_both, (lp_f - lp_ref_f).pow(2), torch.zeros_like(lp_f)).sum() / v_both.float().sum().clamp(min=1.0)
+                            pi_loss = pi_loss + kl_coef * kl_pen
                         if val_coef > 0.0 and getattr(model, "has_stage_head", False):
                             st_loss = F.cross_entropy(model.stage_logits(pp.last_cls).float(), yst)
                             v_win = v_pred[:, 0].float() if v_pred.dim() == 2 else v_pred.float()
@@ -321,6 +342,8 @@ def main() -> None:
     p.add_argument("--macro-weight", type=float, default=1.5)
     p.add_argument("--late-weight", type=float, default=1.25)
     p.add_argument("--val-coef", type=float, default=0.25)
+    p.add_argument("--wins-only", action="store_true", help="Search-guided RFT: train only on winning trajectories (won == 1)")
+    p.add_argument("--kl-coef", type=float, default=0.0, help="Quadratic log-prob KL anchor to frozen --init parent")
     p.add_argument("--val-shards", type=int, default=1)
     p.add_argument("--eval-runs", type=int, default=500, help="Zero-search greedy eval runs per epoch on EXAM_BASE (0=off)")
     p.add_argument("--eval-base", type=int, default=tp.EXAM_BASE)
@@ -352,6 +375,8 @@ def main() -> None:
         macro_weight=a.macro_weight,
         late_weight=a.late_weight,
         val_coef=a.val_coef,
+        wins_only=a.wins_only,
+        kl_coef=a.kl_coef,
         val_shards=a.val_shards,
         eval_runs=a.eval_runs,
         eval_base=a.eval_base,

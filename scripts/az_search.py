@@ -181,7 +181,13 @@ def critic_win_prob(
     sig_win: float = 1.0,
     value_source: str = "blend",
 ) -> np.ndarray:
-    """Return calibrated win probability in [0, 1] for batch `x_t`."""
+    """Return calibrated win probability in [0, 1] for batch `x_t` (supports single critic or ensemble list)."""
+    if isinstance(critic, (list, tuple)):
+        acc = None
+        for c_net, c_sig in critic:
+            v_i = critic_win_prob(torch, c_net, model, x_t, sig_win=float(c_sig), value_source=value_source)
+            acc = v_i if acc is None else (acc + v_i)
+        return (acc / max(1, len(critic))).astype(np.float32)
     net = critic if critic is not None else model
     has_stage = bool(getattr(net, "has_stage_head", False))
     with torch.no_grad(), _autocast(torch, x_t.device):
@@ -952,6 +958,374 @@ def run_greedy_baseline(torch, pp: tp.Parts, seeds: list[str], stake: int, threa
     }
 
 
+def run_shop_beam_batch(
+    torch,
+    env: VecEnv,
+    model,
+    pp: tp.Parts,
+    extra_pp: tp.Parts | None,
+    critic,
+    device,
+    active_slots: np.ndarray,
+    beam_locs: list[int],
+    an_act: np.ndarray,
+    k_act: np.ndarray,
+    a_act: np.ndarray,
+    ex_moves: dict[int, tuple[int, int]],
+    slot_seed_idx: np.ndarray,
+    moves: np.ndarray,
+    plan_queue: list[list[tuple[int, int]]],
+    *,
+    shop_beam: int,
+    beam_depth: int,
+    max_wide_cands: int,
+    halve_k: int,
+    m_copies: int,
+    eval_mode: str,
+    full_from_ante: int,
+    lookahead_blinds: int,
+    lookahead_steps: int,
+    max_rollout_steps: int,
+    micro: int,
+    blinds_tiebreak: float,
+    sig_win: float,
+    value_source: str,
+    min_prob: float,
+    min_margin: float,
+    min_t: float,
+    seed_salt: int,
+) -> tuple[int, int, int, int, int]:
+    """Whole-Shop Multi-Step Beam Search (100% fair-play, zero phase bias).
+
+    Expands deterministic shop action prefixes up to `beam_depth` on 1 fair copy per node
+    using fast EOS + MC Critic pruning, then verifies the top `halve_k` complete multi-step
+    plans on `m_copies` fresh CRN fair copies with full 1-blind + MC Critic evaluation.
+    Returns (n_overrides, n_multi_plans, n_rollouts, n_critic_evals, n_pool_batches).
+    """
+    if not beam_locs:
+        return 0, 0, 0, 0, 0
+
+    PURE_DET = (tp.SELL_JOKER, tp.BUY, tp.REDEEM_VOUCHER, tp.SELL_CONSUMABLE)
+    n_rollouts = 0
+    n_evals = 0
+    n_batches = 0
+    n_overrides = 0
+    n_multi = 0
+
+    # Depth 0: query ALL legal shop moves from Rust macro_candidates
+    bi_list = [int(active_slots[loc_i]) for loc_i in beam_locs]
+    mc_lists = env._env.macro_candidates(bi_list)
+
+    # frontier[loc_i] = list of sequences `tuple[(k, a), ...]` to evaluate at current depth
+    frontier: dict[int, list[tuple[tuple[int, int], ...]]] = {}
+    seen_canon: dict[int, set[tuple]] = {}
+    all_plans: dict[int, dict[tuple[tuple[int, int], ...], float]] = {}
+
+    for loc_i, raw_cands in zip(beam_locs, mc_lists, strict=True):
+        if len(raw_cands) <= 1:
+            continue
+        def_mv = (int(k_act[loc_i]), int(a_act[loc_i]))
+        ordered: list[tuple[int, int]] = [def_mv]
+        if loc_i in ex_moves and ex_moves[loc_i] != def_mv:
+            ordered.append(ex_moves[loc_i])
+        # Prioritize LEAVE_SHOP, REROLL, BUY, REDEEM_VOUCHER, OPEN_BOOSTER, BUY_AND_USE, SELL_JOKER
+        prio = {
+            tp.LEAVE_SHOP: 0,
+            tp.BUY: 1,
+            tp.REDEEM_VOUCHER: 2,
+            tp.BUY_AND_USE: 3,
+            tp.OPEN_BOOSTER: 4,
+            tp.REROLL: 5,
+            tp.USE_CONSUMABLE: 6,
+            tp.SELL_JOKER: 7,
+            tp.SELL_CONSUMABLE: 8,
+        }
+        sorted_raw = sorted(raw_cands, key=lambda t: (prio.get(int(t[0]), 99), int(t[1])))
+        for ck, carg, _ in sorted_raw:
+            mv = (int(ck), int(carg))
+            if mv not in ordered:
+                ordered.append(mv)
+            if len(ordered) >= max_wide_cands:
+                break
+        frontier[loc_i] = [(mv,) for mv in ordered]
+        seen_canon[loc_i] = {frozenset((mv,)) for mv in ordered}
+        all_plans[loc_i] = {}
+
+    def _replay_pool(items: list[tuple[int, tuple[tuple[int, int], ...], int]]):
+        """Fork 1 fair copy per (bi, seq, salt) and apply seq[1:] in lockstep."""
+        f_envs = [bi for bi, _, _ in items]
+        f_k0 = [seq[0][0] for _, seq, _ in items]
+        f_a0 = [seq[0][1] for _, seq, _ in items]
+        f_salts = [salt for _, _, salt in items]
+        pool = env._env.fork_fair(f_envs, f_k0, f_a0, f_salts)
+        max_len = max(len(seq) for _, seq, _ in items)
+        for step_idx in range(1, max_len):
+            act_slots = [i for i, (_, seq, _) in enumerate(items) if len(seq) > step_idx]
+            if not act_slots:
+                break
+            ks = np.asarray([items[i][1][step_idx][0] for i in act_slots], dtype=np.int64)
+            ars = np.asarray([items[i][1][step_idx][1] for i in act_slots], dtype=np.uint64)
+            pool.step_active(act_slots, ks, ars)
+        return pool
+
+    # Iterative Beam Expansion (d = 0 .. beam_depth - 1) on 1 fair copy per node
+    for d in range(max(1, int(beam_depth))):
+        eval_items: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
+        eval_meta: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
+        for loc_i in beam_locs:
+            seqs = frontier.get(loc_i)
+            if not seqs:
+                continue
+            bi = int(active_slots[loc_i])
+            si = int(slot_seed_idx[bi])
+            ante_b = int(an_act[loc_i])
+            salt_d = (((seed_salt * 1_000_003 + si) * 10_007 + int(moves[bi]) * 97 + d * 31) ^ 0x3A9F1D) & ((1 << 62) - 1)
+            for seq in seqs:
+                eval_items.append((bi, seq, salt_d))
+                eval_meta.append((loc_i, seq, ante_b))
+
+        if not eval_items:
+            break
+
+        pool_d = _replay_pool(eval_items)
+        n_rollouts += len(eval_items)
+        n_batches += 1
+        sc_d, _, ref_d, nev_d = evaluate_pool(
+            torch,
+            pp,
+            model,
+            critic,
+            pool_d,
+            device,
+            eval_mode="eos",
+            slot_antes=np.asarray([m[2] for m in eval_meta], dtype=np.int32),
+            slot_is_bs=np.zeros(len(eval_items), dtype=bool),
+            slot_is_skip=np.zeros(len(eval_items), dtype=bool),
+            full_from_ante=0,
+            lookahead_blinds=lookahead_blinds,
+            lookahead_steps=lookahead_steps,
+            max_rollout_steps=max_rollout_steps,
+            micro=micro,
+            blinds_tiebreak=0.0,
+            sig_win=sig_win,
+            value_source=value_source,
+        )
+        n_evals += nev_d
+
+        # Record scores and select top `shop_beam` deterministic continuations per loc_i
+        cand_expand: dict[int, list[tuple[float, tuple[tuple[int, int], ...]]]] = {loc_i: [] for loc_i in beam_locs}
+        for i, (loc_i, seq, _) in enumerate(eval_meta):
+            if ref_d[i]:
+                continue
+            v = float(sc_d[i])
+            prev = all_plans[loc_i].get(seq, -1e9)
+            if v > prev:
+                all_plans[loc_i][seq] = v
+            if seq[-1][0] in PURE_DET:
+                cand_expand[loc_i].append((v, seq))
+
+        if d + 1 >= beam_depth:
+            break
+
+        # Re-fork only top-`shop_beam` deterministic sequences per loc_i to propose next moves
+        exp_items: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
+        exp_owners: list[tuple[int, tuple[tuple[int, int], ...]]] = []
+        for loc_i in beam_locs:
+            cands = cand_expand[loc_i]
+            if not cands:
+                continue
+            cands.sort(key=lambda t: t[0], reverse=True)
+            bi = int(active_slots[loc_i])
+            si = int(slot_seed_idx[bi])
+            salt_e = (((seed_salt * 1_000_003 + si) * 10_007 + int(moves[bi]) * 97 + d * 53) ^ 0x71E2B5) & ((1 << 62) - 1)
+            for _, seq in cands[:shop_beam]:
+                exp_items.append((bi, seq, salt_e))
+                exp_owners.append((loc_i, seq))
+
+        frontier = {}
+        if not exp_items:
+            break
+
+        pool_e = _replay_pool(exp_items)
+        ne = pool_e.n
+        e_done = np.zeros(ne, dtype=np.uint8)
+        e_won = np.zeros(ne, dtype=np.uint8)
+        e_phase = np.zeros(ne, dtype=np.uint8)
+        e_ante = np.zeros(ne, dtype=np.int32)
+        e_pos = np.zeros(ne, dtype=np.int32)
+        e_blinds = np.zeros(ne, dtype=np.int32)
+        e_ref = np.zeros(ne, dtype=np.uint8)
+        pool_e.status_into(e_done, e_won, e_phase, e_ante, e_pos, e_blinds, e_ref)
+
+        alive_e = [i for i in range(ne) if e_done[i] == 0 and e_ref[i] == 0 and int(e_phase[i]) == PHASE_SHOP]
+        if not alive_e:
+            break
+
+        obs_e = np.empty((len(alive_e), tp.engine().OBS_LEN), dtype=np.float32)
+        leg_e = np.empty((len(alive_e), tp.N_KINDS), dtype=np.uint8)
+        pool_e.obs_into_active(alive_e, obs_e)
+        pool_e.legal_kinds_into_active(alive_e, leg_e)
+        leg_eb = leg_e.astype(bool)
+        leg_eb[:, tp.MOVE_CARD] = False
+        xe_t = torch.from_numpy(obs_e).to(device, non_blocking=True)
+        le_t = torch.from_numpy(leg_eb).to(device, non_blocking=True)
+        ph_e = np.full(len(alive_e), PHASE_SHOP, dtype=np.uint8)
+
+        k_e, a_e, jobs_e = propose_batch_candidates(
+            torch,
+            pp,
+            xe_t,
+            le_t,
+            ph_e,
+            phases_mode="macro",
+            top_k=3,
+            min_prob=max(0.05, min_prob * 0.75),
+            round_samples=0,
+            shop_depth=1,
+            shop_unlock=True,
+            target_k=1,
+            wide_macro_raw=None,
+        )
+        jobs_e_map = {loc_r: clist_r for loc_r, _, clist_r in jobs_e}
+
+        ex_ke, ex_ae = None, None
+        if extra_pp is not None:
+            with torch.no_grad(), _autocast(torch, device):
+                ek_t, es_t, eto_t, ec_t, _, _ = extra_pp.act(xe_t, le_t, greedy=True, skip_value=True)
+            ex_ke = ek_t.cpu().numpy().astype(np.int64)
+            ex_ae = tp.to_moves(ex_ke, es_t.cpu().numpy(), eto_t.cpu().numpy(), ec_t.cpu().numpy())
+
+        for r_i, slot_i in enumerate(alive_e):
+            loc_i, seq = exp_owners[slot_i]
+            next_mvs: list[tuple[int, int]] = [(int(k_e[r_i]), int(a_e[r_i]))]
+            if r_i in jobs_e_map:
+                for ck, ca, _ in jobs_e_map[r_i]:
+                    mv = (int(ck), int(ca))
+                    if mv not in next_mvs:
+                        next_mvs.append(mv)
+            if ex_ke is not None:
+                emv = (int(ex_ke[r_i]), int(ex_ae[r_i]))
+                if emv not in next_mvs:
+                    next_mvs.append(emv)
+            if leg_eb[r_i, tp.LEAVE_SHOP] and (int(tp.LEAVE_SHOP), 0) not in next_mvs:
+                next_mvs.append((int(tp.LEAVE_SHOP), 0))
+
+            for mv in next_mvs[:4]:
+                # Avoid pointless duplicate sell/buy of identical move or cycling
+                if mv in seq:
+                    continue
+                new_seq = seq + (mv,)
+                canon = frozenset(new_seq) if all(m[0] in PURE_DET for m in new_seq) else new_seq
+                if canon in seen_canon[loc_i]:
+                    continue
+                seen_canon[loc_i].add(canon)
+                frontier.setdefault(loc_i, []).append(new_seq)
+
+    # Stage 2: Fresh independent CRN verification (`m_copies`) on top `halve_k` complete plans per loc_i
+    ver_items: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
+    ver_antes: list[int] = []
+    ver_spans: list[tuple[int, list[tuple[tuple[int, int], ...]], int, int]] = []
+
+    for loc_i in beam_locs:
+        if loc_i not in all_plans:
+            continue
+        def_seq = ((int(k_act[loc_i]), int(a_act[loc_i])),)
+        scored = [(sc, seq) for seq, sc in all_plans[loc_i].items() if seq != def_seq]
+        scored.sort(key=lambda t: t[0], reverse=True)
+        finalists: list[tuple[tuple[int, int], ...]] = [def_seq]
+        for _, seq in scored:
+            if len(finalists) >= max(2, halve_k):
+                break
+            finalists.append(seq)
+        if len(finalists) < 2:
+            continue
+
+        bi = int(active_slots[loc_i])
+        si = int(slot_seed_idx[bi])
+        ante_b = int(an_act[loc_i])
+        base_salt = ((seed_salt * 1_000_003 + si) * 10_007 + int(moves[bi]) * 97) & ((1 << 62) - 1)
+        salts = [base_salt + m * 7919 for m in range(m_copies)]
+        start = len(ver_items)
+        for seq in finalists:
+            for s in salts:
+                ver_items.append((bi, seq, s))
+                ver_antes.append(ante_b)
+        ver_spans.append((loc_i, finalists, start, m_copies))
+
+    if not ver_items:
+        return 0, 0, n_rollouts, n_evals, n_batches
+
+    pool_v = _replay_pool(ver_items)
+    n_rollouts += len(ver_items)
+    n_batches += 1
+    sc_v, _, ref_v, nev_v = evaluate_pool(
+        torch,
+        pp,
+        model,
+        critic,
+        pool_v,
+        device,
+        eval_mode=eval_mode,
+        slot_antes=np.asarray(ver_antes, dtype=np.int32),
+        slot_is_bs=np.zeros(len(ver_items), dtype=bool),
+        slot_is_skip=np.zeros(len(ver_items), dtype=bool),
+        full_from_ante=full_from_ante,
+        lookahead_blinds=lookahead_blinds,
+        lookahead_steps=lookahead_steps,
+        max_rollout_steps=max_rollout_steps,
+        micro=micro,
+        blinds_tiebreak=blinds_tiebreak,
+        sig_win=sig_win,
+        value_source=value_source,
+    )
+    n_evals += nev_v
+
+    for loc_i, finalists, start, m_job in ver_spans:
+        def_scores = sc_v[start : start + m_job]
+        if ref_v[start : start + m_job].any():
+            continue
+        def_mean = float(def_scores.mean())
+        best_j = 0
+        best_mean = def_mean
+        for j in range(1, len(finalists)):
+            s0 = start + j * m_job
+            if ref_v[s0 : s0 + m_job].any():
+                continue
+            c_scores = sc_v[s0 : s0 + m_job]
+            c_mean = float(c_scores.mean())
+            if c_mean - def_mean < min_margin or c_mean <= best_mean:
+                continue
+            diff = c_scores - def_scores
+            sd = float(diff.std(ddof=1)) if m_job > 1 else 0.0
+            t_stat = (float(diff.mean()) / (sd / math.sqrt(m_job))) if sd > 1e-6 else 1e9
+            if t_stat >= min_t:
+                best_mean = c_mean
+                best_j = j
+
+        if best_j != 0:
+            win_seq = finalists[best_j]
+            k_act[loc_i] = win_seq[0][0]
+            a_act[loc_i] = np.uint64(win_seq[0][1])
+            n_overrides += 1
+            # Queue pure-deterministic suffix (up to LEAVE_SHOP, never past stochastic moves)
+            if len(win_seq) >= 2 and win_seq[0][0] in PURE_DET:
+                bi = int(active_slots[loc_i])
+                q: list[tuple[int, int]] = []
+                for mk, ma in win_seq[1:]:
+                    if mk in PURE_DET:
+                        q.append((mk, ma))
+                    elif mk == tp.LEAVE_SHOP:
+                        q.append((mk, ma))
+                        break
+                    else:
+                        break
+                if q:
+                    plan_queue[bi] = q
+                    n_multi += 1
+
+    return n_overrides, n_multi, n_rollouts, n_evals, n_batches
+
+
 def run_search(
     torch,
     model,
@@ -983,6 +1357,8 @@ def run_search(
     round_samples: int = 0,
     shop_depth: int = 2,
     ply2_k: int = 2,
+    shop_beam: int = 0,
+    beam_depth: int = 4,
     shop_unlock: bool = True,
     round_solver_hands: int = 4,
     solver_mode: str = "fast",
@@ -994,6 +1370,7 @@ def run_search(
     seed_salt: int = 42,
     watch_dir: str = "",
     record_dir: str = "",
+    extra_pp: tp.Parts | None = None,
 ) -> dict:
     """Lockstep parallel Fair-Play Neural Search + Sequential Halving + Rust Round Solver."""
     n_runs = len(seeds)
@@ -1059,6 +1436,8 @@ def run_search(
     round_overrides = 0
     ply2_expanded = 0
     ply2_improved = 0
+    beam_multi_plans = 0
+    plan_queue: list[list[tuple[int, int]]] = [[] for _ in range(B)]
     rsolve_counts: dict[str, int] = {"sure": 0, "kept": 0, "changed": 0, "outside": 0}
     rsolve_gain = 0.0
     total_rollouts = 0
@@ -1139,6 +1518,108 @@ def run_search(
             max_wide_cands=max_wide_cands,
         )
         total_decisions += m_act
+
+        # Multi-Actor Disagreement Showdown: whenever `extra_pp` prefers a different legal macro move,
+        # inject it into the search pool (even if primary actor was >92% confident and skipped search).
+        ex_moves_map: dict[int, tuple[int, int]] = {}
+        if extra_pp is not None and want_macro:
+            ex_locs = [
+                i for i in range(m_act)
+                if int(ph_act[i]) in (PHASE_SHOP, PHASE_PACK, PHASE_BLIND_SELECT)
+            ]
+            if ex_locs:
+                ex_idx = np.asarray(ex_locs, dtype=np.int64)
+                with torch.no_grad(), _autocast(torch, device):
+                    ek_t, es_t, eto_t, ec_t, _, _ = extra_pp.act(
+                        x_t[ex_idx], leg_t[ex_idx], greedy=True, skip_value=True
+                    )
+                ek_np = ek_t.cpu().numpy().astype(np.int64)
+                ea_np = tp.to_moves(ek_np, es_t.cpu().numpy(), eto_t.cpu().numpy(), ec_t.cpu().numpy())
+                job_by_loc = {loc_i: ji for ji, (loc_i, _, _) in enumerate(search_jobs)}
+                for m_i, loc_i in enumerate(ex_locs):
+                    ek_i, ea_i = int(ek_np[m_i]), int(ea_np[m_i])
+                    ex_moves_map[loc_i] = (ek_i, ea_i)
+                    pk_i, pa_i = int(k_act[loc_i]), int(a_act[loc_i])
+                    if ek_i == pk_i and ea_i == pa_i:
+                        continue
+                    if loc_i in job_by_loc:
+                        ji = job_by_loc[loc_i]
+                        _, _, clist_j = search_jobs[ji]
+                        if not any(int(ck) == ek_i and int(ca) == ea_i for ck, ca, _ in clist_j):
+                            clist_j.append((ek_i, ea_i, 0.25))
+                    else:
+                        search_jobs.append(
+                            (loc_i, int(ph_act[loc_i]), [(pk_i, pa_i, 0.75), (ek_i, ea_i, 0.25)])
+                        )
+                        job_by_loc[loc_i] = len(search_jobs) - 1
+
+        # Whole-Shop Multi-Step Beam Search (Stage A2): handle PHASE_SHOP via beam + deterministic plan_queue
+        if shop_beam >= 2 and want_macro:
+            beam_locs: list[int] = []
+            handled_shop_locs: set[int] = set()
+            for loc_i in range(m_act):
+                bi = int(active_slots[loc_i])
+                if int(ph_act[loc_i]) != PHASE_SHOP:
+                    if plan_queue[bi]:
+                        plan_queue[bi].clear()
+                    continue
+                if plan_queue[bi]:
+                    qk, qa = plan_queue[bi].pop(0)
+                    if leg_act[loc_i, qk]:
+                        k_act[loc_i] = qk
+                        a_act[loc_i] = np.uint64(qa)
+                        handled_shop_locs.add(loc_i)
+                        continue
+                    plan_queue[bi].clear()
+                beam_locs.append(loc_i)
+                handled_shop_locs.add(loc_i)
+            if handled_shop_locs:
+                search_jobs = [j for j in search_jobs if j[0] not in handled_shop_locs]
+            if beam_locs:
+                ts_b = time.time()
+                b_ovr, b_mul, b_rol, b_ev, b_bat = run_shop_beam_batch(
+                    torch,
+                    env,
+                    model,
+                    pp,
+                    extra_pp,
+                    critic,
+                    device,
+                    active_slots,
+                    beam_locs,
+                    an_act,
+                    k_act,
+                    a_act,
+                    ex_moves_map,
+                    slot_seed_idx,
+                    moves,
+                    plan_queue,
+                    shop_beam=shop_beam,
+                    beam_depth=beam_depth,
+                    max_wide_cands=max_wide_cands,
+                    halve_k=halve_k,
+                    m_copies=m_copies,
+                    eval_mode=eval_mode,
+                    full_from_ante=full_from_ante,
+                    lookahead_blinds=lookahead_blinds,
+                    lookahead_steps=lookahead_steps,
+                    max_rollout_steps=max_rollout_steps,
+                    micro=micro,
+                    blinds_tiebreak=blinds_tiebreak,
+                    sig_win=sig_win,
+                    value_source=value_source,
+                    min_prob=min_prob,
+                    min_margin=min_margin,
+                    min_t=min_t,
+                    seed_salt=seed_salt,
+                )
+                t_search += time.time() - ts_b
+                searched_decisions += len(beam_locs)
+                macro_overrides += b_ovr
+                beam_multi_plans += b_mul
+                total_rollouts += b_rol
+                total_critic_evals += b_ev
+                pool_batches += b_bat
 
         # ---- 1. Batched Fair-Play Neural Search (Stage-1 Sequential Halving -> Stage-2 CRN) ----
         if search_jobs:
@@ -1485,6 +1966,8 @@ def run_search(
         ended = done.copy()
 
         for j, bi in enumerate(active_list):
+            if refused[j] and plan_queue[bi]:
+                plan_queue[bi].clear()
             moves[bi] += 1
             blinds_cleared[bi] += int(cleared[j])
             cut = moves[bi] >= tp.MAX_MOVES
@@ -1527,6 +2010,7 @@ def run_search(
                         flush_record_shard(force=False)
                 moves[bi] = 0
                 blinds_cleared[bi] = 0
+                plan_queue[bi].clear()
                 if next_i < n_runs:
                     env.set_seed(bi, seeds[next_i])
                     slot_seed_idx[bi] = next_i
@@ -1593,7 +2077,8 @@ def run_search(
 def main() -> None:
     p = argparse.ArgumentParser(description="AlphaBalatro Unified Fair-Play Neural Search")
     p.add_argument("--model", required=True, help="Actor checkpoint (.pt)")
-    p.add_argument("--critic-model", default="", help="Dedicated MC Critic checkpoint (.pt)")
+    p.add_argument("--extra-model", default="", help="Optional second actor checkpoint (.pt) for macro disagreement showdown")
+    p.add_argument("--critic-model", default="", help="Dedicated MC Critic checkpoint(s) (.pt), comma-separated for ensemble")
     p.add_argument("--stake", type=int, default=8)
     p.add_argument("--base", type=int, default=tp.EXAM_BASE, help="Seed base (5003=EXAM, 9001=EVAL, 912121=RESERVE)")
     p.add_argument("--runs", type=int, default=500)
@@ -1611,6 +2096,8 @@ def main() -> None:
     p.add_argument("--target-k", type=int, default=4, help="Exact top-K distinct card-target masks for Tarots/Spectrals")
     p.add_argument("--shop-depth", type=int, default=2, choices=[1, 2, 3])
     p.add_argument("--ply2-k", type=int, default=2)
+    p.add_argument("--shop-beam", type=int, default=0, help="Whole-shop multi-step beam width (0=disabled, e.g. 4)")
+    p.add_argument("--beam-depth", type=int, default=4, help="Max deterministic shop moves in whole-shop beam")
     p.add_argument("--m-copies", type=int, default=16, help="CRN copies for stochastic / BlindSelect / blind rollouts")
     p.add_argument("--m-det", type=int, default=6, help="CRN copies for deterministic EOS Shop/Pack branches")
     p.add_argument("--min-prob", type=float, default=0.04)
@@ -1645,10 +2132,18 @@ def main() -> None:
     seeds = tp.eval_seeds(e, a.base, a.runs)
 
     model, pp, critic, sig_win = load_policy_and_critic(torch, Path(a.model), device)
+    extra_pp = None
+    if a.extra_model.strip():
+        _, extra_pp, _, _ = load_policy_and_critic(torch, Path(a.extra_model.strip()), device)
     if a.critic_model.strip():
-        critic, sig_win = load_extra_critic(torch, Path(a.critic_model.strip()), device)
+        c_paths = [Path(s.strip()) for s in a.critic_model.split(",") if s.strip()]
+        if len(c_paths) == 1:
+            critic, sig_win = load_extra_critic(torch, c_paths[0], device)
+        else:
+            critic = [load_extra_critic(torch, cp, device) for cp in c_paths]
+            sig_win = float(np.mean([s for _, s in critic]))
     print(
-        f"AlphaBalatro Search: actor={a.model}, critic={a.critic_model or 'actor-ckpt'} "
+        f"AlphaBalatro Search: actor={a.model}, extra={a.extra_model or 'none'}, critic={a.critic_model or 'actor-ckpt'} "
         f"(sig_win={sig_win:.4f}, mode={a.eval_mode}, phases={a.phases}, wide={not a.no_wide_macro}, "
         f"halve={a.max_wide_cands}->{a.halve_k}@{a.screen_m}, target_k={a.target_k}, "
         f"M={a.m_copies}/{a.m_det}, prior={a.prior_coef}, full_from={a.full_from_ante}, "
@@ -1698,6 +2193,8 @@ def main() -> None:
         round_samples=a.round_samples,
         shop_depth=a.shop_depth,
         ply2_k=a.ply2_k,
+        shop_beam=a.shop_beam,
+        beam_depth=a.beam_depth,
         shop_unlock=not a.no_shop_unlock,
         round_solver_hands=a.round_solver,
         solver_mode=a.solver_mode,
@@ -1709,6 +2206,7 @@ def main() -> None:
         seed_salt=a.seed,
         watch_dir=a.watch_dir,
         record_dir=a.record_dir,
+        extra_pp=extra_pp,
     )
     lo, hi = wilson_ci95(search_res["wins"], search_res["n"])
     print(

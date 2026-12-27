@@ -279,12 +279,17 @@ def cmd_train(a: argparse.Namespace) -> None:
         raise SystemExit(f"Need at least 2 shards in {data_dir} (found {len(shards)}).")
 
     val_shards = shards[-a.val_shards :]
-    tr_shards = shards[: -a.val_shards]
-    print(f"Streaming {len(tr_shards)} train shards + loading {len(val_shards)} val shard(s) from {data_dir}...", flush=True)
+    tr_shards = list(shards[: -a.val_shards])
+    if a.extra_data_dir:
+        for ed in [s.strip() for s in a.extra_data_dir.split(",") if s.strip()]:
+            extra_sh = sorted(Path(ed).expanduser().glob("shard_*.npz"))
+            tr_shards.extend(extra_sh)
+    print(f"Streaming {len(tr_shards)} train shards + loading {len(val_shards)} val shard(s)...", flush=True)
 
     def load_shard(p: Path):
         d = np.load(p)
-        return d["obs"], d["won"], d["stage"], d["ante"], d["is_macro"]
+        is_mac = d["is_macro"] if "is_macro" in d else (1 - d["is_round"].astype(np.uint8))
+        return d["obs"], d["won"], d["stage"], d["ante"], is_mac
 
     va_obs_l, va_won_l, va_st_l, va_an_l, va_mac_l = [], [], [], [], []
     for p in val_shards:
@@ -477,6 +482,7 @@ def main() -> None:
 
     t = sub.add_parser("train")
     t.add_argument("--data-dir", default="~/.cache/balatro-meta/mc_critic_v1")
+    t.add_argument("--extra-data-dir", default="", help="Optional comma-separated extra shard directories for training")
     t.add_argument("--init", required=True)
     t.add_argument("--out-dir", default="models/policy/mc-critic-v1")
     t.add_argument("--width", type=int, default=256)
