@@ -772,7 +772,7 @@ def evaluate_pool(
     slot_is_skip: np.ndarray,
     full_from_ante: int = 8,
     lookahead_blinds: int = 1,
-    lookahead_steps: int = 35,
+    lookahead_steps: int = 50,
     max_shop_steps: int = 16,
     max_rollout_steps: int = 320,
     micro: int = 2048,
@@ -810,6 +810,12 @@ def evaluate_pool(
         is_eos_shop = np.zeros(n, dtype=bool)
         is_blind_look = ~need_full
 
+    # Symmetric BlindSelect horizon: SELECT_BLIND must clear 1 more blind than SKIP_BLIND
+    # AND both must land in PHASE_BLIND_SELECT so both are evaluated at the EXACT same `pos`.
+    bs_sym = np.zeros(n, dtype=bool) if use_eos else (slot_is_bs & (~need_full))
+    target_blinds = np.where(bs_sym & (~slot_is_skip), lookahead_blinds + 1, lookahead_blinds)
+    bs_steps_limit = max(lookahead_steps, 70) if bs_sym.any() else lookahead_steps
+
     shop_moves = np.zeros(n, dtype=np.int32)
     obs_buf = np.empty((n, obs_len), dtype=np.float32)
     leg_buf = np.empty((n, tp.N_KINDS), dtype=np.uint8)
@@ -817,7 +823,7 @@ def evaluate_pool(
     if need_full.any():
         steps_limit = max_rollout_steps
     elif is_blind_look.any() or is_bs_play.any():
-        steps_limit = lookahead_steps
+        steps_limit = bs_steps_limit
     else:
         steps_limit = max_shop_steps
 
@@ -826,9 +832,11 @@ def evaluate_pool(
         want = np.zeros(n, dtype=bool)
         if need_full.any():
             want |= alive & need_full
+        if step < bs_steps_limit and bs_sym.any():
+            want |= alive & bs_sym & ((blinds < target_blinds) | (phase != PHASE_BLIND_SELECT))
         if step < lookahead_steps:
             if is_blind_look.any():
-                want |= alive & is_blind_look & (blinds < lookahead_blinds)
+                want |= alive & is_blind_look & (~bs_sym) & (blinds < lookahead_blinds)
             if is_bs_play.any():
                 want |= alive & is_bs_play & ((blinds < 1) | (phase != PHASE_BLIND_SELECT))
         if step < max_shop_steps and is_eos_shop.any():
@@ -880,7 +888,8 @@ def evaluate_pool(
                 torch, critic, model, x_t, sig_win=sig_win, value_source=value_source
             )
         tb = 0.0 if use_eos else blinds_tiebreak
-        scores[need_v] = v_leaf.astype(np.float64) + tb * blinds[need_v].astype(np.float64)
+        tb_vec = np.where(slot_is_bs[need_v], 0.0, tb)
+        scores[need_v] = v_leaf.astype(np.float64) + tb_vec * blinds[need_v].astype(np.float64)
 
     return scores, won.astype(bool), refused_init, n_eval
 
@@ -1048,7 +1057,7 @@ def run_shop_beam_batch(
             if len(ordered) >= max_wide_cands:
                 break
         frontier[loc_i] = [(mv,) for mv in ordered]
-        seen_canon[loc_i] = {frozenset((mv,)) for mv in ordered}
+        seen_canon[loc_i] = {(mv,) for mv in ordered}
         all_plans[loc_i] = {}
 
     def _replay_pool(items: list[tuple[int, tuple[tuple[int, int], ...], int]]):
@@ -1068,7 +1077,9 @@ def run_shop_beam_batch(
             pool.step_active(act_slots, ks, ars)
         return pool
 
-    # Iterative Beam Expansion (d = 0 .. beam_depth - 1) on 1 fair copy per node
+    # Iterative Beam Expansion (d = 0 .. beam_depth - 1)
+    # Depth 0 screens stochastic moves (REROLL, OPEN_BOOSTER, USE_CONSUMABLE, BUY_AND_USE) on 3 fair copies.
+    STOCH_SHOP = (tp.REROLL, tp.OPEN_BOOSTER, tp.USE_CONSUMABLE, tp.BUY_AND_USE)
     for d in range(max(1, int(beam_depth))):
         eval_items: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
         eval_meta: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
@@ -1081,8 +1092,10 @@ def run_shop_beam_batch(
             ante_b = int(an_act[loc_i])
             salt_d = (((seed_salt * 1_000_003 + si) * 10_007 + int(moves[bi]) * 97 + d * 31) ^ 0x3A9F1D) & ((1 << 62) - 1)
             for seq in seqs:
-                eval_items.append((bi, seq, salt_d))
-                eval_meta.append((loc_i, seq, ante_b))
+                n_rep = 3 if (d == 0 and seq[0][0] in STOCH_SHOP) else 1
+                for r_k in range(n_rep):
+                    eval_items.append((bi, seq, salt_d + r_k * 4099))
+                    eval_meta.append((loc_i, seq, ante_b))
 
         if not eval_items:
             break
@@ -1112,12 +1125,16 @@ def run_shop_beam_batch(
         )
         n_evals += nev_d
 
-        # Record scores and select top `shop_beam` deterministic continuations per loc_i
-        cand_expand: dict[int, list[tuple[float, tuple[tuple[int, int], ...]]]] = {loc_i: [] for loc_i in beam_locs}
+        # Average multi-copy scores per (loc_i, seq) and select top `shop_beam` deterministic continuations
+        acc_sc: dict[tuple[int, tuple[tuple[int, int], ...]], list[float]] = {}
         for i, (loc_i, seq, _) in enumerate(eval_meta):
             if ref_d[i]:
                 continue
-            v = float(sc_d[i])
+            acc_sc.setdefault((loc_i, seq), []).append(float(sc_d[i]))
+
+        cand_expand: dict[int, list[tuple[float, tuple[tuple[int, int], ...]]]] = {loc_i: [] for loc_i in beam_locs}
+        for (loc_i, seq), vals in acc_sc.items():
+            v = float(sum(vals) / len(vals))
             prev = all_plans[loc_i].get(seq, -1e9)
             if v > prev:
                 all_plans[loc_i][seq] = v
@@ -1211,17 +1228,19 @@ def run_shop_beam_batch(
                 next_mvs.append((int(tp.LEAVE_SHOP), 0))
 
             for mv in next_mvs[:4]:
-                # Avoid pointless duplicate sell/buy of identical move or cycling
-                if mv in seq:
+                # Allow repeated BUY/SELL slot indices (slots shift left after buy/sell!),
+                # only block MOVE_JOKER cycles or repeated LEAVE_SHOP.
+                if mv[0] == tp.MOVE_JOKER and mv in seq:
+                    continue
+                if mv[0] == tp.LEAVE_SHOP and seq[-1][0] == tp.LEAVE_SHOP:
                     continue
                 new_seq = seq + (mv,)
-                canon = frozenset(new_seq) if all(m[0] in PURE_DET for m in new_seq) else new_seq
-                if canon in seen_canon[loc_i]:
+                if new_seq in seen_canon[loc_i]:
                     continue
-                seen_canon[loc_i].add(canon)
+                seen_canon[loc_i].add(new_seq)
                 frontier.setdefault(loc_i, []).append(new_seq)
 
-    # Stage 2: Fresh independent CRN verification (`m_copies`) on top `halve_k` complete plans per loc_i
+    # Stage 2: Fresh independent CRN verification (`m_copies`) on top `halve_k` diverse first-move plans per loc_i
     ver_items: list[tuple[int, tuple[tuple[int, int], ...], int]] = []
     ver_antes: list[int] = []
     ver_spans: list[tuple[int, list[tuple[tuple[int, int], ...]], int, int]] = []
@@ -1229,9 +1248,17 @@ def run_shop_beam_batch(
     for loc_i in beam_locs:
         if loc_i not in all_plans:
             continue
-        def_seq = ((int(k_act[loc_i]), int(a_act[loc_i])),)
-        scored = [(sc, seq) for seq, sc in all_plans[loc_i].items() if seq != def_seq]
-        scored.sort(key=lambda t: t[0], reverse=True)
+        def_mv = (int(k_act[loc_i]), int(a_act[loc_i]))
+        def_seq = (def_mv,)
+        # Keep the highest-scoring continuation per distinct first move `seq[0]` so Stage-2 CRN compares diverse strategies
+        best_by_first: dict[tuple[int, int], tuple[float, tuple[tuple[int, int], ...]]] = {}
+        for seq, sc in all_plans[loc_i].items():
+            if seq == def_seq:
+                continue
+            f_mv = seq[0]
+            if f_mv not in best_by_first or sc > best_by_first[f_mv][0]:
+                best_by_first[f_mv] = (sc, seq)
+        scored = sorted(best_by_first.values(), key=lambda t: t[0], reverse=True)
         finalists: list[tuple[tuple[int, int], ...]] = [def_seq]
         for _, seq in scored:
             if len(finalists) >= max(2, halve_k):
@@ -2132,7 +2159,7 @@ def main() -> None:
     p.add_argument("--min-t", type=float, default=1.5)
     p.add_argument("--full-from-ante", type=int, default=8, help="Full-run rollout from this ante (0=pure EOS/critic)")
     p.add_argument("--lookahead-blinds", type=int, default=1)
-    p.add_argument("--lookahead-steps", type=int, default=35)
+    p.add_argument("--lookahead-steps", type=int, default=50)
     p.add_argument("--max-rollout-steps", type=int, default=320)
     p.add_argument("--round-samples", type=int, default=0)
     p.add_argument("--round-solver", type=int, default=4)
