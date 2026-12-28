@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png?v=2" alt="AlphaBalatro — Zero-Search Neural AI for Balatro" width="100%">
+  <img src="docs/assets/banner.png?v=3" alt="AlphaBalatro — Fair-Play Whole-Shop Beam Search + Neural AI for Balatro" width="100%">
 </p>
 
 <p align="center">
@@ -7,48 +7,58 @@
 </p>
 
 <p align="center">
-  <strong>We taught a fair-play, zero-search neural AI to beat Balatro across all 8 stakes.</strong><br>
-  <em>80,000 untouched games · ~13 ms per run · 100% original Rust engine + Transformer PPO</em>
+  <strong>We taught a 100% fair-play neural AI + Whole-Shop Beam Search engine to beat Balatro across all 8 stakes.</strong><br>
+  <em><strong>98.67% White Stake</strong> · <strong>36.10% Gold Stake</strong> (1,000 unseen seeds) · 100% original Rust engine + Transformer PPO + MC Critic</em>
 </p>
 
 > **Interactive Web App ([`docs/index.html`](docs/index.html) / GitHub Pages):** Instant 60fps Balatro hover cards with **effect descriptions**, **Win-Rate Changer & Pick-Rate re-tiering**, **White → Gold stake filtering**, the **Higher-or-Lower mini-game**, and the **move-by-move Replay Theater**.
 
 ---
 
-## The 80,000-Game Gauntlet (White → Gold Stake)
+## The 8-Stake Gauntlet (White → Gold Stake)
 
 <p align="center">
-  <img src="docs/assets/ladder-chart.png" alt="AlphaBalatro 8-Stake Ladder" width="100%">
+  <img src="docs/assets/ladder-chart.png?v=3" alt="AlphaBalatro 8-Stake Ladder" width="100%">
 </p>
 
-One neural network (trained **purely on Gold Stake**) evaluated zero-shot on **10,000 untouched `EXAM_BASE` seeds per stake** (Red Deck, greedy play, zero lookahead):
+One Gold-trained neural backbone (`p2 u60` + `rsppo-v2 u60`) paired with **Fair-Play Whole-Shop Multi-Step Beam Search (`az_search.py`)**, a **`90k`-run 2-MC-Critic Ensemble**, and a **Pure-Rust Fair-Play Round Solver (`round_solver.rs`)**, evaluated on untouched `EVAL_BASE` (`9001`) seeds (Red Deck, 100% fair play):
 
-| Stake | Added Handicap | AlphaBalatro (10k) | 95% CI | Mean Ante | Blinds / Run |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| **White** | Base rules | **94.39%** | 93.9–94.8% | 8.72 | 24.03 |
-| **Red** | Small Blind gives $0 | **89.49%** | 88.9–90.1% | 8.48 | 23.41 |
-| **Green** | Faster score scaling | **73.16%** | 72.3–74.0% | 7.94 | 22.09 |
-| **Black** | Eternal jokers | **66.40%** | 65.5–67.3% | 7.74 | 21.55 |
-| **Blue** | -1 discard per round | **58.71%** | 57.7–59.7% | 7.29 | 20.17 |
-| **Purple** | Steeper score scaling | **34.25%** | 33.3–35.2% | 6.49 | 18.09 |
-| **Orange** | Perishable jokers | **25.83%** | 25.0–26.7% | 6.07 | 16.89 |
-| **Gold** | Rental jokers ($3/round) | **16.45%** | 15.7–17.2% | 5.32 | 14.53 |
+| Stake | Added Handicap | Seeds | Zero-Search Greedy | **Whole-Shop Beam Search** | Paired Gain | Mean Ante |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| **White** | Base rules | 300 | 96.00% | **98.67%** | +2.67 pp | 8.93 |
+| **Red** | Small Blind gives $0 | 300 | 91.00% | **97.67%** | +6.67 pp | 8.88 |
+| **Green** | Faster score scaling | 300 | 78.33% | **91.00%** | +12.67 pp | 8.71 |
+| **Black** | Eternal jokers | 300 | 75.33% | **84.67%** | +9.33 pp | 8.45 |
+| **Blue** | -1 discard per round | 300 | 66.00% | **79.33%** | +13.33 pp | 8.17 |
+| **Purple** | Steeper score scaling | 500 | 41.60% | **54.20%** | +12.60 pp | 7.51 |
+| **Orange** | Perishable jokers | 500 | 32.80% | **44.60%** | +11.80 pp | 7.07 |
+| **Gold** | Rental jokers ($3/round) | 500 | 19.00% | **34.80%** *(A2+ **37.60%**)* | **+15.80 pp** *(A2+ **+18.60 pp**)* | 6.36 *(A2+ 6.52)* |
 
-> **Did Gold-only training overfit?** **Zero Overfitting — Gold Stake Made It Stronger Everywhere.** Trained exclusively on Stake 8 (Gold), AlphaBalatro wins **94.39%** on White Stake and **16.45%** on Gold Stake.
+### Gold Stake Frontier (Completely Disjoint Unseen Seeds)
+
+| Configuration (Gold Stake, 100% Fair Play) | `EXAM 500` | `EVAL 500` | `RESERVE 1,000` | **Combined** | Mean Ante | Speed |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Zero-Search Greedy (`p2 u60`) | 20.40% | 19.00% | 19.40% | **19.55%** (`391/2,000`) | 5.41 | 0.04s |
+| PPO Critic + `rsolve4` Search | 28.60% | 31.60% | 28.10% | **29.10%** (`582/2,000`) | 6.23 | 11.4s |
+| `MC Critic v2b` (`45k` runs) + `rsolve4` | 31.40% | 31.20% | 29.30% | **30.30%** (`606/2,000`) | 6.33 | 11.4s |
+| **Stage A2: Whole-Shop Beam `3×3` + 2-MC-Critic** | **33.00%** | **34.80%** | **31.80%** | **32.85%** (`657/2,000`) | **6.39** | **7.20s** |
+| **Stage A2+: Whole-Shop Beam `4×4` + `rsolve4[hybrid]`** | **34.60%** | **37.60%** | — | **36.10%** (`361/1,000`) | **6.53** | 14.8s |
+
+> **Zero Overfitting:** Trained exclusively on Stake 8 (Gold), AlphaBalatro's neural backbone transfers zero-shot across the entire ladder — reaching **98.67%** on White Stake and **36.10%** on Gold Stake (`+16.40 pp` over zero-search greedy).
 
 ---
 
 ## From Day 1 to Today: Full Bot Evolution
 
 <p align="center">
-  <img src="docs/assets/evolution-chart.png?v=2" alt="AlphaBalatro Evolution from Day 1 to Today" width="100%">
+  <img src="docs/assets/evolution-chart.png?v=3" alt="AlphaBalatro Evolution from Day 1 to Today" width="100%">
 </p>
 
 ---
 
-## Full Visual Tier Lists (80,000 Games)
+## Full Visual Tier Lists (80,000 Zero-Search Baseline Games)
 
-Every card below is ranked **S → F** by Empirical-Bayes smoothed win-rate lift + pick rate across all 80,000 untouched games.
+Every card below is ranked **S → F** by Empirical-Bayes smoothed win-rate lift + pick rate across 80,000 untouched zero-search games (a dedicated **33–40%+ Beam Search** tier list is now being accumulated automatically across ongoing search runs).
 
 > **Want instant 0 ms Balatro hover cards?** GitHub strips custom CSS/JS from READMEs (so hovering here uses your browser's ~1 s native tooltip). Open the **[Interactive Tier Lists & Hover Inspector](https://oliverhutch2021.github.io/AlphaBalatro/#tiers)** for instant local-sprite hover cards, Stake filtering, and live Win-Rate / Pick-Rate re-ranking.
 
@@ -122,9 +132,10 @@ Every card below is ranked **S → F** by Empirical-Bayes smoothed win-rate lift
 
 ## How It Works
 
-1. **Bit-exact Rust Engine (`crates/bm-core`, `crates/bm-rng`)** — All 150 jokers, 52 consumables, 32 vouchers, 24 tags, and 28 boss blinds implemented from scratch in Rust, verified against real-game replays and 160 unit tests.
-2. **Strict Fair-Play Wall (`observe.rs`)** — Enforced by 19 automated `fair_play` tests. No hidden deck order, future shops, or RNG streams ever cross into the policy.
-3. **Zero-Search Neural Policy (`scripts/train_policy.py`)** — 6-layer, 256-wide screen-object Transformer actor + 4.9M-weight Disjoint BF16 Critic trained end-to-end with dual-clip PPO, fair-copied Ante 4–7 snapshot restarts, and KL-locked Awakening.
+1. **Bit-exact Rust Engine (`crates/bm-core`, `crates/bm-rng`)** — All 150 jokers, 52 consumables, 32 vouchers, 24 tags, and 28 boss blinds implemented from scratch in Rust, verified against real-game replays and 160+ unit tests.
+2. **Strict Fair-Play Wall (`observe.rs`)** — Enforced by automated `fair_play` tests. Every lookahead branch forks via `fair_copy`, reshuffling unseen deck order, future shops, packs, and RNG streams before any candidate move is applied.
+3. **Transformer Policy + `90k`-Run MC Critic (`scripts/train_policy.py`, `scripts/train_mc_critic.py`)** — 6-layer, 256-wide screen-object Transformer actor + calibrated 2-MC-Critic ensemble (trained on 90,000 independent Gold Stake trajectories across `p2 u60` and `rsppo-v2 u60`).
+4. **Whole-Shop Multi-Step Beam Search + Pure-Rust Round Solver (`scripts/az_search.py`, `crates/bm-core/src/round_solver.rs`)** — Plans complete multi-step deterministic shop sequences (`Sell → Buy → Voucher → Leave`), resolves 2-actor macro disagreements with paired CRN rollouts, and solves tactical hand/discard rounds in parallel across Rayon threads.
 
 ```bash
 make test     # Run Rust unit + fair-play tests

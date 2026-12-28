@@ -1371,6 +1371,8 @@ def run_search(
     watch_dir: str = "",
     record_dir: str = "",
     extra_pp: tp.Parts | None = None,
+    telemetry_log: str = "",
+    telemetry_tag: str = "",
 ) -> dict:
     """Lockstep parallel Fair-Play Neural Search + Sequential Halving + Rust Round Solver."""
     n_runs = len(seeds)
@@ -1404,6 +1406,11 @@ def run_search(
     rec_path = Path(record_dir).expanduser() if record_dir else None
     if rec_path is not None:
         rec_path.mkdir(parents=True, exist_ok=True)
+    telem_fh = None
+    if telemetry_log:
+        tp_path = Path(telemetry_log).expanduser()
+        tp_path.parent.mkdir(parents=True, exist_ok=True)
+        telem_fh = tp_path.open("a", encoding="utf-8")
     ep_rec: list[list[tuple[np.ndarray, np.ndarray, int, int, int, int]]] = [[] for _ in range(B)]
     sh_obs, sh_leg, sh_kind, sh_arg, sh_ante, sh_round, sh_won, sh_stage = [], [], [], [], [], [], [], []
     shard_idx = len(sorted(rec_path.glob("shard_*.npz"))) if rec_path is not None else 0
@@ -1983,6 +1990,22 @@ def run_search(
                     ante_arr[si] = an
                     done_arr[si] = True
                     finished += 1
+                    if telem_fh is not None:
+                        try:
+                            rec_t = {
+                                "ts": int(time.time()),
+                                "tag": telemetry_tag,
+                                "stake": int(stake),
+                                "seed": seeds[si],
+                                "won": w,
+                                "ante": an,
+                                "stage": int(st),
+                                "blinds": int(blinds_cleared[bi]),
+                                "info": info,
+                            }
+                            telem_fh.write(json.dumps(rec_t, default=str) + "\n")
+                        except Exception:
+                            pass
                     w_stats["runs"] += 1
                     w_stats["wins"] += int(w)
                     w_stats["moves"] += int(moves[bi])
@@ -2039,6 +2062,9 @@ def run_search(
                 watch.report(w_stats, done=(finished >= n_runs))
 
     flush_record_shard(force=True)
+    if telem_fh is not None:
+        telem_fh.flush()
+        telem_fh.close()
     dt = time.time() - t0
     survival = [round(float(((ante_arr > a) | won_arr).mean()), 4) for a in range(1, 9)]
     return {
@@ -2118,6 +2144,11 @@ def main() -> None:
     p.add_argument("--compare-greedy", action="store_true")
     p.add_argument("--watch-dir", default="")
     p.add_argument("--record-dir", default="", help="Optional output directory for AlphaZero trajectory shards")
+    p.add_argument(
+        "--telemetry-log",
+        default=".sync/telemetry/az_search_runs.jsonl",
+        help="Append per-run RunEnd telemetry JSONL for accumulating Search Tier Lists (empty to disable)",
+    )
     p.add_argument("--out", default="")
     a = p.parse_args()
 
@@ -2207,6 +2238,8 @@ def main() -> None:
         watch_dir=a.watch_dir,
         record_dir=a.record_dir,
         extra_pp=extra_pp,
+        telemetry_log=a.telemetry_log,
+        telemetry_tag=f"beam{a.shop_beam}x{a.beam_depth}_m{a.m_copies}_{a.eval_mode}_{a.solver_mode}",
     )
     lo, hi = wilson_ci95(search_res["wins"], search_res["n"])
     print(
