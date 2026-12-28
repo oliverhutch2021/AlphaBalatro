@@ -32,7 +32,7 @@ One Gold-trained neural backbone (`p2 u60` + `rsppo-v2 u60`) paired with **Fair-
 | **Blue** | -1 discard per round | 300 | 66.00% | **79.33%** | +13.33 pp | 8.17 |
 | **Purple** | Steeper score scaling | 500 | 41.60% | **54.20%** | +12.60 pp | 7.51 |
 | **Orange** | Perishable jokers | 500 | 32.80% | **44.60%** | +11.80 pp | 7.07 |
-| **Gold** | Rental jokers ($3/round) | 500 | 19.00% | **34.80%** *(A2+ **37.60%**)* | **+15.80 pp** *(A2+ **+18.60 pp**)* | 6.36 *(A2+ 6.52)* |
+| **Gold** | Rental jokers ($3/round) | 500 | 19.00% | **34.80%** | **+15.80 pp** | 6.36 |
 
 ### Gold Stake Frontier (Completely Disjoint Unseen Seeds)
 
