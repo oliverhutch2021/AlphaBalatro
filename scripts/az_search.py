@@ -1587,6 +1587,27 @@ def run_search(
                         )
                         job_by_loc[loc_i] = len(search_jobs) - 1
 
+        # Always verify greedy SKIP_BLIND against SELECT_BLIND under our symmetric 2-blind horizon:
+        # treat SELECT_BLIND as the safe default so SKIP_BLIND must prove +min_margin (t >= min_t) to skip.
+        if want_macro:
+            job_by_loc_bs = {loc_i: ji for ji, (loc_i, _, _) in enumerate(search_jobs)}
+            for loc_i in range(m_act):
+                if int(ph_act[loc_i]) != PHASE_BLIND_SELECT:
+                    continue
+                if int(k_act[loc_i]) == tp.SKIP_BLIND and bool(leg_act[loc_i, tp.SELECT_BLIND]):
+                    sel_mv = (int(tp.SELECT_BLIND), 0, 0.5)
+                    skp_mv = (int(tp.SKIP_BLIND), 0, 0.5)
+                    k_act[loc_i] = int(tp.SELECT_BLIND)
+                    a_act[loc_i] = np.uint64(0)
+                    if loc_i in job_by_loc_bs:
+                        ji = job_by_loc_bs[loc_i]
+                        _, _, clist_j = search_jobs[ji]
+                        rest = [c for c in clist_j if int(c[0]) not in (tp.SELECT_BLIND, tp.SKIP_BLIND)]
+                        search_jobs[ji] = (loc_i, PHASE_BLIND_SELECT, [sel_mv, skp_mv] + rest)
+                    else:
+                        search_jobs.append((loc_i, PHASE_BLIND_SELECT, [sel_mv, skp_mv]))
+                        job_by_loc_bs[loc_i] = len(search_jobs) - 1
+
         # Whole-Shop Multi-Step Beam Search (Stage A2): handle PHASE_SHOP via beam + deterministic plan_queue
         if shop_beam >= 2 and want_macro:
             beam_locs: list[int] = []
