@@ -1472,6 +1472,7 @@ def run_search(
     ply2_improved = 0
     beam_multi_plans = 0
     plan_queue: list[list[tuple[int, int]]] = [[] for _ in range(B)]
+    ep_skip_antes: list[list[int]] = [[] for _ in range(B)]
     rsolve_counts: dict[str, int] = {"sure": 0, "kept": 0, "changed": 0, "outside": 0}
     rsolve_gain = 0.0
     total_rollouts = 0
@@ -2023,6 +2024,8 @@ def run_search(
         for j, bi in enumerate(active_list):
             if refused[j] and plan_queue[bi]:
                 plan_queue[bi].clear()
+            if (not refused[j]) and int(k_act[j]) == tp.SKIP_BLIND:
+                ep_skip_antes[bi].append(int(an_act[j]))
             moves[bi] += 1
             blinds_cleared[bi] += int(cleared[j])
             cut = moves[bi] >= tp.MAX_MOVES
@@ -2049,6 +2052,7 @@ def run_search(
                                 "ante": an,
                                 "stage": int(st),
                                 "blinds": int(blinds_cleared[bi]),
+                                "skip_antes": list(ep_skip_antes[bi]),
                                 "info": info,
                             }
                             telem_fh.write(json.dumps(rec_t, default=str) + "\n")
@@ -2082,6 +2086,7 @@ def run_search(
                 moves[bi] = 0
                 blinds_cleared[bi] = 0
                 plan_queue[bi].clear()
+                ep_skip_antes[bi].clear()
                 if next_i < n_runs:
                     env.set_seed(bi, seeds[next_i])
                     slot_seed_idx[bi] = next_i
